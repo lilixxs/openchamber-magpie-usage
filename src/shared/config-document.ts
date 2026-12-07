@@ -9,10 +9,13 @@
 // wrapper passes require as a function argument, leaving ./impl/* unresolved
 // in a single-file bundle. Pin the ESM entry so its imports are all bundled.
 import {
+  applyEdits,
   findNodeAtLocation,
+  modify,
   parse,
   parseTree,
   printParseErrorCode,
+  type FormattingOptions,
   type Node,
   type ParseError,
 } from 'jsonc-parser/lib/esm/main.js';
@@ -23,16 +26,21 @@ import {
   DEFAULT_LANGUAGE,
   DEFAULT_PROVIDER_ICONS,
   DEFAULT_REFRESH_SECONDS,
+  MAX_PROVIDER_ICON_LENGTH,
+  MAX_PROVIDER_ICONS,
   fallbackConfig,
   normaliseBaseUrl,
   parseApiKeyValue,
+  parseCardOrder,
   parseConfigObject,
   parseFontScaleValue,
   parseLanguageValue,
   parseProviderIcons,
   parseRefreshSecondsValue,
+  validateConfigSettingsValues,
   type ConfigField,
   type ConfigFieldIssue,
+  type ConfigSettingsValues,
   type ServiceConfig,
 } from './magpie.ts';
 
@@ -455,3 +463,197 @@ export const setCardOrderText = (text: string, order: string[]): string | null =
   const next = body.slice(0, anchor) + insertion + tail;
   return bom ? `\uFEFF${next}` : next;
 };
+
+/** The last root-level property with `key`, or `undefined`. */
+const findRootProperty = (tree: Node | undefined, key: string): Node | undefined => {
+  if (!tree || tree.type !== 'object' || !tree.children) return undefined;
+  let found: Node | undefined;
+  for (const child of tree.children) {
+    if (child.type !== 'property') continue;
+    if (child.children?.[0]?.value === key) found = child;
+  }
+  return found;
+};
+
+type ProviderIconsValidation =
+  | { ok: true; value: Record<string, string> }
+  | { ok: false; message: string };
+
+/**
+ * Strict `providerIcons` validation from a root tree. `parseProviderIcons` is
+ * lenient and drops bad entries; a form or raw import that silently loses a
+ * mapping would surprise the user, so every bad entry is rejected here.
+ * Own names are rebuilt with `defineProperty`, so `__proto__` survives.
+ */
+const validateProviderIconsNode = (node: Node | undefined): ProviderIconsValidation => {
+  if (!node || node.type !== 'object' || !node.children) {
+    return { ok: false, message: 'providerIcons must be a JSON object.' };
+  }
+
+  const icons: Record<string, string> = {};
+  for (const child of node.children) {
+    if (child.type !== 'property') continue;
+    const keyNode = child.children?.[0];
+    const valueNode = child.children?.[1];
+    if (!keyNode || typeof keyNode.value !== 'string') {
+      return { ok: false, message: 'providerIcons keys must be strings.' };
+    }
+    const key = keyNode.value;
+    if (key.length === 0 || key.length > MAX_PROVIDER_ICON_LENGTH) {
+      return {
+        ok: false,
+        message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+      };
+    }
+    if (
+      !valueNode ||
+      valueNode.type !== 'string' ||
+      typeof valueNode.value !== 'string' ||
+      valueNode.value.length === 0 ||
+      valueNode.value.length > MAX_PROVIDER_ICON_LENGTH
+    ) {
+      return {
+        ok: false,
+        message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+      };
+    }
+    Object.defineProperty(icons, key, {
+      value: valueNode.value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    if (Object.keys(icons).length > MAX_PROVIDER_ICONS) {
+      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
+    }
+  }
+
+  return { ok: true, value: icons };
+};
+
+/**
+ * Writes the six non-order settings in place with `modify`/`applyEdits`, then
+ * reuses {@link setCardOrderText} for `cardOrder` so the array keeps exactly
+ * the established formatting. Comments outside the replaced values, unknown
+ * top-level keys, indentation, the line ending, and a single leading BOM are
+ * preserved. Returns `null` for a structurally damaged document.
+ */
+export const setConfigValuesText = (
+  text: string,
+  values: ConfigSettingsValues,
+): string | null => {
+  const { body, bom } = splitLeadingBom(text);
+  const inspection = inspectConfigDocument(body);
+  if (inspection.state !== 'ok') return null;
+
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  const indentMatch = /^([ \t]+)"/m.exec(body);
+  const indent = indentMatch?.[1];
+  const insertSpaces = indent ? !indent.includes('\t') : true;
+  const formattingOptions: FormattingOptions = {
+    insertSpaces,
+    tabSize: insertSpaces ? (indent?.length ?? 2) : 2,
+    eol,
+  };
+
+  const entries: Array<[string, unknown]> = [
+    ['baseUrl', values.baseUrl],
+    ['apiKey', values.apiKey],
+    ['refreshSeconds', values.refreshSeconds],
+    ['fontScale', values.fontScale],
+    ['language', values.language],
+    // `modify` serialises objects with `Object.keys`, so own `__proto__`
+    // names from `validateConfigSettingsValues` survive the round trip.
+    ['providerIcons', values.providerIcons],
+  ];
+
+  let edited = body;
+  for (const [key, value] of entries) {
+    edited = applyEdits(edited, modify(edited, [key], value, { formattingOptions }));
+  }
+
+  return setCardOrderText(bom ? `\uFEFF${edited}` : edited, values.cardOrder);
+};
+
+/**
+ * Best-effort `cardOrder` for the raw report when the rest of the document is
+ * damaged. A tolerant parse may still expose the array; anything unreadable
+ * becomes `[]`. This never affects what is written back.
+ */
+export const readCardOrderLenient = (text: string): string[] => {
+  const { body } = splitLeadingBom(text);
+  const errors: ParseError[] = [];
+  const value = parse(body, errors, JSONC_PARSE_OPTIONS);
+  if (!isRecord(value)) return [];
+  // Own property only: a root-level `__proto__` must not supply an inherited order.
+  return parseCardOrder(Object.hasOwn(value, 'cardOrder') ? value.cardOrder : undefined);
+};
+
+/**
+ * Strict validation for a raw save or paste against an explicit default
+ * endpoint. This runs before anything touches the disk, so an invalid
+ * `fontScale`, `language`, `cardOrder`, or `providerIcons` is reported to the
+ * Settings modal instead of being written.
+ *
+ * `defaultBaseUrl` is a parameter rather than `DEFAULT_BASE_URL` so the panel
+ * can validate its raw editor with this function without dragging the literal
+ * endpoint into `panel/main.js`, which must never carry a network address.
+ *
+ * Every root field is read through `Object.hasOwn`: jsonc-parser materialises
+ * an object with `obj[key] = value`, so a root-level `"__proto__"` replaces the
+ * object's prototype and an inherited `baseUrl` or `apiKey` would otherwise be
+ * accepted as configuration.
+ */
+export const validateRawConfigDocument = (
+  text: string,
+  defaultBaseUrl: string,
+): { ok: true; values: ConfigSettingsValues } | { ok: false; message: string } => {
+  const inspection = inspectConfigDocument(text);
+
+  if (inspection.state === 'syntax') {
+    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(', ')})` : '';
+    return { ok: false, message: `The config file is not valid JSONC${detail}.` };
+  }
+  if (inspection.state === 'duplicate') {
+    return { ok: false, message: `The config file repeats top-level keys: ${inspection.keys.join(', ')}.` };
+  }
+  if (inspection.state === 'non-object') {
+    return { ok: false, message: 'The config file must hold a JSON object.' };
+  }
+
+  const raw = inspection.value;
+  /** An own root property's value, or the caller's default when it is absent. */
+  const ownOrDefault = (key: string, fallback: unknown): unknown =>
+    Object.hasOwn(raw, key) ? raw[key] : fallback;
+
+  const validated = validateConfigSettingsValues({
+    baseUrl: ownOrDefault('baseUrl', defaultBaseUrl),
+    apiKey: ownOrDefault('apiKey', null),
+    refreshSeconds: ownOrDefault('refreshSeconds', DEFAULT_REFRESH_SECONDS),
+    fontScale: ownOrDefault('fontScale', DEFAULT_FONT_SCALE),
+    cardOrder: ownOrDefault('cardOrder', []),
+    language: ownOrDefault('language', DEFAULT_LANGUAGE),
+    providerIcons: ownOrDefault('providerIcons', {}),
+  });
+  if (!validated.ok) return { ok: false, message: validated.message };
+
+  // `inspection.value` loses an own `__proto__` icon name to the parser's
+  // setter, so the mapping is validated and rebuilt from the tree instead.
+  const { body } = splitLeadingBom(text);
+  const tree = parseTree(body, [], JSONC_PARSE_OPTIONS);
+  let providerIcons = validated.value.providerIcons;
+  const property = findRootProperty(tree, 'providerIcons');
+  if (property) {
+    const strict = validateProviderIconsNode(property.children?.[1]);
+    if (!strict.ok) return { ok: false, message: strict.message };
+    providerIcons = strict.value;
+  }
+
+  return { ok: true, values: { ...validated.value, providerIcons } };
+};
+
+/** The service's strict raw check, against the loopback default endpoint. */
+export const validateRawConfigText = (
+  text: string,
+): { ok: true; values: ConfigSettingsValues } | { ok: false; message: string } =>
+  validateRawConfigDocument(text, DEFAULT_BASE_URL);

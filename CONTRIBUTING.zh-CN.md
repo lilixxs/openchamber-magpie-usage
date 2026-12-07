@@ -68,12 +68,12 @@ bun run icons:sync     # 从 yetone/magpie main 强制同步图标（--force）
 }
 ```
 
-它是面板对 OpenChamber 界面字号设置的手动等价物。宿主不会把该百分比传给 guest 帧：SDK 2.5.1 的 `HostReadyContext` 只带 font、mono 与 radius，`applyHostReady` 给 guest 根写 `0.875rem`，面板随后在每次 `onReady` 后按缩放值覆盖。因此配置卡显示当前百分比，并提示用户把 `fontScale` 设成与 OpenChamber 相同的百分比。
+它是面板对 OpenChamber 界面字号设置的手动等价物。宿主不会把该百分比传给 guest 帧：SDK 2.5.1 的 `HostReadyContext` 只带 font、mono 与 radius，`applyHostReady` 给 guest 根写 `0.875rem`，面板随后在每次 `onReady` 后按缩放值覆盖。因此设置弹窗会显示当前 `fontScale` 百分比，并提示用户把 `fontScale` 设成与 OpenChamber 相同的百分比。
 
 契约：
 
-- 非法值（非整数或越界）回退 100 并置 `fontScaleInvalid`。`GET /config` 回传 `fontScale` 与 `fontScaleInvalid`，面板显示可见提示，端点与 API 密钥不受影响。
-- `POST /config/order` 只合并 `cardOrder`，保留 `fontScale`。
+- 非法值（非整数或越界）回退 100 并置 `fontScaleInvalid`。`GET /config` 回传 `fontScale` 与 `fontScaleInvalid`，设置弹窗显示可见提示，端点与 API 密钥不受影响。
+- `POST /config/order` 只合并 `cardOrder`，保留 `fontScale`；`POST /config/save` 保存后立即应用新的 `fontScale`。
 - 图表标签与 `fontScale` 无关：30 天 7 个 `MM-DD` 标签，24 小时 6 个 `HH` 标签。
 - 覆盖：`tests/config.test.ts`（解析与回退）、`tests/service.test.ts`（`/config` 回报）、`tests/panel-host.test.ts`（重复 ready 后的根字号、无效提示、图表标签的文本、固定数量与 `fontScale` 无关）。
 
@@ -87,31 +87,33 @@ bun run icons:sync     # 从 yetone/magpie main 强制同步图标（--force）
 - 拒绝尾随逗号。拒绝重复的顶层键（更深层的重复允许）。所有语法错误都会被收集；不检查 `errors` 就绝不信任容错解析器给出的半截值。
 - 允许单个前导 UTF-8 BOM，`cardOrder` 编辑会保留它。第二个前导 BOM，或第一个字符之后任何位置出现 BOM，仍按语法错误处理。
 - 未知顶层键解析时被忽略，在 `cardOrder` 编辑时逐字节保留。
-- 严格 JSON 原样有效，不会被重排格式。保存只替换根级 `cardOrder` 的值，用 `jsonc-parser` 编辑；该数组内部的注释可能丢失，生成的模板对此有说明。
+- 严格 JSON 原样有效，不会被重排格式。`POST /config/order` 只替换根级 `cardOrder` 的值；`POST /config/save`（`mode: 'form'`）使用 `setConfigValuesText` 就地更新 7 个字段（或 `mode: 'raw'` 在 `validateRawConfigText` 校验后按原文本写入）。两者均用 `jsonc-parser` 编辑，被替换值之外的注释、未知键、缩进与 CRLF/LF 换行逐字节保留；`cardOrder` 数组内部的注释可能丢失，生成的模板对此有说明。
 
 创建与存储：
 
-- 首次打开：文件确实缺失且实例作用域的宿主存储标记 `openchamber-magpie-usage:v1:config-initialized` 不存在时，面板调用一次 `POST /config/create`，拿到完整的双语模板。标记已存在而文件后来被删除时，面板不会重建，配置卡改为显示创建按钮。
-- 那个标记是面板唯一存储的东西。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，标记里也绝不放配置、路径、密钥、顺序或折叠状态。标记读写失败时，面板既不自动创建，也不当作首次安装；手动按钮照常可用。
-- 文件缺失时重排卡片是明确的例外：它会按当前顺序创建模板。
-- 面板读取 `/config` 失败（服务错误或结构异常）时，卡头显示 `config.status.unchecked`（`Unable to check`/「无法检查」，warning 色调）而不是文件 `invalid`；`config.loadFailed` 显示原因，不回显上游原文。失败优先于上一次的有效性：旧的 `Valid` 不会存活到证明它的失败之后，下一轮读取成功即恢复真实状态。usage/quotas 请求失败不会把有效配置变成 `Unable to check`；失败期间不写存储、不触发创建，也不用陈旧的 `missing` 报告发起创建。
+- 首次打开：文件确实缺失且实例作用域的宿主存储标记 `openchamber-magpie-usage:v1:config-initialized` 不存在时，面板调用一次 `POST /config/create`，拿到完整的双语模板。标记已存在而文件后来被删除时，面板不会重建，设置弹窗改为显示创建按钮。
+- 那个标记是面板唯一存储的东西。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，标记里也绝不放配置、路径、密钥、顺序或折叠状态。标记读写失败时，面板既不自动创建，也不当作首次安装；设置弹窗里的手动按钮照常可用。
+- 文件缺失时重排卡片或保存设置是明确的例外：它们会按当前顺序/设置创建模板。
+- 面板读取 `/config` 失败（服务错误或结构异常）时，设置弹窗状态显示 `config.status.unchecked`（`Unable to check`/「无法检查」，warning 色调，且顶部齿轮按钮显示提示圆点）而不是文件 `invalid`；`config.loadFailed` 显示原因，不回显上游原文。失败优先于上一次的有效性：旧的 `Valid` 不会存活到证明它的失败之后，下一轮读取成功即恢复真实状态。usage/quotas 请求失败不会把有效配置变成 `Unable to check`；失败期间不写存储、不触发创建，也不用陈旧的 `missing` 报告发起创建。
 
 写入与恢复：
 
 - 同一服务进程内的所有写入跑在同一条 promise 链上。文件保留原权限（读不到时 0600）；服务新建的文件在平台支持时为 0600。
-- 只编辑根级 `cardOrder` 的范围。其他字段、未知键、数组之外的注释、缩进与 CRLF/LF 换行逐字节保留。
-- 新建是排他的（硬链接，失败时回退到排他 `wx` 打开），期间出现的文件绝不会被覆盖。保存顺序在发布前重读文件，内容已变就返回 409 `config-conflict`；与其他进程的竞态无法被绝对排除。
-- 结构损坏的文档（语法错误、重复顶层键、根不是对象）只在保存顺序时重建：完整模板 + 提交的顺序，再把旧原文逐行追加为带双语标记的 `//` 注释。不生成 `.bak`，也不删除旧备份。字段值错误不重建——只改 `cardOrder`。读不到、权限不足或非普通文件的路径绝不被覆盖，也绝不报成功。
+- `POST /config/order` 只编辑根级 `cardOrder` 的范围；`POST /config/save`（`mode: 'form'`）通过 `setConfigValuesText` 就地编辑 7 个字段，`mode: 'raw'` 经 `validateRawConfigDocument` / `validateRawConfigText` 校验后按原文本写入（请求体上限 256 KiB）。其他字段、未知键、数组之外的注释、缩进与 CRLF/LF 换行逐字节保留。
+- 新建是排他的（硬链接，失败时回退到排他 `wx` 打开），期间出现的文件绝不会被覆盖。发布前重读文件：`POST /config/order` 按原文本比对，`POST /config/save` 支持 `expectedRevision`（UTF-8 原文的 SHA-256 十六进制摘要）与 `expectedText`（传 `null` 要求文件仍缺失），不一致就返回 409 `config-conflict`；与其他进程的竞态无法被绝对排除。
+- 若 `POST /config/save` 修改了 `baseUrl` 或 `apiKey`，服务立即清空内存中的额度卡片缓存（`lastGoodCards`、`lastGoodAt`、`lastFreshAt`），面板在关闭弹窗后立即重拉用量与配额。
+- 结构损坏的文档（语法错误、重复顶层键、根不是对象）在 `POST /config/order` 或 `POST /config/save`（`mode: 'form'`）时原地重建：完整模板 + 提交的值/顺序，再把旧原文逐行追加为带双语标记的 `//` 注释。不生成 `.bak`，也不删除旧备份。有效 JSONC 上的字段值错误不重建——只改对应字段。读不到、权限不足或非普通文件的路径绝不被覆盖，也绝不报成功。
 - 服务把 `{ at, restored, defaulted, previousText: 'appended-comments' }` 记在内存里直到重启；回报中绝不含旧原文，也绝不含任何由密钥推导出的内容。
+- 安全边界：`GET /config` 与 `/v1/magpie/*` 只给出 `apiKeyConfigured` 布尔值；`GET /config/raw` 与 `POST /config/save` 是供设置弹窗编辑使用的授权配置接口，传输 `values.apiKey` 与 `rawText`。面板只在设置弹窗打开期间把 `apiKey` 保存在弹窗内存中，关闭、取消、保存或销毁时立即清除。
 
 厂商标识（`providerIcons`）：
 
-- 根级宽松映射：键是 provider 名最后一个 `/` 之后的部分，值是已打包的图标名。最多 200 项，键与值各不超过 80 字符；键可以是任意 own 字符串键（`__proto__`、`constructor` 只作普通映射），值不是对象时整体丢弃，坏项静默丢弃，未知图标名由面板静默忽略。它不产生新的 `invalid`，不改变配置卡卡头。
-- 新建文件的七字段模板默认带 `{ "~keys": "magpie" }`。已有有效文件不会被自动加上该字段，缺该字段的文件生效值为空映射；需要时自行添加。结构损坏重建时，旧 `providerIcons` 映射能从原文证明完整就原样保留，只有无法恢复时才回退模板默认 `{ "~keys": "magpie" }`。
+- 根级宽松映射：键是 provider 名最后一个 `/` 之后的部分，值是已打包的图标名。最多 200 项，键与值各不超过 80 字符；键可以是任意 own 字符串键（`__proto__`、`constructor` 只作普通映射），值不是对象时整体丢弃，坏项静默丢弃，未知图标名由面板静默忽略。它不产生新的 `invalid`，不改变设置弹窗状态头。
+- 新建文件的七字段模板默认带 `{ "~keys": "magpie" }`。已有有效文件不会被自动加上该字段，缺该字段的文件生效值为空映射；需要时可在设置弹窗或配置文件中自行添加。结构损坏重建时，旧 `providerIcons` 映射能从原文证明完整就原样保留，只有无法恢复时才回退模板默认 `{ "~keys": "magpie" }`。
 - `GET /config` 回报 `providerIcons`，内容不含任何由密钥推导的信息。
 - 结构损坏重建时，`providerIcons` 只从可证明完整的根级对象恢复并只保留其中的有效字符串项，否则回退模板默认；其余字段的恢复行为不变。
 
-覆盖：`tests/config.test.ts`（`providerIcons` 宽松对象解析）、`tests/config-document.test.ts`（检查、恢复、就地编辑）、`tests/icons-parse.test.ts`（图标同步：Go/JSON 三源与补充模式的解析夹具、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、可复现性）、`tests/service.test.ts`（`POST /config/create`、`POST /config/order`、`/config` 回报）、`tests/service-bundle.test.ts`（真实 Node 启动产物后的 `/config`、创建与顺序写盘）、`tests/quotas-view.test.ts`（`logoFor` 图标解析链）、`tests/panel-bundle.test.ts`（面板产物断言）、`tests/panel-host.test.ts`（卡片外壳、创建流程、读取失败状态与面板时序）。
+覆盖：`tests/config.test.ts`（`providerIcons` 宽松对象解析）、`tests/config-document.test.ts`（检查、恢复、`setCardOrderText`、`setConfigValuesText`、`validateRawConfigDocument`）、`tests/icons-parse.test.ts`（图标同步：Go/JSON 三源与补充模式的解析夹具、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、可复现性）、`tests/service.test.ts`（`GET /config`、`GET /config/raw`、`POST /config/create`、`POST /config/order`、`POST /config/save`）、`tests/service-bundle.test.ts`（真实 Node 启动产物后的 `/config`、`/config/raw`、创建、顺序写盘与 `/config/save`）、`tests/quotas-view.test.ts`（`logoFor` 图标解析链）、`tests/panel-bundle.test.ts`（面板产物断言）、`tests/panel-host.test.ts`（顶部设置触发器与弹窗、面板配置与配置代码双视图、键名气泡与 `cardOrder` 图标按钮、帮助链接与校验结果卡片、保存与立即生效、冲突与创建流程、读取失败状态与面板时序）。
 
 ## 测试
 
@@ -138,18 +140,18 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 | 文件 | 内容 |
 | --- | --- |
 | `tests/config.test.ts` | 经 `parseConfigText` 的配置校验：文档级失败（JSON 损坏、根不是对象）、http/https 规则、环回判定、凭据与查询串、密钥字符、刷新区间、未知键；`cardOrder` 宽松解析、顺序键编码、`#2` 后缀、已知/未知/过期键的排序；`language` 默认值、显式值、坏值回退且不降级端点；`fontScale` 默认值、50–200 区间与坏值回退且不降级端点；`providerIcons` 宽松对象解析（非对象整体丢弃、坏项静默丢弃、200 项与 80 字符上限、任意 own 键、未知图标名静默忽略、不产生新 `invalid`）。 |
-| `tests/config-document.test.ts` | 严格 JSONC 检查：行/块注释、字符串内的 `//` 与 `/*`、尾随逗号、截断的字符串、空内容、重复顶层键（允许嵌套重复）、根不是对象；单个前导 UTF-8 BOM 被接受且本地 `cardOrder` 编辑保留，第二个/中途 BOM 仍无效；宽松字段错误保留端点而致命错误整体回退；端点/密钥成组的保守恢复、重复字段、无法证明的值、`auto`/`en`/`zh-CN` 语言白名单；只改 `cardOrder` 且保留注释、未知键、缩进与 CRLF；生成的模板本身是合法 JSONC 且只有七个生效键（含 `providerIcons`）。 |
+| `tests/config-document.test.ts` | 严格 JSONC 检查：行/块注释、字符串内的 `//` 与 `/*`、尾随逗号、截断的字符串、空内容、重复顶层键（允许嵌套重复）、根不是对象；单个前导 UTF-8 BOM 被接受且本地 `cardOrder` 编辑保留，第二个/中途 BOM 仍无效；宽松字段错误保留端点而致命错误整体回退；端点/密钥成组的保守恢复、重复字段、无法证明的值、`auto`/`en`/`zh-CN` 语言白名单；`setCardOrderText` 只改 `cardOrder`、`setConfigValuesText` 就地更新 7 个字段（均保留注释、未知键、缩进与 CRLF）；`validateRawConfigDocument` / `validateRawConfigText` 严格校验原始 JSONC；生成的模板本身是合法 JSONC 且只有七个生效键（含 `providerIcons`）。 |
 | `tests/i18n.test.ts` | 注册表合法性、键齐全、占位符一致、CLDR 复数类别（en 的 `one/other`、zh-CN 的 `other`）、插值/回退、`resolveLocale` 的精确匹配与 unsupported 标记；阿拉伯语 `test` 夹具是 RTL 但绝不是运行时匹配。 |
 | `tests/format.test.ts` | 数字/成本/积分/百分比/时间格式化，命中率分母为 0，窗口百分比回退链，金额行优先级。 |
 | `tests/quotas-view.test.ts` | pool 分组与分层折叠（Antigravity 3 行、9 个分层隐藏）、时长排序、无 pool 窗口共用一行、剩余口径金额行、余额拆分、最紧剩余、`logoFor` 图标解析链与兜底。 |
 | `tests/icons-parse.test.ts` | 图标同步工具 `tools/icons/` 的解析：Go/JSON 三源与补充模式的解析夹具（`tests/fixtures/icons/`）、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 404 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、同步可复现。 |
-| `tests/service.test.ts` | Bearer 校验、`/health` 契约、`/config` 回报（路径、端点、不含密钥的 `apiKeyConfigured`、`fontScale`/`fontScaleInvalid`、`providerIcons`、`validity`、`recovery`、旧 `config.json` 被忽略、BOM 前缀文件保留端点/密钥）、改文件即时生效、方法与路径组合 405/404；`POST /config/create`（双语七字段模板、空体、显式顺序、已有文件原样保留、坏体、拒绝非普通路径）；`POST /config/order`（只改 `cardOrder`、保留未知键与权限、保留 BOM 与数组外注释、缺失时新建、原地重建且无 `.bak`、BOM 文件重建保留 BOM 并注释去 BOM 的旧正文、字段错误不重建、拒绝坏体与超大体积、并发写入、401）。全部在 Bun 下从 `src/` 加载服务模块。 |
-| `tests/service-bundle.test.ts` | 磁盘产物 `service/main.js` 的真实 Node 回归：把 bundle 复制到没有 `node_modules` 的隔离临时目录，用 `PATH` 上的真实 Node 子进程（绝不用 Bun 的 `process.execPath`）启动，覆盖 Bearer 鉴权、`/health` 契约、文件缺失回退、`POST /config/create` 的双语模板、`config.jsonc` 字段到达 `/config`、usage/quotas 经真实 HTTP 转发到假网关、`POST /config/order` 保存后保留注释与未知键且不回显密钥。仍解析 `./impl/*` 的 bundle 会在这里失败而不是只在宿主上失败。找不到 Node 时测试直接失败，不跳过。 |
+| `tests/service.test.ts` | Bearer 校验、`/health` 契约、`/config` 回报（路径、端点、不含密钥的 `apiKeyConfigured`、`fontScale`/`fontScaleInvalid`、`providerIcons`、`validity`、`recovery`、旧 `config.json` 被忽略、BOM 前缀文件保留端点/密钥）、`GET /config/raw`（返回 `rawText`、`revision`、含 `apiKey` 的 `values` 与损坏恢复值）、改文件即时生效、方法与路径组合 405/404；`POST /config/create`（双语七字段模板、空体、显式顺序、已有文件原样保留、坏体、拒绝非普通路径）；`POST /config/order`（只改 `cardOrder`、保留未知键与权限、保留 BOM 与数组外注释、缺失时新建、原地重建且无 `.bak`、BOM 文件重建保留 BOM 并注释去 BOM 的旧正文、字段错误不重建、拒绝坏体与超大体积、并发写入、401）；`POST /config/save`（`mode: 'form'` 就地编辑与损坏重建、`mode: 'raw'` 校验与原文本写入、256 KiB 请求体上限、`expectedRevision` / `expectedText` 含 `null` 缺失基线与 409 `config-conflict`、变更 `baseUrl` / `apiKey` 时清空额度缓存）。全部在 Bun 下从 `src/` 加载服务模块。 |
+| `tests/service-bundle.test.ts` | 磁盘产物 `service/main.js` 的真实 Node 回归：把 bundle 复制到没有 `node_modules` 的隔离临时目录，用 `PATH` 上的真实 Node 子进程（绝不用 Bun 的 `process.execPath`）启动，覆盖 Bearer 鉴权、`/health` 契约、文件缺失回退、`POST /config/create` 的双语模板、`config.jsonc` 字段到达 `/config`、`GET /config/raw`、usage/quotas 经真实 HTTP 转发到假网关、`POST /config/order` 与 `POST /config/save` 保存后保留注释与未知键。仍解析 `./impl/*` 的 bundle 会在这里失败而不是只在宿主上失败。找不到 Node 时测试直接失败，不跳过。 |
 | `tests/usage.test.ts` | 周期与密钥转发、缺省周期、非法周期、缺失字段不产生 NaN、401/403/500/超时/连不上/非 JSON/结构不符。 |
 | `tests/quotas.test.ts` | 全部卡片变体、`kept`/`refresh` 转发、节流、空缓存回退、跨源重定向拒绝、同源重定向跟随。 |
-| `tests/secret.test.ts` | 密钥不出现在 `/config`、日志、构建产物；源码无密钥字面量。 |
-| `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存首开标记（绝不存配置、路径、密钥、顺序或折叠状态）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、两列网格与容器查询存在。 |
-| `tests/panel-host.test.ts` | 用 fake host 挂载面板：首屏 `/config`、usage、`kept=1` 请求与 KPI/额度卡；`HostRequestError` 各 code、服务错误词汇表、非 JSON 与响应形状错误且不回显上游原文；周期切换只重拉 usage；手动刷新带 `refresh=1`；throttled/stale 文案；键盘排序写入 `/config/order`、写失败显示 `order not saved`、展开/折叠；重复 `onReady` 不重复挂载、`serviceStatus` 四种徽章；`language` 与宿主 locale 的选择、回退与 `languageInvalid`；阿拉伯语回退英文且 `dir=ltr`；重复 ready 后的根字号；无效 `fontScale` 提示；图表标签：MM-DD 与 HH 文本、固定数量、各标签所在格，以及与 `fontScale` 无关；配置卡外壳（页脚前最后一张、默认收起、卡头状态只看文件有效性、重新挂载后复位、路径复制按钮的成功与失败反馈、恢复细节在卡体）；配置创建（首开只创建一次并记住、已有文件绝不覆盖、存储失败既不自动创建也不挡住手动按钮、确认/取消流程只发意图与顺序、创建失败可重试、标记写入失败绝不回滚文件）；配置读取失败（`/config` 失败或结构异常时卡头显示 `Unable to check`/`无法检查` 而不是 `Invalid`/`Checking`，`config.loadFailed` 显示原因且不回显上游原文，下一轮读取成功后恢复真实有效性，usage/quotas 失败不会把有效配置变成 `Unable to check`，失败期间不写存储、不触发创建）。 |
+| `tests/secret.test.ts` | 密钥不出现在 `/config`、`/v1/magpie/*`、日志与构建产物；源码无密钥字面量（`/config/raw` 与 `/config/save` 为授权设置接口，按设计携带密钥供设置弹窗编辑，由服务测试覆盖）。 |
+| `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存首开标记（绝不存配置、路径、密钥、顺序或折叠状态）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、包体积不超 900KB（`900 * 1024` 字节）上限、两列网格与容器查询存在。 |
+| `tests/panel-host.test.ts` | 用 fake host 挂载面板：首屏 `/config`、usage、`kept=1` 请求与 KPI/额度卡；`HostRequestError` 各 code、服务错误词汇表、非 JSON 与响应形状错误且不回显上游原文；周期切换只重拉 usage；手动刷新带 `refresh=1`；throttled/stale 文案；键盘排序写入 `/config/order`、写失败显示 `order not saved`、展开/折叠；重复 `onReady` 不重复挂载、`serviceStatus` 四种徽章；`language` 与宿主 locale 的选择、回退与 `languageInvalid`；阿拉伯语回退英文且 `dir=ltr`；重复 ready 后的根字号；无效 `fontScale` 提示；图表标签：MM-DD 与 HH 文本、固定数量、各标签所在格，以及与 `fontScale` 无关；顶部设置齿轮触发器（含提示圆点）与模态设置弹窗（替换旧版底部配置卡、状态头只看文件有效性、路径复制按钮的成功与失败反馈、恢复详情、面板配置与配置代码双视图切换（面板配置用键名气泡标注 7 个字段并用图标按钮控制 `cardOrder` 上移/下移/移除、排版精简；配置代码视图上方提供通过 `host.openUrl` 打开的 GitHub 帮助链接与「校验」按钮并在最下方弹出通过/完整错误结果卡片，附简洁复制/粘贴引导）、掩码 `apiKey` 显示/隐藏/清除并在关闭/取消/保存/销毁时清零、底部仅保留保存与取消按钮、`expectedRevision` 与 409 冲突提示、保存后立即生效且端点/密钥变化时重拉）；配置创建（首开只创建一次并记住、已有文件绝不覆盖、存储失败既不自动创建也不挡住手动按钮、确认/取消流程只发意图与顺序、创建失败可重试、标记写入失败绝不回滚文件）；配置读取失败（`/config` 失败或结构异常时状态显示 `Unable to check`/`无法检查` 而不是 `Invalid`/`Checking`，`config.loadFailed` 显示原因且不回显上游原文，下一轮读取成功后恢复真实有效性，usage/quotas 失败不会把有效配置变成 `Unable to check`，失败期间不写存储、不触发创建）。 |
 | `tests/health.test.ts` | 面板与服务共用的 `/health` 契约。 |
 | `tests/manifest.test.ts` | 清单路径、必需构建产物与包元数据。 |
 | `tests/harness.ts`、`tests/fixtures.ts` | 假网关与抓取载荷夹具；支撑文件，不是测试套件。 |
@@ -174,6 +176,9 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 - 同次修复还用临时目录中的服务产物在 Node 22.23.4 下连接真实环回 Magpie 网关（`127.0.0.1:3425`）：`/config`、用量、配额均返回 200，配额返回 14 张卡。未读取用户配置或使用真实密钥；这不等于验证了 OpenChamber 安装或侧栏外观。
 - 2026-11-09 图标轮（主控提供）：`bun install --frozen-lockfile` 与 `bun run build` 均 exit 0（锁文件未变、两份产物已构建）；Node 22.23.4 把磁盘服务产物复制到无 `node_modules` 的隔离目录，用临时新配置（不读真实用户文件、不用真实密钥）验证创建、`/config` 与配额均为 200、15 张卡：生成映射自动命中 9 卡 + 新模板 `~keys` 1 卡，5 个自定义渠道（ai-studio、gemini-web、our-free-model、openai-mm、corecode）回退 `generic`。这不是真实宿主外观验证。同轮把该隔离服务经真实 HTTP 桥接到 happy-dom 挂载的当前 `mountPanel`（fake `host.serviceRequest`）：15 个 DOM 卡与 `data-logo` 均与解析结果一致、没有外链 `img`，exit 0；两份产物重复构建哈希一致。这仍不是 Electron/OpenChamber 真实宿主，也不是像素验证，截图未动。正式 `bun run check`（未绕过 preload）exit 0：394 通过、0 失败、4312 断言、15 个文件，顺序 typecheck → build → test（日志：主控 `temp/check-full.txt`）；随后 `bun run build` exit 0，`panel/main.js` 537,505 字节、SHA-256 `FC0EA237A246FC084E5500B7751B4B6EAC40F2C3DA2D4A4B8361C8372156D22F`，`service/main.js` 80,202 字节、SHA-256 `B2EED0ED29E0BDD20304D576D7732D80080E9EC6AE13566D82FC3B2A029CCA62`，与前一次构建字节相同；`git diff --check` exit 0；生成物 source sha 仍为 `4436b7d98f7abd0ca1b54d76ef1c7afc87367531`（以生成物为准）。另有正式单文件 `bun test tests/config.test.ts` 49 通过 0 失败，以及隔离副本断网 + git 不可用下 preload 1 通过 1 警告、两生成物与 `panel/main.js` 字节不变的回退证据。
 
+- 设置弹窗与 `/config/raw`、`/config/save` 早期轮次（历史记录）：`bun run check`（typecheck → build → test）全绿，16 个文件共 490 个测试通过、0 失败；`panel/main.js` 为 903,024 字节（在 `tests/panel-bundle.test.ts` 断言的 `900 * 1024` = 921,600 字节上限内），`service/main.js` 为 111,908 字节。
+- 设置弹窗精简与 `1.0.0` 发布检查（**配置代码** 标签页、GitHub **帮助** 链接、**校验** 按钮与底部校验结果卡片、7 项键名气泡、`cardOrder` 图标按钮、底部仅保留 **保存** / **取消**，以及 `fontScale` 数字输入框内边距/列宽修复）：`bun run check`（typecheck → build → test）全绿，16 个文件共 497 个测试通过、0 失败（6,405 次断言）；`src/shared/provider-icons.generated.ts` 的 `SOURCE_SHA` 为 `7b380b6340f5ca85e9ea520bac405b145ecf7ef1`（精确值以生成物头部为准），`panel/main.js` 为 901,508 字节（在 `900 * 1024` = 921,600 字节上限内），`service/main.js` 为 111,908 字节。
+
 未验证：
 
 - `docs/images/` 里的大部分截图拍摄于 `fontScale`（旧 12px 设计尺寸）与 0.3.1 之前。Command Code 额度卡对、排序对与折叠列表已在 0.4.0 上重拍；其余功能组仍需重拍。
@@ -181,9 +186,9 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 - 完整 `--oc-*` 主题矩阵：截图中的面板是浅色主题；深色宿主主题未逐一对比。
 - 其他 magpie 版本的窗口命名与 `pool` 字段：折叠规则只认 `(High|Low|Medium)`，且只作用于有 pool 的窗口。
 - 上游 `kept=1` 在其他 magpie 版本下的语义；本机返回空列表。
-- 没有针对当前构建做过真实宿主安装：JSONC 文件、默认收起的配置卡、首开自动创建、复制路径按钮、409 `config-conflict` 路径与原地重建，都只由自动化测试（`tests/config-document.test.ts`、`tests/service.test.ts`、`tests/panel-host.test.ts`，配合 fake host、happy-dom 与本地真实 HTTP）覆盖。当前构建没有做过右侧栏像素检查。
+- 没有针对当前构建做过真实宿主安装：JSONC 文件、顶部设置齿轮与设置弹窗、首开自动创建、复制路径按钮、409 `config-conflict` 路径与原地重建，都只由自动化测试（`tests/config-document.test.ts`、`tests/service.test.ts`、`tests/panel-host.test.ts`，配合 fake host、happy-dom 与本地真实 HTTP）覆盖。当前构建没有做过真实 Electron 宿主安装与右侧栏像素检查。
 - 配置读取失败时的 `Unable to check`/「无法检查」状态、`config.loadFailed` 提示与成功重试恢复，只由 `tests/panel-host.test.ts` 的 fake host 覆盖；真实 Electron 宿主下尚未验证。
-- `docs/images/` 里的截图同样早于 `config.jsonc` 与默认收起的配置卡。
+- `docs/images/` 里的配置/语言截图仍拍摄于旧版底部折叠配置卡时期，早于本次设置弹窗改动，待重截。
 - 跨进程写入竞态：写入在单个服务进程内串行，发布前会重读文件，但另一个进程在这次读取与 `rename` 之间写入的情况无法由测试套件排除。
 - 图标同步契约与 `providerIcons` 尚未在真实宿主下验证：Node 22 隔离验证只覆盖服务产物层，右侧栏像素外观与真实宿主交互仍未做；本轮没有重截 `docs/images/`，截图仍早于本次改动。
 - Windows 上真实构建的超时行为，以及服务跨进程写入在 crash 时的原子性：未知，未验证。
@@ -191,7 +196,7 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 
 ## 调试
 
-没有开发服务器。实际循环是：构建，把目录作为本地扩展安装，打开面板，读配置卡与服务状态徽章。配置卡显示配置路径、文件有效性、生效端点、是否配置密钥、刷新间隔、当前 `fontScale` 百分比、配置问题，以及重建后的恢复详情（哪些字段被恢复、哪些回退默认）。错误卡显示服务给出的类别、状态码与端点。
+没有开发服务器。实际循环是：构建，把目录作为本地扩展安装，打开面板，打开顶部设置弹窗并查看服务状态徽章。设置弹窗显示配置路径、文件有效性、7 项设置的当前值与原文件 JSONC、配置问题，以及重建后的恢复详情（哪些字段被恢复、哪些回退默认）。错误卡显示服务给出的类别、状态码与端点。
 
 常用检查：
 
@@ -199,7 +204,7 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 - `bun test tests/service-bundle.test.ts` 检查磁盘上的 `service/main.js` 能被真实 Node 启动（需要 `PATH` 中有 Node）。
 - `bun test tests/panel-host.test.ts` 检查面板到宿主的桥接。
 - `GET /health` 返回 `{ ok, name, apiVersion }`。服务只绑 `127.0.0.1`，要求 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`。如果必须探测运行中的服务，使用环境里的宿主 token；不要把 token 粘进 issue、日志或提交。
-- `GET /config` 回报 `configPath`、`baseUrl`、`host`、`loopback`、`language`、`languageInvalid`、`providerIcons`、`cardOrder`、`cardOrderInvalid`、`fontScale`、`fontScaleInvalid`、`refreshSeconds`、`recovery`、`source`、`present`、`validity`、`issue`、`issues`，以及 `apiKeyConfigured`（布尔值，绝不是密钥）。写路由是 `POST /config/create` 与 `POST /config/order`；其他方法/路径组合一律 405 或 404。
+- `GET /config` 回报 `configPath`、`baseUrl`、`host`、`loopback`、`language`、`languageInvalid`、`providerIcons`、`cardOrder`、`cardOrderInvalid`、`fontScale`、`fontScaleInvalid`、`refreshSeconds`、`recovery`、`source`、`present`、`validity`、`issue`、`issues`，以及 `apiKeyConfigured`（布尔值，绝不是密钥）。`GET /config/raw` 为授权设置接口，返回 `rawText`、`revision` 与含 `apiKey` 的 `values`。写路由是 `POST /config/create`、`POST /config/order` 与 `POST /config/save`（256 KiB 上限）；其他方法/路径组合一律 405 或 404。
 - 上游网关是环回地址时可直接探测：`GET http://127.0.0.1:3425/v1/magpie/usage?period=today` 与 `GET http://127.0.0.1:3425/v1/magpie/quotas`。
 
 服务每个请求都重读 `config.jsonc`，改好文件即可生效，不用重启。语言改动在下一轮面板刷新（默认 60 秒）生效。服务不记录 token；不要破坏这一点。
@@ -306,7 +311,7 @@ import zhCN from '../../panel/locales/zh-CN.json';
 
 ### 语言配置
 
-面板没有语言控件。设置放在已安装包之外，因为宿主更新时会替换 Git 安装的包目录：
+语言可以在设置弹窗的 **面板配置** 视图中直接切换，也可以直接编辑包外的配置文件（宿主更新时会替换 Git 安装的包目录，因此用户设置保存在包外）：
 
 - `$XDG_CONFIG_HOME/openchamber-magpie-usage/config.jsonc`，或
 - 没有 `XDG_CONFIG_HOME` 时的 `~/.config/openchamber-magpie-usage/config.jsonc`。Windows 使用同一 `~/.config` 布局，例如 `%USERPROFILE%\.config\openchamber-magpie-usage\config.jsonc`。
@@ -323,15 +328,15 @@ import zhCN from '../../panel/locales/zh-CN.json';
 
 `language` 为 `auto`、`en` 或 `zh-CN`。大小写敏感，必须等于 `index.json` 中非 `test` 的 `code`；标了 `test` 的条目（如 `ar`）不是运行时语言。`auto` 跟随宿主 locale 的精确匹配（`zh-CN` 显示简体中文）；其他宿主 locale 都显示英文——包括 `ar`，它解析为英文、`dir=ltr`。文字用宿主字体栈渲染，动态数据里显示什么，取决于宿主字体支持什么。
 
-服务每次请求都读文件，并在 `GET /config` 返回 `language` 与 `languageInvalid`。面板每轮刷新（默认 60 秒）读 `/config`，语言改动在下一轮刷新生效，不用重启服务或应用。
+服务每次请求都读文件，并在 `GET /config` 返回 `language` 与 `languageInvalid`。在设置弹窗保存会立即应用新语言；手动修改磁盘文件则会在面板下一轮刷新（默认 60 秒）重读 `/config` 时生效，不用重启服务或应用。
 
 | 情况 | 行为 |
 | --- | --- |
 | `language` 缺失 | `auto`；无提示。 |
-| `language` 不是非空字符串 | `auto`；`languageInvalid` 为 true，面板显示带路径的提示。端点与密钥照常生效。 |
-| 合法字符串但不是运行时 code（未知，或 `ar` 这类 `test` 夹具） | `auto`；面板显示带路径的 `config.language.unsupported`。 |
+| `language` 不是非空字符串 | `auto`；`languageInvalid` 为 true，设置弹窗显示带路径的提示。端点与密钥照常生效。 |
+| 合法字符串但不是运行时 code（未知，或 `ar` 这类 `test` 夹具） | `auto`；设置弹窗显示带路径的 `config.language.unsupported`。 |
 | 宿主 locale 为 `ar`（测试夹具） | `auto` 解析为英文、`dir=ltr`；无提示。 |
-| 文件缺失 | `auto`；原有的「No config file yet」说明使用宿主语言，卡片同时给出「创建配置文件」按钮。 |
+| 文件缺失 | `auto`；原有的「No config file yet」说明使用宿主语言，设置弹窗同时给出「创建配置文件」按钮。 |
 | JSONC 文档非法（语法错误、重复顶层键、根不是对象） | `auto`；原有配置问题说明使用宿主语言。 |
 | 服务不可用 | 面板保持英文；服务卡显示原有错误。 |
 

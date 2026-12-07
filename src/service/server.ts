@@ -4,11 +4,14 @@
 // Routes:
 //   GET    /health                     unchanged contract
 //   GET    /config                     path, endpoint, validity, card order
+//   GET    /config/raw                 current text plus form values
 //   POST   /config/create              idempotent creation of the JSONC file
 //   POST   /config/order               merge `cardOrder`, or rebuild a damaged file
+//   POST   /config/save                write form values or validated raw text
 //   GET    /v1/magpie/usage?period=    normalised usage summary
 //   GET    /v1/magpie/quotas[?kept=1]  normalised quota cards
 //   GET    /v1/magpie/quotas?refresh=1 a fresh read, throttled
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 import {
@@ -17,16 +20,32 @@ import {
   decodeQuotas,
   decodeUsage,
   isPeriod,
+  validateConfigSettingsValues,
+  type ConfigRawReport,
   type ConfigRecovery,
   type ConfigReport,
+  type ConfigSettingsValues,
   type QuotaCard,
   type QuotaReport,
   type ServiceErrorBody,
   type ServiceErrorKind,
   type UsageReport,
 } from '../shared/magpie.ts';
-import { defaultConfigPath, readConfig } from './config.ts';
-import { ConfigWriteError, createConfigFile, saveCardOrder } from './config-write.ts';
+import {
+  parseConfigText,
+  readCardOrderLenient,
+  recoverConfigValues,
+  validateRawConfigText,
+} from '../shared/config-document.ts';
+import { defaultConfigPath, readConfig, readConfigFile } from './config.ts';
+import { TEMPLATE_DEFAULTS, renderConfigTemplate } from './config-template.ts';
+import {
+  ConfigWriteError,
+  createConfigFile,
+  saveCardOrder,
+  saveConfigForm,
+  saveConfigRaw,
+} from './config-write.ts';
 import { requestUpstream, type UpstreamFailure } from './upstream.ts';
 import { SERVICE_API_VERSION, SERVICE_NAME } from '../shared/health.ts';
 
@@ -55,8 +74,10 @@ export type LocalService = {
 
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 15_000;
 const DEFAULT_REFRESH_MIN_INTERVAL_MS = 30_000;
-/** Cap for a `/config/order` body; an order of 500 keys is far smaller. */
+/** Cap for `/config/order` and `/config/create`; a 500-key order is far smaller. */
 const MAX_ORDER_BODY_BYTES = 64 * 1024;
+/** Cap for `/config/save`, which can carry up to 500 cardOrder keys, 200 providerIcons, and comments. */
+const MAX_SAVE_BODY_BYTES = 256 * 1024;
 
 const writeJson = (response: ServerResponse, status: number, body: unknown): void => {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -93,7 +114,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 type BodyRead = { ok: true; text: string } | { ok: false };
 
 /** Reads a bounded body; an oversized one is drained and reported, not buffered. */
-const readBody = (request: IncomingMessage): Promise<BodyRead> =>
+const readBody = (request: IncomingMessage, maxBytes = MAX_ORDER_BODY_BYTES): Promise<BodyRead> =>
   new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -101,7 +122,7 @@ const readBody = (request: IncomingMessage): Promise<BodyRead> =>
     request.on('data', (chunk: Buffer) => {
       if (tooLarge) return;
       size += chunk.length;
-      if (size > MAX_ORDER_BODY_BYTES) {
+      if (size > maxBytes) {
         tooLarge = true;
         chunks.length = 0;
         return;
@@ -225,6 +246,96 @@ export const createService = (options: ServiceOptions): LocalService => {
         validity: config.validity,
         issue: config.issue,
         issues: config.issues,
+      };
+      writeJson(response, 200, report);
+      return;
+    }
+
+    if (pathname === '/config/raw') {
+      // One atomic read: `rawText`, `revision`, `validity`, `issue`, `issues`,
+      // and `values` all describe the same bytes. A second `loadConfig()` could
+      // read a file that changed in between.
+      const file = await readConfigFile(configPath);
+
+      if (file.kind === 'ok') {
+        const config = parseConfigText(file.text).config;
+
+        let values: ConfigSettingsValues;
+        if (config.issue === null) {
+          // Valid or only a lenient field problem: the config already holds the
+          // effective values (bad lenient fields fall back to their defaults).
+          values = {
+            baseUrl: config.baseUrl,
+            apiKey: config.apiKey,
+            refreshSeconds: config.refreshSeconds,
+            fontScale: config.fontScale,
+            cardOrder: config.cardOrder,
+            language: config.language,
+            providerIcons: config.providerIcons,
+          };
+        } else {
+          // Structurally damaged or a fatal field error: recover what is
+          // provable and keep a readable cardOrder, so the Form view can edit
+          // instead of starting from an empty template.
+          values = {
+            ...recoverConfigValues(file.text).values,
+            cardOrder: readCardOrderLenient(file.text),
+          };
+        }
+
+        const report: ConfigRawReport = {
+          configPath,
+          present: true,
+          validity: config.validity,
+          issue: config.issue,
+          issues: config.issues,
+          recovery: recoveryNotice,
+          rawText: file.text,
+          fromFile: true,
+          revision: createHash('sha256').update(file.text, 'utf8').digest('hex'),
+          values,
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+
+      // A missing or unreadable file gets the template text and defaults; a
+      // raw create is only allowed when the file is genuinely missing.
+      const defaults: ConfigSettingsValues = { ...TEMPLATE_DEFAULTS, cardOrder: [] };
+      if (file.kind === 'missing') {
+        const report: ConfigRawReport = {
+          configPath,
+          present: false,
+          validity: 'missing',
+          issue: null,
+          issues: [],
+          recovery: recoveryNotice,
+          rawText: renderConfigTemplate([]),
+          fromFile: false,
+          revision: null,
+          values: defaults,
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+
+      // Not a regular file or not readable: the same safe issue `config.ts`
+      // reports, built from this read instead of a second one.
+      const message =
+        file.kind === 'not-regular'
+          ? 'The config path is not a regular file.'
+          : `The config file could not be read (${file.code ?? 'unknown error'}).`;
+      const report: ConfigRawReport = {
+        configPath,
+        present: false,
+        validity: 'unreadable',
+        issue: { kind: 'unreadable', message },
+        issues: [{ field: 'document', kind: 'unreadable', message }],
+        recovery: recoveryNotice,
+        rawText: renderConfigTemplate([]),
+        fromFile: false,
+        revision: null,
+        values: defaults,
       };
       writeJson(response, 200, report);
       return;
@@ -377,9 +488,10 @@ export const createService = (options: ServiceOptions): LocalService => {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> => {
-    const body = await readBody(request);
+    const maxBytes = pathname === '/config/save' ? MAX_SAVE_BODY_BYTES : MAX_ORDER_BODY_BYTES;
+    const body = await readBody(request, maxBytes);
     if (!body.ok) {
-      fail(response, 'bad-request', { message: `The body must be JSON under ${MAX_ORDER_BODY_BYTES} bytes.` });
+      fail(response, 'bad-request', { message: `The body must be JSON under ${maxBytes} bytes.` });
       return;
     }
 
@@ -397,6 +509,86 @@ export const createService = (options: ServiceOptions): LocalService => {
       } catch (error) {
         failWrite(response, error);
       }
+      return;
+    }
+
+    if (pathname === '/config/save') {
+      let value: unknown;
+      try {
+        value = JSON.parse(body.text);
+      } catch {
+        value = undefined;
+      }
+      if (!isRecord(value)) {
+        fail(response, 'bad-request', { message: 'The save body must be a JSON object.' });
+        return;
+      }
+      // Optimistic concurrency: `undefined` means no precondition, `null` means
+      // "the file must still be missing", and a string is the exact text or
+      // SHA-256 hex digest `/config/raw` reported.
+      for (const key of ['expectedText', 'expectedRevision'] as const) {
+        const raw = value[key];
+        if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+          fail(response, 'bad-request', { message: `${key}, when present, must be a string or null.` });
+          return;
+        }
+      }
+      const expectedText = value.expectedText as string | null | undefined;
+      const expectedRevision = value.expectedRevision as string | null | undefined;
+      const hooks = beforeConfigPublish === undefined ? undefined : { beforePublish: beforeConfigPublish };
+
+      let saved: { recovery: ConfigRecovery | null };
+      try {
+        if (value.mode === 'form') {
+          const validated = validateConfigSettingsValues(value.values);
+          if (!validated.ok) {
+            fail(response, 'bad-request', { message: validated.message });
+            return;
+          }
+          const before = await loadConfig();
+          saved = await saveConfigForm(configPath, validated.value, { expectedText, expectedRevision, hooks });
+          const after = await loadConfig();
+          if (
+            after.config.baseUrl !== before.config.baseUrl ||
+            after.config.apiKey !== before.config.apiKey
+          ) {
+            // A different gateway or key: the cached cards belong to the old one.
+            lastGoodCards = null;
+            lastGoodAt = null;
+            lastFreshAt = null;
+          }
+        } else if (value.mode === 'raw') {
+          if (typeof value.text !== 'string') {
+            fail(response, 'bad-request', { message: 'text must be a string in raw mode.' });
+            return;
+          }
+          const validated = validateRawConfigText(value.text);
+          if (!validated.ok) {
+            fail(response, 'bad-request', { message: validated.message });
+            return;
+          }
+          const before = await loadConfig();
+          saved = await saveConfigRaw(configPath, value.text, { expectedText, expectedRevision, hooks });
+          const after = await loadConfig();
+          if (
+            after.config.baseUrl !== before.config.baseUrl ||
+            after.config.apiKey !== before.config.apiKey
+          ) {
+            lastGoodCards = null;
+            lastGoodAt = null;
+            lastFreshAt = null;
+          }
+        } else {
+          fail(response, 'bad-request', { message: 'mode must be "form" or "raw".' });
+          return;
+        }
+      } catch (error) {
+        failWrite(response, error);
+        return;
+      }
+
+      if (saved.recovery) recoveryNotice = saved.recovery;
+      writeJson(response, 200, { ok: true, recovery: saved.recovery ?? null });
       return;
     }
 
@@ -443,7 +635,9 @@ export const createService = (options: ServiceOptions): LocalService => {
         }
         if (
           method === 'POST' &&
-          (url.pathname === '/config/order' || url.pathname === '/config/create')
+          (url.pathname === '/config/order' ||
+            url.pathname === '/config/create' ||
+            url.pathname === '/config/save')
         ) {
           void handleConfigWrite(url.pathname, request, response).catch(() => {
             if (!response.headersSent) fail(response, 'internal');

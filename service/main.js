@@ -1,4 +1,5 @@
 // src/service/server.ts
+import { createHash as createHash2 } from "node:crypto";
 import { createServer } from "node:http";
 
 // src/shared/magpie.ts
@@ -160,26 +161,112 @@ var parseCardOrderDetailed = (value) => {
     message: invalid ? `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters; bad entries were dropped.` : null
   };
 };
+var parseCardOrder = (value) => parseCardOrderDetailed(value).order;
+var validateConfigSettingsValues = (raw) => {
+  if (!isRecord(raw))
+    return { ok: false, message: "The settings must be a JSON object." };
+  if (typeof raw.baseUrl !== "string")
+    return { ok: false, message: "baseUrl must be a string." };
+  const baseUrl = normaliseBaseUrl(raw.baseUrl);
+  if (!baseUrl.ok)
+    return { ok: false, message: baseUrl.message };
+  const apiKey = parseApiKeyValue(raw.apiKey);
+  if (!apiKey.ok)
+    return { ok: false, message: apiKey.message };
+  const refreshSeconds = parseRefreshSecondsValue(raw.refreshSeconds);
+  if (!refreshSeconds.ok)
+    return { ok: false, message: refreshSeconds.message };
+  const fontScale = parseFontScaleValue(raw.fontScale);
+  if (!fontScale.ok)
+    return { ok: false, message: fontScale.message };
+  const language = parseLanguageValue(raw.language);
+  if (!language.ok)
+    return { ok: false, message: language.message };
+  let cardOrder = [];
+  if (raw.cardOrder !== undefined) {
+    if (!Array.isArray(raw.cardOrder)) {
+      return { ok: false, message: "cardOrder must be an array of strings." };
+    }
+    if (raw.cardOrder.length > MAX_CARD_ORDER) {
+      return { ok: false, message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.` };
+    }
+    for (const entry of raw.cardOrder) {
+      if (typeof entry !== "string" || entry.length === 0 || entry.length > MAX_CARD_ORDER_KEY) {
+        return {
+          ok: false,
+          message: `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters.`
+        };
+      }
+      cardOrder.push(entry);
+    }
+  }
+  const providerIcons = {};
+  if (raw.providerIcons !== undefined) {
+    if (!isRecord(raw.providerIcons)) {
+      return { ok: false, message: "providerIcons must be a JSON object." };
+    }
+    const names = Object.keys(raw.providerIcons);
+    if (names.length > MAX_PROVIDER_ICONS) {
+      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
+    }
+    for (const name of names) {
+      if (name.length === 0 || name.length > MAX_PROVIDER_ICON_LENGTH) {
+        return {
+          ok: false,
+          message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+        };
+      }
+      const value = raw.providerIcons[name];
+      if (typeof value !== "string" || value.length === 0 || value.length > MAX_PROVIDER_ICON_LENGTH) {
+        return {
+          ok: false,
+          message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+        };
+      }
+      Object.defineProperty(providerIcons, name, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      baseUrl: baseUrl.baseUrl,
+      apiKey: apiKey.value,
+      refreshSeconds: refreshSeconds.value,
+      fontScale: fontScale.value,
+      language: language.value,
+      cardOrder,
+      providerIcons
+    }
+  };
+};
 var parseConfigObject = (value) => {
+  const own = (key) => Object.hasOwn(value, key) ? value[key] : undefined;
   let baseUrl = DEFAULT_BASE_URL;
   let host = "127.0.0.1:3425";
   let loopback = true;
-  if (value.baseUrl !== undefined) {
-    if (typeof value.baseUrl !== "string")
+  const rawBaseUrl = own("baseUrl");
+  if (rawBaseUrl !== undefined) {
+    if (typeof rawBaseUrl !== "string")
       return { ok: false, field: "baseUrl", message: "baseUrl must be a string." };
-    const parsed = normaliseBaseUrl(value.baseUrl);
+    const parsed = normaliseBaseUrl(rawBaseUrl);
     if (!parsed.ok)
       return { ok: false, field: "baseUrl", message: parsed.message };
     baseUrl = parsed.baseUrl;
     host = parsed.host;
     loopback = parsed.loopback;
   }
-  const apiKeyResult = parseApiKeyValue(value.apiKey);
+  const apiKeyResult = parseApiKeyValue(own("apiKey"));
   if (!apiKeyResult.ok)
     return { ok: false, field: "apiKey", message: apiKeyResult.message };
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
-  if (value.refreshSeconds !== undefined) {
-    const parsed = parseRefreshSecondsValue(value.refreshSeconds);
+  const rawRefreshSeconds = own("refreshSeconds");
+  if (rawRefreshSeconds !== undefined) {
+    const parsed = parseRefreshSecondsValue(rawRefreshSeconds);
     if (!parsed.ok)
       return { ok: false, field: "refreshSeconds", message: parsed.message };
     refreshSeconds = parsed.value;
@@ -187,8 +274,9 @@ var parseConfigObject = (value) => {
   const issues = [];
   let fontScale = DEFAULT_FONT_SCALE;
   let fontScaleInvalid = false;
-  if (value.fontScale !== undefined) {
-    const parsed = parseFontScaleValue(value.fontScale);
+  const rawFontScale = own("fontScale");
+  if (rawFontScale !== undefined) {
+    const parsed = parseFontScaleValue(rawFontScale);
     if (parsed.ok) {
       fontScale = parsed.value;
     } else {
@@ -198,8 +286,9 @@ var parseConfigObject = (value) => {
   }
   let language = DEFAULT_LANGUAGE;
   let languageInvalid = false;
-  if (value.language !== undefined) {
-    const parsed = parseLanguageValue(value.language);
+  const rawLanguage = own("language");
+  if (rawLanguage !== undefined) {
+    const parsed = parseLanguageValue(rawLanguage);
     if (parsed.ok)
       language = parsed.value;
     else {
@@ -207,11 +296,11 @@ var parseConfigObject = (value) => {
       issues.push({ field: "language", kind: "invalid", message: parsed.message });
     }
   }
-  const cardOrder = parseCardOrderDetailed(value.cardOrder);
+  const cardOrder = parseCardOrderDetailed(own("cardOrder"));
   if (cardOrder.invalid) {
     issues.push({ field: "cardOrder", kind: "invalid", message: cardOrder.message ?? "cardOrder is invalid." });
   }
-  const providerIcons = parseProviderIcons(value.providerIcons);
+  const providerIcons = parseProviderIcons(own("providerIcons"));
   return {
     ok: true,
     issues,
@@ -381,11 +470,6 @@ var describeServiceError = (kind) => {
       return "The local service answered with an unknown error.";
   }
 };
-
-// src/service/config.ts
-import { lstat, readFile, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 
 // node_modules/jsonc-parser/lib/esm/impl/scanner.js
 function createScanner(text, ignoreTrivia = false) {
@@ -835,6 +919,249 @@ var cachedBreakLinesWithSpaces = {
     })
   }
 };
+var supportedEols = [`
+`, "\r", `\r
+`];
+
+// node_modules/jsonc-parser/lib/esm/impl/format.js
+function format(documentText, range, options) {
+  let initialIndentLevel;
+  let formatText;
+  let formatTextStart;
+  let rangeStart;
+  let rangeEnd;
+  if (range) {
+    rangeStart = range.offset;
+    rangeEnd = rangeStart + range.length;
+    formatTextStart = rangeStart;
+    while (formatTextStart > 0 && !isEOL(documentText, formatTextStart - 1)) {
+      formatTextStart--;
+    }
+    let endOffset = rangeEnd;
+    while (endOffset < documentText.length && !isEOL(documentText, endOffset)) {
+      endOffset++;
+    }
+    formatText = documentText.substring(formatTextStart, endOffset);
+    initialIndentLevel = computeIndentLevel(formatText, options);
+  } else {
+    formatText = documentText;
+    initialIndentLevel = 0;
+    formatTextStart = 0;
+    rangeStart = 0;
+    rangeEnd = documentText.length;
+  }
+  const eol = getEOL(options, documentText);
+  const eolFastPathSupported = supportedEols.includes(eol);
+  let numberLineBreaks = 0;
+  let indentLevel = 0;
+  let indentValue;
+  if (options.insertSpaces) {
+    indentValue = cachedSpaces[options.tabSize || 4] ?? repeat(cachedSpaces[1], options.tabSize || 4);
+  } else {
+    indentValue = "\t";
+  }
+  const indentType = indentValue === "\t" ? "\t" : " ";
+  let scanner = createScanner(formatText, false);
+  let hasError = false;
+  function newLinesAndIndent() {
+    if (numberLineBreaks > 1) {
+      return repeat(eol, numberLineBreaks) + repeat(indentValue, initialIndentLevel + indentLevel);
+    }
+    const amountOfSpaces = indentValue.length * (initialIndentLevel + indentLevel);
+    if (!eolFastPathSupported || amountOfSpaces > cachedBreakLinesWithSpaces[indentType][eol].length) {
+      return eol + repeat(indentValue, initialIndentLevel + indentLevel);
+    }
+    if (amountOfSpaces <= 0) {
+      return eol;
+    }
+    return cachedBreakLinesWithSpaces[indentType][eol][amountOfSpaces];
+  }
+  function scanNext() {
+    let token = scanner.scan();
+    numberLineBreaks = 0;
+    while (token === 15 || token === 14) {
+      if (token === 14 && options.keepLines) {
+        numberLineBreaks += 1;
+      } else if (token === 14) {
+        numberLineBreaks = 1;
+      }
+      token = scanner.scan();
+    }
+    hasError = token === 16 || scanner.getTokenError() !== 0;
+    return token;
+  }
+  const editOperations = [];
+  function addEdit(text, startOffset, endOffset) {
+    if (!hasError && (!range || startOffset < rangeEnd && endOffset > rangeStart) && documentText.substring(startOffset, endOffset) !== text) {
+      editOperations.push({ offset: startOffset, length: endOffset - startOffset, content: text });
+    }
+  }
+  let firstToken = scanNext();
+  if (options.keepLines && numberLineBreaks > 0) {
+    addEdit(repeat(eol, numberLineBreaks), 0, 0);
+  }
+  if (firstToken !== 17) {
+    let firstTokenStart = scanner.getTokenOffset() + formatTextStart;
+    let initialIndent = indentValue.length * initialIndentLevel < 20 && options.insertSpaces ? cachedSpaces[indentValue.length * initialIndentLevel] : repeat(indentValue, initialIndentLevel);
+    addEdit(initialIndent, formatTextStart, firstTokenStart);
+  }
+  while (firstToken !== 17) {
+    let firstTokenEnd = scanner.getTokenOffset() + scanner.getTokenLength() + formatTextStart;
+    let secondToken = scanNext();
+    let replaceContent = "";
+    let needsLineBreak = false;
+    while (numberLineBreaks === 0 && (secondToken === 12 || secondToken === 13)) {
+      let commentTokenStart = scanner.getTokenOffset() + formatTextStart;
+      addEdit(cachedSpaces[1], firstTokenEnd, commentTokenStart);
+      firstTokenEnd = scanner.getTokenOffset() + scanner.getTokenLength() + formatTextStart;
+      needsLineBreak = secondToken === 12;
+      replaceContent = needsLineBreak ? newLinesAndIndent() : "";
+      secondToken = scanNext();
+    }
+    if (secondToken === 2) {
+      if (firstToken !== 1) {
+        indentLevel--;
+      }
+      if (options.keepLines && numberLineBreaks > 0 || !options.keepLines && firstToken !== 1) {
+        replaceContent = newLinesAndIndent();
+      } else if (options.keepLines) {
+        replaceContent = cachedSpaces[1];
+      }
+    } else if (secondToken === 4) {
+      if (firstToken !== 3) {
+        indentLevel--;
+      }
+      if (options.keepLines && numberLineBreaks > 0 || !options.keepLines && firstToken !== 3) {
+        replaceContent = newLinesAndIndent();
+      } else if (options.keepLines) {
+        replaceContent = cachedSpaces[1];
+      }
+    } else {
+      switch (firstToken) {
+        case 3:
+        case 1:
+          indentLevel++;
+          if (options.keepLines && numberLineBreaks > 0 || !options.keepLines) {
+            replaceContent = newLinesAndIndent();
+          } else {
+            replaceContent = cachedSpaces[1];
+          }
+          break;
+        case 5:
+          if (options.keepLines && numberLineBreaks > 0 || !options.keepLines) {
+            replaceContent = newLinesAndIndent();
+          } else {
+            replaceContent = cachedSpaces[1];
+          }
+          break;
+        case 12:
+          replaceContent = newLinesAndIndent();
+          break;
+        case 13:
+          if (numberLineBreaks > 0) {
+            replaceContent = newLinesAndIndent();
+          } else if (!needsLineBreak) {
+            replaceContent = cachedSpaces[1];
+          }
+          break;
+        case 6:
+          if (options.keepLines && numberLineBreaks > 0) {
+            replaceContent = newLinesAndIndent();
+          } else if (!needsLineBreak) {
+            replaceContent = cachedSpaces[1];
+          }
+          break;
+        case 10:
+          if (options.keepLines && numberLineBreaks > 0) {
+            replaceContent = newLinesAndIndent();
+          } else if (secondToken === 6 && !needsLineBreak) {
+            replaceContent = "";
+          }
+          break;
+        case 7:
+        case 8:
+        case 9:
+        case 11:
+        case 2:
+        case 4:
+          if (options.keepLines && numberLineBreaks > 0) {
+            replaceContent = newLinesAndIndent();
+          } else {
+            if ((secondToken === 12 || secondToken === 13) && !needsLineBreak) {
+              replaceContent = cachedSpaces[1];
+            } else if (secondToken !== 5 && secondToken !== 17) {
+              hasError = true;
+            }
+          }
+          break;
+        case 16:
+          hasError = true;
+          break;
+      }
+      if (numberLineBreaks > 0 && (secondToken === 12 || secondToken === 13)) {
+        replaceContent = newLinesAndIndent();
+      }
+    }
+    if (secondToken === 17) {
+      if (options.keepLines && numberLineBreaks > 0) {
+        replaceContent = newLinesAndIndent();
+      } else {
+        replaceContent = options.insertFinalNewline ? eol : "";
+      }
+    }
+    const secondTokenStart = scanner.getTokenOffset() + formatTextStart;
+    addEdit(replaceContent, firstTokenEnd, secondTokenStart);
+    firstToken = secondToken;
+  }
+  return editOperations;
+}
+function repeat(s, count) {
+  let result = "";
+  for (let i = 0;i < count; i++) {
+    result += s;
+  }
+  return result;
+}
+function computeIndentLevel(content, options) {
+  let i = 0;
+  let nChars = 0;
+  const tabSize = options.tabSize || 4;
+  while (i < content.length) {
+    let ch = content.charAt(i);
+    if (ch === cachedSpaces[1]) {
+      nChars++;
+    } else if (ch === "\t") {
+      nChars += tabSize;
+    } else {
+      break;
+    }
+    i++;
+  }
+  return Math.floor(nChars / tabSize);
+}
+function getEOL(options, text) {
+  for (let i = 0;i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === "\r") {
+      if (i + 1 < text.length && text.charAt(i + 1) === `
+`) {
+        return `\r
+`;
+      }
+      return "\r";
+    } else if (ch === `
+`) {
+      return `
+`;
+    }
+  }
+  return options && options.eol || `
+`;
+}
+function isEOL(text, offset) {
+  return `\r
+`.indexOf(text.charAt(offset)) !== -1;
+}
 
 // node_modules/jsonc-parser/lib/esm/impl/parser.js
 var ParseOptions;
@@ -1248,6 +1575,150 @@ function getNodeType(value) {
   }
 }
 
+// node_modules/jsonc-parser/lib/esm/impl/edit.js
+function setProperty(text, originalPath, value, options) {
+  const path = originalPath.slice();
+  const errors = [];
+  const root = parseTree(text, errors);
+  let parent = undefined;
+  let lastSegment = undefined;
+  while (path.length > 0) {
+    lastSegment = path.pop();
+    parent = findNodeAtLocation(root, path);
+    if (parent === undefined && value !== undefined) {
+      if (typeof lastSegment === "string") {
+        value = { [lastSegment]: value };
+      } else {
+        value = [value];
+      }
+    } else {
+      break;
+    }
+  }
+  if (!parent) {
+    if (value === undefined) {
+      throw new Error("Can not delete in empty document");
+    }
+    return withFormatting(text, { offset: root ? root.offset : 0, length: root ? root.length : 0, content: JSON.stringify(value) }, options);
+  } else if (parent.type === "object" && typeof lastSegment === "string" && Array.isArray(parent.children)) {
+    const existing = findNodeAtLocation(parent, [lastSegment]);
+    if (existing !== undefined) {
+      if (value === undefined) {
+        if (!existing.parent) {
+          throw new Error("Malformed AST");
+        }
+        const propertyIndex = parent.children.indexOf(existing.parent);
+        let removeBegin;
+        let removeEnd = existing.parent.offset + existing.parent.length;
+        if (propertyIndex > 0) {
+          let previous = parent.children[propertyIndex - 1];
+          removeBegin = previous.offset + previous.length;
+        } else {
+          removeBegin = parent.offset + 1;
+          if (parent.children.length > 1) {
+            let next = parent.children[1];
+            removeEnd = next.offset;
+          }
+        }
+        return withFormatting(text, { offset: removeBegin, length: removeEnd - removeBegin, content: "" }, options);
+      } else {
+        return withFormatting(text, { offset: existing.offset, length: existing.length, content: JSON.stringify(value) }, options);
+      }
+    } else {
+      if (value === undefined) {
+        return [];
+      }
+      const newProperty = `${JSON.stringify(lastSegment)}: ${JSON.stringify(value)}`;
+      const index = options.getInsertionIndex ? options.getInsertionIndex(parent.children.map((p) => p.children[0].value)) : parent.children.length;
+      let edit;
+      if (index > 0) {
+        let previous = parent.children[index - 1];
+        edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
+      } else if (parent.children.length === 0) {
+        edit = { offset: parent.offset + 1, length: 0, content: newProperty };
+      } else {
+        edit = { offset: parent.offset + 1, length: 0, content: newProperty + "," };
+      }
+      return withFormatting(text, edit, options);
+    }
+  } else if (parent.type === "array" && typeof lastSegment === "number" && Array.isArray(parent.children)) {
+    const insertIndex = lastSegment;
+    if (insertIndex === -1) {
+      const newProperty = `${JSON.stringify(value)}`;
+      let edit;
+      if (parent.children.length === 0) {
+        edit = { offset: parent.offset + 1, length: 0, content: newProperty };
+      } else {
+        const previous = parent.children[parent.children.length - 1];
+        edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
+      }
+      return withFormatting(text, edit, options);
+    } else if (value === undefined && parent.children.length >= 0) {
+      const removalIndex = lastSegment;
+      const toRemove = parent.children[removalIndex];
+      let edit;
+      if (parent.children.length === 1) {
+        edit = { offset: parent.offset + 1, length: parent.length - 2, content: "" };
+      } else if (parent.children.length - 1 === removalIndex) {
+        let previous = parent.children[removalIndex - 1];
+        let offset = previous.offset + previous.length;
+        let parentEndOffset = parent.offset + parent.length;
+        edit = { offset, length: parentEndOffset - 2 - offset, content: "" };
+      } else {
+        edit = { offset: toRemove.offset, length: parent.children[removalIndex + 1].offset - toRemove.offset, content: "" };
+      }
+      return withFormatting(text, edit, options);
+    } else if (value !== undefined) {
+      let edit;
+      const newProperty = `${JSON.stringify(value)}`;
+      if (!options.isArrayInsertion && parent.children.length > lastSegment) {
+        const toModify = parent.children[lastSegment];
+        edit = { offset: toModify.offset, length: toModify.length, content: newProperty };
+      } else if (parent.children.length === 0 || lastSegment === 0) {
+        edit = { offset: parent.offset + 1, length: 0, content: parent.children.length === 0 ? newProperty : newProperty + "," };
+      } else {
+        const index = lastSegment > parent.children.length ? parent.children.length : lastSegment;
+        const previous = parent.children[index - 1];
+        edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
+      }
+      return withFormatting(text, edit, options);
+    } else {
+      throw new Error(`Can not ${value === undefined ? "remove" : options.isArrayInsertion ? "insert" : "modify"} Array index ${insertIndex} as length is not sufficient`);
+    }
+  } else {
+    throw new Error(`Can not add ${typeof lastSegment !== "number" ? "index" : "property"} to parent of type ${parent.type}`);
+  }
+}
+function withFormatting(text, edit, options) {
+  if (!options.formattingOptions) {
+    return [edit];
+  }
+  let newText = applyEdit(text, edit);
+  let begin = edit.offset;
+  let end = edit.offset + edit.content.length;
+  if (edit.length === 0 || edit.content.length === 0) {
+    while (begin > 0 && !isEOL(newText, begin - 1)) {
+      begin--;
+    }
+    while (end < newText.length && !isEOL(newText, end)) {
+      end++;
+    }
+  }
+  const edits = format(newText, { offset: begin, length: end - begin }, { ...options.formattingOptions, keepLines: false });
+  for (let i = edits.length - 1;i >= 0; i--) {
+    const edit = edits[i];
+    newText = applyEdit(newText, edit);
+    begin = Math.min(begin, edit.offset);
+    end = Math.max(end, edit.offset + edit.length);
+    end += edit.content.length - edit.length;
+  }
+  const editLength = text.length - (newText.length - end) - begin;
+  return [{ offset: begin, length: editLength, content: newText.substring(begin, end) }];
+}
+function applyEdit(text, edit) {
+  return text.substring(0, edit.offset) + edit.content + text.substring(edit.offset + edit.length);
+}
+
 // node_modules/jsonc-parser/lib/esm/main.js
 var ScanError;
 (function(ScanError) {
@@ -1337,6 +1808,29 @@ function printParseErrorCode(code) {
       return "InvalidCharacter";
   }
   return "<unknown ParseErrorCode>";
+}
+function modify(text, path, value, options) {
+  return setProperty(text, path, value, options);
+}
+function applyEdits(text, edits) {
+  let sortedEdits = edits.slice(0).sort((a, b) => {
+    const diff = a.offset - b.offset;
+    if (diff === 0) {
+      return a.length - b.length;
+    }
+    return diff;
+  });
+  let lastModifiedOffset = text.length;
+  for (let i = sortedEdits.length - 1;i >= 0; i--) {
+    let e = sortedEdits[i];
+    if (e.offset + e.length <= lastModifiedOffset) {
+      text = applyEdit(text, e);
+    } else {
+      throw new Error("Overlapping edit");
+    }
+    lastModifiedOffset = e.offset;
+  }
+  return text;
 }
 
 // src/shared/config-document.ts
@@ -1648,8 +2142,138 @@ var setCardOrderText = (text, order) => {
   const next = body.slice(0, anchor) + insertion + tail;
   return bom ? `\uFEFF${next}` : next;
 };
+var findRootProperty = (tree, key) => {
+  if (!tree || tree.type !== "object" || !tree.children)
+    return;
+  let found;
+  for (const child of tree.children) {
+    if (child.type !== "property")
+      continue;
+    if (child.children?.[0]?.value === key)
+      found = child;
+  }
+  return found;
+};
+var validateProviderIconsNode = (node) => {
+  if (!node || node.type !== "object" || !node.children) {
+    return { ok: false, message: "providerIcons must be a JSON object." };
+  }
+  const icons = {};
+  for (const child of node.children) {
+    if (child.type !== "property")
+      continue;
+    const keyNode = child.children?.[0];
+    const valueNode = child.children?.[1];
+    if (!keyNode || typeof keyNode.value !== "string") {
+      return { ok: false, message: "providerIcons keys must be strings." };
+    }
+    const key = keyNode.value;
+    if (key.length === 0 || key.length > MAX_PROVIDER_ICON_LENGTH) {
+      return {
+        ok: false,
+        message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+      };
+    }
+    if (!valueNode || valueNode.type !== "string" || typeof valueNode.value !== "string" || valueNode.value.length === 0 || valueNode.value.length > MAX_PROVIDER_ICON_LENGTH) {
+      return {
+        ok: false,
+        message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+      };
+    }
+    Object.defineProperty(icons, key, {
+      value: valueNode.value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+    if (Object.keys(icons).length > MAX_PROVIDER_ICONS) {
+      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
+    }
+  }
+  return { ok: true, value: icons };
+};
+var setConfigValuesText = (text, values) => {
+  const { body, bom } = splitLeadingBom(text);
+  const inspection = inspectConfigDocument(body);
+  if (inspection.state !== "ok")
+    return null;
+  const eol = body.includes(`\r
+`) ? `\r
+` : `
+`;
+  const indentMatch = /^([ \t]+)"/m.exec(body);
+  const indent = indentMatch?.[1];
+  const insertSpaces = indent ? !indent.includes("\t") : true;
+  const formattingOptions = {
+    insertSpaces,
+    tabSize: insertSpaces ? indent?.length ?? 2 : 2,
+    eol
+  };
+  const entries = [
+    ["baseUrl", values.baseUrl],
+    ["apiKey", values.apiKey],
+    ["refreshSeconds", values.refreshSeconds],
+    ["fontScale", values.fontScale],
+    ["language", values.language],
+    ["providerIcons", values.providerIcons]
+  ];
+  let edited = body;
+  for (const [key, value] of entries) {
+    edited = applyEdits(edited, modify(edited, [key], value, { formattingOptions }));
+  }
+  return setCardOrderText(bom ? `\uFEFF${edited}` : edited, values.cardOrder);
+};
+var readCardOrderLenient = (text) => {
+  const { body } = splitLeadingBom(text);
+  const errors = [];
+  const value = parse2(body, errors, JSONC_PARSE_OPTIONS);
+  if (!isRecord2(value))
+    return [];
+  return parseCardOrder(Object.hasOwn(value, "cardOrder") ? value.cardOrder : undefined);
+};
+var validateRawConfigDocument = (text, defaultBaseUrl) => {
+  const inspection = inspectConfigDocument(text);
+  if (inspection.state === "syntax") {
+    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
+    return { ok: false, message: `The config file is not valid JSONC${detail}.` };
+  }
+  if (inspection.state === "duplicate") {
+    return { ok: false, message: `The config file repeats top-level keys: ${inspection.keys.join(", ")}.` };
+  }
+  if (inspection.state === "non-object") {
+    return { ok: false, message: "The config file must hold a JSON object." };
+  }
+  const raw = inspection.value;
+  const ownOrDefault = (key, fallback) => Object.hasOwn(raw, key) ? raw[key] : fallback;
+  const validated = validateConfigSettingsValues({
+    baseUrl: ownOrDefault("baseUrl", defaultBaseUrl),
+    apiKey: ownOrDefault("apiKey", null),
+    refreshSeconds: ownOrDefault("refreshSeconds", DEFAULT_REFRESH_SECONDS),
+    fontScale: ownOrDefault("fontScale", DEFAULT_FONT_SCALE),
+    cardOrder: ownOrDefault("cardOrder", []),
+    language: ownOrDefault("language", DEFAULT_LANGUAGE),
+    providerIcons: ownOrDefault("providerIcons", {})
+  });
+  if (!validated.ok)
+    return { ok: false, message: validated.message };
+  const { body } = splitLeadingBom(text);
+  const tree = parseTree2(body, [], JSONC_PARSE_OPTIONS);
+  let providerIcons = validated.value.providerIcons;
+  const property = findRootProperty(tree, "providerIcons");
+  if (property) {
+    const strict = validateProviderIconsNode(property.children?.[1]);
+    if (!strict.ok)
+      return { ok: false, message: strict.message };
+    providerIcons = strict.value;
+  }
+  return { ok: true, values: { ...validated.value, providerIcons } };
+};
+var validateRawConfigText = (text) => validateRawConfigDocument(text, DEFAULT_BASE_URL);
 
 // src/service/config.ts
+import { lstat, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 var defaultConfigPath = () => {
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
   const base = xdg && xdg !== "" ? xdg : join(homedir(), ".config");
@@ -1709,11 +2333,6 @@ var readConfig = async (path) => {
   return { config: parseConfigText(file.text).config, path };
 };
 
-// src/service/config-write.ts
-import { randomBytes } from "node:crypto";
-import { chmod, link, mkdir, open, readFile as readFile2, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-
 // src/service/config-template.ts
 var TEMPLATE_DEFAULTS = {
   baseUrl: "http://127.0.0.1:3425",
@@ -1734,8 +2353,8 @@ var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
     "  // baseUrl：magpie 网关的绝对 http(s) URL；仅环回地址允许使用明文 http。",
     `  "baseUrl": ${JSON.stringify(values.baseUrl)},`,
     "",
-    "  // apiKey: the gateway key. Only the local service reads it; the panel never displays it.",
-    "  // apiKey：网关密钥。只由本地服务读取，面板不会显示。",
+    "  // apiKey: the gateway key. Sent to the gateway only by the local service; editable in the panel Settings dialog.",
+    "  // apiKey：网关密钥。仅由本地服务发往网关，可在面板设置弹窗中查看与编辑。",
     '  // Example / 示例: "apiKey": "replace-with-your-gateway-key"',
     `  "apiKey": ${key},`,
     "",
@@ -1798,6 +2417,9 @@ var recoveryReport = (at, recovered) => ({
 });
 
 // src/service/config-write.ts
+import { createHash, randomBytes } from "node:crypto";
+import { chmod, link, mkdir, open, readFile as readFile2, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 class ConfigWriteError extends Error {
   code;
   constructor(code, message) {
@@ -1808,6 +2430,7 @@ class ConfigWriteError extends Error {
 }
 var isCode = (error, code) => error.code === code;
 var tempName = (path) => `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+var revisionOf = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 var writeAtomic = async (path, text, mode, options) => {
   await mkdir(dirname(path), { recursive: true });
   const temp = tempName(path);
@@ -1941,6 +2564,72 @@ var serialized = (work) => {
 };
 var createConfigFile = (path, order) => serialized(() => createOnce(path, order));
 var saveCardOrder = (path, order, hooks) => serialized(() => saveOnce(path, order, hooks));
+var resolveSaveBaseline = (existing, options) => {
+  const { expectedText, expectedRevision } = options ?? {};
+  if (expectedText === null || expectedRevision === null) {
+    if (existing.kind === "ok") {
+      throw new ConfigWriteError("conflict", "The config file appeared on disk; retry.");
+    }
+    return existing;
+  }
+  if (typeof expectedText === "string" && (existing.kind === "missing" || existing.text !== expectedText)) {
+    throw new ConfigWriteError("conflict", "The config file changed on disk; retry.");
+  }
+  if (typeof expectedRevision === "string" && (existing.kind === "missing" || revisionOf(existing.text) !== expectedRevision)) {
+    throw new ConfigWriteError("conflict", "The config file changed on disk; retry.");
+  }
+  return existing;
+};
+var requiresMissing = (options) => options?.expectedText === null || options?.expectedRevision === null;
+var saveFormOnce = async (path, values, options) => {
+  let existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
+  if (existing.kind === "missing") {
+    try {
+      await writeAtomic(path, renderConfigTemplate(values.cardOrder, values), 384, { exclusive: true });
+      return { recovery: null };
+    } catch (error) {
+      if (!(error instanceof ConfigWriteError) || error.code !== "conflict")
+        throw error;
+      if (requiresMissing(options))
+        throw error;
+      existing = assertReadable(await readConfigFile(path));
+      if (existing.kind === "missing")
+        throw error;
+    }
+  }
+  const inspection = inspectConfigDocument(existing.text);
+  const mode = await modeOf(path);
+  if (inspection.state === "ok") {
+    const next = setConfigValuesText(existing.text, values);
+    if (next === null) {
+      throw new ConfigWriteError("write-failed", "The config file could not be edited.");
+    }
+    await options?.hooks?.beforePublish?.(path);
+    await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
+    return { recovery: null };
+  }
+  const at = new Date().toISOString();
+  const { body, bom } = splitLeadingBom(existing.text);
+  const recovered = recoverConfigValues(body);
+  const template = renderRebuiltConfig(body, values.cardOrder, values, at);
+  const rebuilt = bom ? `\uFEFF${template}` : template;
+  await options?.hooks?.beforePublish?.(path);
+  await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
+  return { recovery: recoveryReport(at, recovered) };
+};
+var saveRawOnce = async (path, text, options) => {
+  const existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
+  if (existing.kind === "missing") {
+    await writeAtomic(path, text, 384, { exclusive: true });
+    return { recovery: null };
+  }
+  const mode = await modeOf(path);
+  await options?.hooks?.beforePublish?.(path);
+  await writeAtomic(path, text, mode, { exclusive: false, expectedText: existing.text });
+  return { recovery: null };
+};
+var saveConfigForm = (path, values, options) => serialized(() => saveFormOnce(path, values, options));
+var saveConfigRaw = (path, text, options) => serialized(() => saveRawOnce(path, text, options));
 
 // src/service/upstream.ts
 var MAX_REDIRECTS = 3;
@@ -2044,6 +2733,7 @@ var SERVICE_API_VERSION = 1;
 var DEFAULT_UPSTREAM_TIMEOUT_MS = 15000;
 var DEFAULT_REFRESH_MIN_INTERVAL_MS = 30000;
 var MAX_ORDER_BODY_BYTES = 64 * 1024;
+var MAX_SAVE_BODY_BYTES = 256 * 1024;
 var writeJson = (response, status, body) => {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   response.end(JSON.stringify(body));
@@ -2071,7 +2761,7 @@ var fail = (response, kind, extra = {}) => {
   writeJson(response, statusFor(kind), body);
 };
 var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var readBody = (request) => new Promise((resolve, reject) => {
+var readBody = (request, maxBytes = MAX_ORDER_BODY_BYTES) => new Promise((resolve, reject) => {
   const chunks = [];
   let size = 0;
   let tooLarge = false;
@@ -2079,7 +2769,7 @@ var readBody = (request) => new Promise((resolve, reject) => {
     if (tooLarge)
       return;
     size += chunk.length;
-    if (size > MAX_ORDER_BODY_BYTES) {
+    if (size > maxBytes) {
       tooLarge = true;
       chunks.length = 0;
       return;
@@ -2185,6 +2875,75 @@ var createService = (options) => {
         validity: config.validity,
         issue: config.issue,
         issues: config.issues
+      };
+      writeJson(response, 200, report);
+      return;
+    }
+    if (pathname === "/config/raw") {
+      const file = await readConfigFile(configPath);
+      if (file.kind === "ok") {
+        const config = parseConfigText(file.text).config;
+        let values;
+        if (config.issue === null) {
+          values = {
+            baseUrl: config.baseUrl,
+            apiKey: config.apiKey,
+            refreshSeconds: config.refreshSeconds,
+            fontScale: config.fontScale,
+            cardOrder: config.cardOrder,
+            language: config.language,
+            providerIcons: config.providerIcons
+          };
+        } else {
+          values = {
+            ...recoverConfigValues(file.text).values,
+            cardOrder: readCardOrderLenient(file.text)
+          };
+        }
+        const report = {
+          configPath,
+          present: true,
+          validity: config.validity,
+          issue: config.issue,
+          issues: config.issues,
+          recovery: recoveryNotice,
+          rawText: file.text,
+          fromFile: true,
+          revision: createHash2("sha256").update(file.text, "utf8").digest("hex"),
+          values
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+      const defaults = { ...TEMPLATE_DEFAULTS, cardOrder: [] };
+      if (file.kind === "missing") {
+        const report = {
+          configPath,
+          present: false,
+          validity: "missing",
+          issue: null,
+          issues: [],
+          recovery: recoveryNotice,
+          rawText: renderConfigTemplate([]),
+          fromFile: false,
+          revision: null,
+          values: defaults
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+      const message = file.kind === "not-regular" ? "The config path is not a regular file." : `The config file could not be read (${file.code ?? "unknown error"}).`;
+      const report = {
+        configPath,
+        present: false,
+        validity: "unreadable",
+        issue: { kind: "unreadable", message },
+        issues: [{ field: "document", kind: "unreadable", message }],
+        recovery: recoveryNotice,
+        rawText: renderConfigTemplate([]),
+        fromFile: false,
+        revision: null,
+        values: defaults
       };
       writeJson(response, 200, report);
       return;
@@ -2308,9 +3067,10 @@ var createService = (options) => {
     fail(response, "internal", { message: "The config file could not be written." });
   };
   const handleConfigWrite = async (pathname, request, response) => {
-    const body = await readBody(request);
+    const maxBytes = pathname === "/config/save" ? MAX_SAVE_BODY_BYTES : MAX_ORDER_BODY_BYTES;
+    const body = await readBody(request, maxBytes);
     if (!body.ok) {
-      fail(response, "bad-request", { message: `The body must be JSON under ${MAX_ORDER_BODY_BYTES} bytes.` });
+      fail(response, "bad-request", { message: `The body must be JSON under ${maxBytes} bytes.` });
       return;
     }
     if (pathname === "/config/create") {
@@ -2327,6 +3087,74 @@ var createService = (options) => {
       } catch (error) {
         failWrite(response, error);
       }
+      return;
+    }
+    if (pathname === "/config/save") {
+      let value;
+      try {
+        value = JSON.parse(body.text);
+      } catch {
+        value = undefined;
+      }
+      if (!isRecord3(value)) {
+        fail(response, "bad-request", { message: "The save body must be a JSON object." });
+        return;
+      }
+      for (const key of ["expectedText", "expectedRevision"]) {
+        const raw = value[key];
+        if (raw !== undefined && raw !== null && typeof raw !== "string") {
+          fail(response, "bad-request", { message: `${key}, when present, must be a string or null.` });
+          return;
+        }
+      }
+      const expectedText = value.expectedText;
+      const expectedRevision = value.expectedRevision;
+      const hooks = beforeConfigPublish === undefined ? undefined : { beforePublish: beforeConfigPublish };
+      let saved;
+      try {
+        if (value.mode === "form") {
+          const validated = validateConfigSettingsValues(value.values);
+          if (!validated.ok) {
+            fail(response, "bad-request", { message: validated.message });
+            return;
+          }
+          const before = await loadConfig();
+          saved = await saveConfigForm(configPath, validated.value, { expectedText, expectedRevision, hooks });
+          const after = await loadConfig();
+          if (after.config.baseUrl !== before.config.baseUrl || after.config.apiKey !== before.config.apiKey) {
+            lastGoodCards = null;
+            lastGoodAt = null;
+            lastFreshAt = null;
+          }
+        } else if (value.mode === "raw") {
+          if (typeof value.text !== "string") {
+            fail(response, "bad-request", { message: "text must be a string in raw mode." });
+            return;
+          }
+          const validated = validateRawConfigText(value.text);
+          if (!validated.ok) {
+            fail(response, "bad-request", { message: validated.message });
+            return;
+          }
+          const before = await loadConfig();
+          saved = await saveConfigRaw(configPath, value.text, { expectedText, expectedRevision, hooks });
+          const after = await loadConfig();
+          if (after.config.baseUrl !== before.config.baseUrl || after.config.apiKey !== before.config.apiKey) {
+            lastGoodCards = null;
+            lastGoodAt = null;
+            lastFreshAt = null;
+          }
+        } else {
+          fail(response, "bad-request", { message: 'mode must be "form" or "raw".' });
+          return;
+        }
+      } catch (error) {
+        failWrite(response, error);
+        return;
+      }
+      if (saved.recovery)
+        recoveryNotice = saved.recovery;
+      writeJson(response, 200, { ok: true, recovery: saved.recovery ?? null });
       return;
     }
     const order = parseOrderBody(body.text);
@@ -2368,7 +3196,7 @@ var createService = (options) => {
           });
           return;
         }
-        if (method === "POST" && (url.pathname === "/config/order" || url.pathname === "/config/create")) {
+        if (method === "POST" && (url.pathname === "/config/order" || url.pathname === "/config/create" || url.pathname === "/config/save")) {
           handleConfigWrite(url.pathname, request, response).catch(() => {
             if (!response.headersSent)
               fail(response, "internal");

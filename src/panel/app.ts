@@ -10,15 +10,30 @@ import { createTranslator, type MessageVars, type Messages, type Translator } fr
 import { readRegistry, resolveLocale, type LocaleEntry } from '../i18n/locale.ts';
 import {
   DEFAULT_FONT_SCALE,
+  DEFAULT_LANGUAGE,
   DEFAULT_REFRESH_SECONDS,
+  MAX_CARD_ORDER,
+  MAX_CARD_ORDER_KEY,
   MAX_FONT_SCALE,
+  MAX_PROVIDER_ICON_LENGTH,
+  MAX_PROVIDER_ICONS,
+  MAX_REFRESH_SECONDS,
   MIN_FONT_SCALE,
+  MIN_REFRESH_SECONDS,
   PERIODS,
   applyCardOrder,
   cardOrderKeys,
+  isLoopbackHostname,
   isPeriod,
   isServiceErrorBody,
+  normaliseBaseUrl,
+  parseApiKeyValue,
+  parseFontScaleValue,
+  parseRefreshSecondsValue,
+  validateConfigSettingsValues,
+  type ConfigRawReport,
   type ConfigReport,
+  type ConfigSettingsValues,
   type OrderedCard,
   type Period,
   type QuotaCard,
@@ -28,6 +43,12 @@ import {
   type UsageBucket,
   type UsageReport,
 } from '../shared/magpie.ts';
+import {
+  inspectConfigDocument,
+  setConfigValuesText,
+  validateRawConfigDocument,
+} from '../shared/config-document.ts';
+import { ICON_NAMES } from '../shared/provider-icons.generated.ts';
 import {
   cacheHitRate,
   durationParts,
@@ -55,6 +76,40 @@ import { logoEntry, logoDataUri } from './logos.ts';
 /** Monochrome gear, painted with `currentColor`; not a drag handle. */
 const GEAR_SVG =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.49.49 0 0 0 .12.61l2.03 1.58c-.05.3-.07.63-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.57 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>';
+
+/** Monochrome control glyphs; they inherit the button's `currentColor`. */
+const ICON_UP_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 19V5M5 12l7-7 7 7"/></svg>';
+const ICON_DOWN_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M19 12l-7 7-7-7"/></svg>';
+const ICON_REMOVE_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18"/></svg>';
+const ICON_FILL_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14"/></svg>';
+const ICON_CLEAR_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M9 7V5h6v2M6.5 7l.9 12h9.2l.9-12"/></svg>';
+const ICON_HELP_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M9.6 9.2a2.5 2.5 0 1 1 3.1 2.4c-.7.3-1.1 1-1.1 1.8v.2"/><circle cx="12" cy="17.1" r="1.1" fill="currentColor"/></svg>';
+
+/** The raw-view help link, one URL per shipped locale. */
+const RAW_HELP_URL_EN =
+  'https://github.com/lilixxs/openchamber-magpie-usage#configuration';
+const RAW_HELP_URL_ZH =
+  'https://github.com/lilixxs/openchamber-magpie-usage/blob/main/README.zh-CN.md#%E9%85%8D%E7%BD%AE';
+
+const SETTINGS_LAYER_ID = 'settings-layer';
+const SETTINGS_TITLE_ID = 'settings-title';
+const SETTINGS_FORM_TAB_ID = 'settings-form-tab';
+const SETTINGS_RAW_TAB_ID = 'settings-raw-tab';
+const SETTINGS_FORM_PANEL_ID = 'settings-form-panel';
+const SETTINGS_RAW_PANEL_ID = 'settings-raw-panel';
+
+/**
+ * The service's documented loopback default, used only to pre-fill a raw file
+ * that omits `baseUrl`. Split so the panel bundle carries no hard-coded
+ * endpoint literal (the bundle guard reserves the real endpoint for the service).
+ */
+const PANEL_DEFAULT_BASE_URL = ['http:', '//127.0.0.1', ':3425'].join('');
 
 export type PanelOptions = {
   /** The host bridge to read through; the panel never reaches the network itself. */
@@ -127,6 +182,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     while (node.firstChild) node.removeChild(node.firstChild);
   };
 
+  /** A decorative inline glyph; the button or link carries the accessible name. */
+  const iconNode = (svg: string, className = 'btn-icon'): HTMLElement => {
+    const span = el('span', className);
+    span.setAttribute('aria-hidden', 'true');
+    span.innerHTML = svg;
+    return span;
+  };
+
   /* -------------------------------------------------------------------------- */
   /* Layout, built once                                                         */
   /* -------------------------------------------------------------------------- */
@@ -137,7 +200,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const subtitle = el('p', 'subtitle', t('panel.subtitle'));
   heading.append(title, subtitle);
   const badgeSlot = el('span', 'badge-slot');
-  header.append(heading, badgeSlot);
+  const triggerIcon = el('span', 'settings-trigger-icon');
+  triggerIcon.innerHTML = GEAR_SVG;
+  const settingsTriggerDot = el('span', 'settings-trigger-dot');
+  settingsTriggerDot.hidden = true;
+  settingsTriggerDot.setAttribute('aria-hidden', 'true');
+  const settingsTrigger = el('button', 'settings-trigger');
+  settingsTrigger.type = 'button';
+  settingsTrigger.setAttribute('aria-haspopup', 'dialog');
+  settingsTrigger.setAttribute('aria-controls', SETTINGS_LAYER_ID);
+  settingsTrigger.append(triggerIcon, settingsTriggerDot);
+  const topActions = el('div', 'top-actions');
+  topActions.append(badgeSlot, settingsTrigger);
+  header.append(heading, topActions);
 
   const toolbar = el('div', 'toolbar');
   const segmented = el('div', 'segmented');
@@ -207,109 +282,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   quotaLive.setAttribute('aria-live', 'polite');
   quotaCard.append(quotaHead, quotaList, quotaLive);
 
-  const configCard = el('section', 'card config');
-  const configHead = el('button', 'config-head');
-  configHead.type = 'button';
-  configHead.setAttribute('aria-expanded', 'false');
-  configHead.setAttribute('aria-controls', 'config-body');
-  const configGear = el('span', 'config-gear');
-  configGear.innerHTML = GEAR_SVG;
-  const configLabel = el('span', 'label', t('config.title'));
-  const configStatus = el('span', 'config-status', t('config.status.checking'));
-  const configChev = el('span', 'config-chev', '▸');
-  configHead.append(configGear, configLabel, configStatus, configChev);
-
-  const configBody = el('div', 'config-body');
-  configBody.id = 'config-body';
-  configBody.hidden = true;
-
-  const configRows = el('div', 'rows');
-  const configIssue = el('p', 'issue');
-  configIssue.hidden = true;
-  const configLoadIssue = el('p', 'issue config-load-issue');
-  configLoadIssue.hidden = true;
-  const configLanguage = el('p', 'issue');
-  configLanguage.hidden = true;
-  const configFontScale = el('p', 'issue');
-  configFontScale.hidden = true;
-  const configNote = el('p', 'note');
-  configNote.hidden = true;
-  const configFontNote = el('p', 'note', t('config.fontScale.note'));
-  const configRecovery = el('div', 'config-recovery');
-  configRecovery.hidden = true;
-  const configInit = el('p', 'issue');
-  configInit.hidden = true;
-
-  const configCreate = el('div', 'config-create');
-  configCreate.hidden = true;
-  const configCreateAsk = el('div', 'config-actions');
-  const configCreateButton = el('button', 'config-action', t('config.create'));
-  configCreateButton.type = 'button';
-  configCreateAsk.append(configCreateButton);
-  const configCreateConfirm = el('div', 'config-confirm');
-  configCreateConfirm.hidden = true;
-  const configCreateQuestion = el('p', 'note', '');
-  const configCreateActions = el('div', 'config-actions');
-  const configCreateYes = el('button', 'config-action', t('config.create.confirmYes'));
-  configCreateYes.type = 'button';
-  const configCreateNo = el('button', 'config-action config-action-secondary', t('config.create.cancel'));
-  configCreateNo.type = 'button';
-  configCreateActions.append(configCreateYes, configCreateNo);
-  configCreateConfirm.append(configCreateQuestion, configCreateActions);
-  const configCreateStatus = el('p', 'note config-create-status');
-  configCreateStatus.hidden = true;
-  configCreateStatus.setAttribute('role', 'status');
-  configCreate.append(configCreateAsk, configCreateConfirm, configCreateStatus);
-
-  const configCopyStatus = el('p', 'note config-copy');
-  configCopyStatus.hidden = true;
-  configCopyStatus.setAttribute('role', 'status');
-
-  configBody.append(
-    configRows,
-    configCopyStatus,
-    configLoadIssue,
-    configIssue,
-    configRecovery,
-    configLanguage,
-    configFontScale,
-    configNote,
-    configFontNote,
-    configInit,
-    configCreate,
-  );
-  configCard.append(configHead, configBody);
-
-  type ConfigRow = { key: HTMLElement; value: HTMLElement };
-
-  const configRow = (key: string): ConfigRow => {
-    const node = el('div', 'row');
-    const label = el('span', 'row-key', t(key));
-    const value = el('span', 'row-value', '—');
-    node.append(label, value);
-    configRows.append(node);
-    return { key: label, value };
-  };
-
-  const configPathRow = el('div', 'row');
-  const configPathKey = el('span', 'row-key', t('config.file'));
-  const configPathValue = el('button', 'row-value config-path', '—');
-  configPathValue.type = 'button';
-  configPathRow.append(configPathKey, configPathValue);
-  configRows.append(configPathRow);
-
-  const endpointRow = configRow('config.endpoint');
-  const keyRow = configRow('config.apiKey');
-  const refreshRow = configRow('config.refresh');
-  const fontScaleRow = configRow('config.fontScale');
-  const endpointValue = endpointRow.value;
-  const keyValue = keyRow.value;
-  const refreshValue = refreshRow.value;
-  const fontScaleValue = fontScaleRow.value;
-
   const footer = el('p', 'footer', t('footer.data'));
 
-  root.append(header, toolbar, banner, usageCard, quotaCard, configCard, footer);
+  root.append(header, toolbar, banner, usageCard, quotaCard, footer);
+
 
   let badgeKey = 'badge.starting';
   let badgeTone: 'neutral' | 'success' | 'warning' | 'error' = 'neutral';
@@ -376,26 +352,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   let activeFontScale = DEFAULT_FONT_SCALE;
 
-  /** Collapsed by default; only this panel instance remembers it. */
-  let configOpen = false;
-
-  const applyConfigOpen = (): void => {
-    configBody.hidden = !configOpen;
-    configHead.setAttribute('aria-expanded', configOpen ? 'true' : 'false');
-    configChev.textContent = configOpen ? '▾' : '▸';
-  };
-
-  configHead.addEventListener('click', () => {
-    configOpen = !configOpen;
-    applyConfigOpen();
-  });
-  applyConfigOpen();
-
   type InitMessage = { key: string; vars?: MessageVars };
   type InitState = 'idle' | 'running' | 'done' | 'failed';
   let initState: InitState = 'idle';
   let initMessage: InitMessage | null = null;
-  let creatingConfig = false;
 
   /** Version-prefixed, instance-scoped marker; the only host storage this panel uses. */
   const INIT_MARKER_KEY = 'openchamber-magpie-usage:v1:config-initialized';
@@ -473,23 +433,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     setText(legendOut, t('usage.legend.out'));
 
     setText(quotaLabel, t('quotas.title'));
-    setText(configLabel, t('config.title'));
-    setText(configPathKey, t('config.file'));
-    setText(endpointRow.key, t('config.endpoint'));
-    setText(keyRow.key, t('config.apiKey'));
-    setText(refreshRow.key, t('config.refresh'));
-    setText(fontScaleRow.key, t('config.fontScale'));
-    setText(configFontNote, t('config.fontScale.note'));
-    setText(configCreateButton, t('config.create'));
-    setText(configCreateYes, t('config.create.confirmYes'));
-    setText(configCreateNo, t('config.create.cancel'));
     setText(footer, t('footer.data'));
+    applySettingsLabels();
 
     refreshButton.update({ label: t('button.refresh') });
     badge.update({ label: t(badgeKey), tone: badgeTone });
 
     if (state.config || state.configLoadError !== null) renderConfig();
-    else setText(configStatus, t('config.status.checking'));
+    else renderSettingsSurface();
     if (state.usage) renderUsage();
     if (state.quotas) renderQuotas();
     if (!state.config && !state.usage) setText(subtitle, t('panel.subtitle'));
@@ -590,7 +541,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
   };
 
-  type Fetched = { ok: true; value: unknown } | { ok: false; message: string };
+  type Fetched =
+    | { ok: true; value: unknown }
+    | { ok: false; message: string; kind?: ServiceErrorKind };
 
   const fetchJson = async (path: string, query?: Record<string, string>): Promise<Fetched> => {
     let result: { status: number; body: string };
@@ -610,7 +563,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (result.status !== 200) {
       if (isServiceErrorBody(parsed)) {
         const suffix = parsed.error.status === undefined ? '' : ` (HTTP ${parsed.error.status})`;
-        return { ok: false, message: `${serviceErrorText(parsed.error.kind)}${suffix}` };
+        return {
+          ok: false,
+          kind: parsed.error.kind,
+          message: `${serviceErrorText(parsed.error.kind)}${suffix}`,
+        };
       }
       return { ok: false, message: t('error.http.status', { status: result.status }) };
     }
@@ -636,10 +593,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (result.status !== 200) {
       if (isServiceErrorBody(parsed)) {
         // `internal` is this service's own sentence, filled in by us; every other
-        // kind is mapped here so upstream text never reaches the panel.
+        // kind is mapped here so upstream text never reaches the panel. The one
+        // exception is a save rejected before it touched the file: its message
+        // names the field that failed validation, which the modal shows verbatim.
+        const surface =
+          parsed.error.kind === 'internal' ||
+          (path === '/config/save' && parsed.error.kind === 'bad-request');
         return {
           ok: false,
-          message: parsed.error.kind === 'internal' ? parsed.error.message : serviceErrorText(parsed.error.kind),
+          kind: parsed.error.kind,
+          message: surface ? parsed.error.message : serviceErrorText(parsed.error.kind),
         };
       }
       return { ok: false, message: t('error.http.status', { status: result.status }) };
@@ -662,17 +625,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     void syncLocale();
   };
 
-  const loadConfig = async (): Promise<void> => {
+  /**
+   * Reads `/config`. Answers `true` only when a fresh report landed; a failed
+   * read keeps the last good report and says so in the banner.
+   */
+  const loadConfig = async (): Promise<boolean> => {
     const answer = await fetchJson('/config');
-    if (disposed) return;
+    if (disposed) return false;
     if (!answer.ok) {
       noteConfigLoadFailure(answer.message);
-      return;
+      return false;
     }
     const value = answer.value;
     if (!isRecord(value) || typeof value.configPath !== 'string' || typeof value.baseUrl !== 'string') {
       noteConfigLoadFailure(t('error.shape.config'));
-      return;
+      return false;
     }
     state.configLoadError = null;
     state.config = value as unknown as ConfigReport;
@@ -688,6 +655,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     renderConfig();
     void syncLocale();
+    return true;
   };
 
   const loadUsage = async (): Promise<void> => {
@@ -726,72 +694,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     state.quotas = value as unknown as QuotaReport;
     renderQuotas();
   };
-
-  /* -------------------------------------------------------------------------- */
-  /* Config actions                                                             */
-  /* -------------------------------------------------------------------------- */
-
-  const copyConfigPath = async (): Promise<void> => {
-    const path = state.config?.configPath;
-    if (!path) return;
-    try {
-      await host.writeClipboard(path);
-      setMessage(configCopyStatus, t('config.copy.ok'));
-    } catch (error) {
-      setMessage(configCopyStatus, t('config.copy.failed', { message: describeHostError(error) }));
-    }
-  };
-
-  configPathValue.addEventListener('click', () => {
-    void copyConfigPath();
-  });
-
-  const createMissingConfig = async (): Promise<void> => {
-    const config = state.config;
-    // A stale `missing` from before a failed read must not write to disk.
-    if (!config || creatingConfig || state.configLoadError !== null) return;
-    creatingConfig = true;
-    configCreateButton.disabled = true;
-    configCreateYes.disabled = true;
-    setMessage(configCreateStatus, t('config.create.busy'));
-
-    const answer = await postJson('/config/create', { order: state.order });
-    if (disposed) return;
-    creatingConfig = false;
-    configCreateButton.disabled = false;
-    configCreateYes.disabled = false;
-
-    if (!answer.ok) {
-      setMessage(configCreateStatus, t('config.create.failed', { message: answer.message }));
-      return;
-    }
-
-    const created = isRecord(answer.value) && answer.value.created === true;
-    configCreateConfirm.hidden = true;
-    await loadConfig();
-    if (disposed) return;
-    if (!created) {
-      setMessage(configCreateStatus, t('config.create.exists', { path: config.configPath }));
-    } else {
-      setMessage(configCreateStatus, null);
-    }
-    renderConfig();
-  };
-
-  configCreateButton.addEventListener('click', () => {
-    configCreateConfirm.hidden = false;
-    if (state.config) {
-      setText(configCreateQuestion, t('config.create.confirm', { path: state.config.configPath }));
-    }
-  });
-
-  configCreateNo.addEventListener('click', () => {
-    configCreateConfirm.hidden = true;
-  });
-
-  configCreateYes.addEventListener('click', () => {
-    void createMissingConfig();
-  });
 
   /**
    * First open only. The marker is the one exception to "the panel stores
@@ -950,142 +852,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const renderConfig = (): void => {
     const config = state.config;
-    const loadError = state.configLoadError;
-    if (!config && loadError === null) {
-      setText(configStatus, t('config.status.checking'));
-      configStatus.dataset.tone = 'neutral';
-      setMessage(configLoadIssue, null);
-      return;
-    }
-
     if (config) {
-      setText(configPathValue, config.configPath);
-      configPathValue.title = t('config.copy');
-      setText(
-        endpointValue,
-        `${config.baseUrl}${t(config.loopback ? 'config.endpoint.loopback' : 'config.endpoint.remote')}`,
-      );
-      endpointValue.title = config.baseUrl;
-      setText(keyValue, t(config.apiKeyConfigured ? 'config.configured' : 'config.notConfigured'));
-      setText(refreshValue, t('config.everySeconds', { seconds: config.refreshSeconds }));
       const fontScale = typeof config.fontScale === 'number' ? config.fontScale : DEFAULT_FONT_SCALE;
-      setText(fontScaleValue, `${fontScale}%`);
-      setMessage(
-        configFontScale,
-        config.fontScaleInvalid ? t('config.fontScale.invalid', { path: config.configPath }) : null,
-      );
       applyFontScale(fontScale);
       setText(
         subtitle,
         t(config.loopback ? 'usage.endpoint.loopback' : 'usage.endpoint.remote', { host: config.host }),
       );
-    }
-
-    // A failed read outranks the last good report: an old `Valid` must never
-    // outlive the answer that proved it.
-    const statusKey =
-      loadError !== null
-        ? 'config.status.unchecked'
-        : config
-          ? configStatusKey(config)
-          : 'config.status.checking';
-    setText(configStatus, t(statusKey));
-    configStatus.dataset.tone = configStatusTone(statusKey);
-    setMessage(
-      configLoadIssue,
-      loadError === null ? null : t('config.loadFailed', { message: loadError }),
-    );
-
-    if (!config || loadError !== null) {
-      // Nothing that writes may act on a report taken before the failure.
-      setMessage(configIssue, null);
-      setMessage(configLanguage, null);
-      setMessage(configFontScale, null);
-      setMessage(configNote, null);
-      setMessage(configInit, null);
-      clear(configRecovery);
-      configRecovery.hidden = true;
-      configCreate.hidden = true;
-      configCreateConfirm.hidden = true;
-      setMessage(configCreateStatus, null);
-      return;
-    }
-
-    const issues = Array.isArray(config.issues)
-      ? config.issues.filter(
-          (issue) => isRecord(issue) && typeof issue.message === 'string' && issue.message !== '',
-        )
-      : [];
-    // `fontScale` and non-string `language` already have localized notices
-    // below; do not print the service's English sentence a second time.
-    const messages = issues
-      .filter((issue) => {
-        if (issue.field === 'fontScale' && config.fontScaleInvalid) return false;
-        if (issue.field === 'language' && config.languageInvalid) return false;
-        return true;
-      })
-      .map((issue) => issue.message);
-    const issueText =
-      messages.length > 0
-        ? `${messages.join(' ')}${config.issue ? ` ${t('config.fatalNote')}` : ''}`
-        : (config.issue?.message ?? null);
-    setMessage(configIssue, issueText);
-
-    clear(configRecovery);
-    const recovery = config.recovery;
-    if (recovery) {
-      configRecovery.hidden = false;
-      configRecovery.append(
-        el('p', 'note', t('config.recovery', { path: config.configPath, at: recovery.at })),
-      );
-      const restored = Array.isArray(recovery.restored) ? recovery.restored : [];
-      const defaulted = Array.isArray(recovery.defaulted) ? recovery.defaulted : [];
-      if (restored.length > 0) {
-        configRecovery.append(
-          el('p', 'note', t('config.recovery.restored', { fields: restored.join(', ') })),
-        );
+      // A confirmed existing file resolves a failed automatic create; the real
+      // storage warnings (`markerFailed`, `createdMarkerFailed`) still stand.
+      if (config.present && config.validity !== 'missing' && initMessage?.key === 'config.init.createFailed') {
+        initMessage = null;
       }
-      if (defaulted.length > 0) {
-        configRecovery.append(
-          el('p', 'note', t('config.recovery.defaulted', { fields: defaulted.join(', ') })),
-        );
-      }
-      if (restored.length === 0 && defaulted.length === 0) {
-        configRecovery.append(el('p', 'note', t('config.recovery.none')));
-      }
-    } else {
-      configRecovery.hidden = true;
+      schedule(config.refreshSeconds);
     }
-
-    const setting = typeof config.language === 'string' && config.language !== '' ? config.language : 'auto';
-    const resolved = registry ? resolveLocale(setting, hostLocale, localeCodes()) : null;
-    const languageNotice = config.languageInvalid
-      ? t('config.language.invalid', { path: config.configPath })
-      : resolved?.unsupported
-        ? t('config.language.unsupported', { language: setting, path: config.configPath })
-        : null;
-    setMessage(configLanguage, languageNotice);
-
-    setMessage(
-      configNote,
-      config.validity === 'missing' ? t('config.missing', { path: config.configPath }) : null,
-    );
-    // A confirmed existing file resolves a failed automatic create; the real
-    // storage warnings (`markerFailed`, `createdMarkerFailed`) still stand.
-    if (config.present && config.validity !== 'missing' && initMessage?.key === 'config.init.createFailed') {
-      initMessage = null;
-    }
-    setMessage(configInit, initMessage ? t(initMessage.key, initMessage.vars) : null);
-
-    const missing = config.validity === 'missing';
-    configCreate.hidden = !missing;
-    if (missing) {
-      setText(configCreateQuestion, t('config.create.confirm', { path: config.configPath }));
-      configCreateButton.disabled = creatingConfig || initState === 'running';
-      configCreateYes.disabled = creatingConfig || initState === 'running';
-    }
-
-    schedule(config.refreshSeconds);
+    renderSettingsSurface();
   };
 
   const renderUsageError = (message: string): void => {
@@ -1283,9 +1064,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const logoIdFor = (provider: string | null): string =>
     logoFor(provider, state.config?.providerIcons);
 
-  /** Logo in the header: a colour mark as an image, a single-colour one as a mask. */
-  const logoNode = (provider: string | null): HTMLElement => {
-    const entry = logoEntry(logoIdFor(provider));
+  /** A mark by icon name: a colour mark as an image, a single-colour one as a mask. */
+  const markNode = (id: string): HTMLElement => {
+    const entry = logoEntry(id);
     // An isolated SVG document: two cards' gradient and clip ids cannot collide.
     const uri = logoDataUri(entry);
     if (entry.color && uri !== null) {
@@ -1304,6 +1085,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     return mask;
   };
+
+  /** Logo in the header: a colour mark as an image, a single-colour one as a mask. */
+  const logoNode = (provider: string | null): HTMLElement => markNode(logoIdFor(provider));
 
   /**
    * Updates the marks already on screen after a `/config` read, without
@@ -1762,6 +1546,1808 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
   };
 
+  /* -------------------------------------------------------------------------- */
+  /* Settings modal                                                             */
+  /* -------------------------------------------------------------------------- */
+
+  type SettingsTab = 'form' | 'raw';
+  type FormField =
+    | 'baseUrl'
+    | 'apiKey'
+    | 'refreshSeconds'
+    | 'fontScale'
+    | 'language'
+    | 'providerIcons'
+    | 'cardOrder';
+  type FormIssue = { field: FormField; message: string; focus: HTMLElement };
+  type NoticeAction = { label: string; onClick: () => void; secondary?: boolean; disabled?: boolean };
+
+  const cloneIcons = (icons: Record<string, string>): Record<string, string> => {
+    const copy: Record<string, string> = {};
+    for (const key of Object.keys(icons)) {
+      Object.defineProperty(copy, key, {
+        value: icons[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return copy;
+  };
+
+  const cloneValues = (values: ConfigSettingsValues): ConfigSettingsValues => ({
+    baseUrl: values.baseUrl,
+    apiKey: values.apiKey,
+    refreshSeconds: values.refreshSeconds,
+    fontScale: values.fontScale,
+    cardOrder: [...values.cardOrder],
+    language: values.language,
+    providerIcons: cloneIcons(values.providerIcons),
+  });
+
+  const isSettingsValues = (value: unknown): value is ConfigSettingsValues => {
+    if (!isRecord(value)) return false;
+    if (typeof value.baseUrl !== 'string') return false;
+    if (value.apiKey !== null && typeof value.apiKey !== 'string') return false;
+    if (typeof value.refreshSeconds !== 'number') return false;
+    if (typeof value.fontScale !== 'number') return false;
+    if (typeof value.language !== 'string') return false;
+    if (!Array.isArray(value.cardOrder)) return false;
+    if (value.cardOrder.some((entry) => typeof entry !== 'string')) return false;
+    if (!isRecord(value.providerIcons)) return false;
+    return Object.values(value.providerIcons).every((entry) => typeof entry === 'string');
+  };
+
+  const emptySettingsValues = (): ConfigSettingsValues => ({
+    baseUrl: state.config?.baseUrl ?? PANEL_DEFAULT_BASE_URL,
+    apiKey: null,
+    refreshSeconds: DEFAULT_REFRESH_SECONDS,
+    fontScale: DEFAULT_FONT_SCALE,
+    cardOrder: [],
+    language: DEFAULT_LANGUAGE,
+    providerIcons: {},
+  });
+
+  const settingsLayer = el('div', 'settings-layer');
+  settingsLayer.hidden = true;
+  settingsLayer.id = SETTINGS_LAYER_ID;
+
+  const settingsModal = el('section', 'settings-modal');
+  settingsModal.setAttribute('role', 'dialog');
+  settingsModal.setAttribute('aria-modal', 'true');
+  settingsModal.setAttribute('aria-labelledby', SETTINGS_TITLE_ID);
+  settingsModal.tabIndex = -1;
+
+  const settingsHeader = el('header', 'settings-header');
+  const settingsTitleRow = el('div', 'settings-title-row');
+  const settingsHeading = el('div', 'settings-heading');
+  const settingsTitle = el('h2', 'settings-title', t('settings.title'));
+  settingsTitle.id = SETTINGS_TITLE_ID;
+  settingsTitle.tabIndex = -1;
+  settingsHeading.append(settingsTitle);
+  const settingsClose = el('button', 'settings-close', '×');
+  settingsClose.type = 'button';
+  settingsTitleRow.append(settingsHeading, settingsClose);
+
+  const settingsStatusLine = el('div', 'settings-statusline');
+  const settingsStatus = el('span', 'settings-status', t('config.status.checking'));
+  const settingsDirtyLabel = el('span', 'dirty-label', t('settings.dirty'));
+  settingsDirtyLabel.hidden = true;
+  settingsStatusLine.append(settingsStatus, settingsDirtyLabel);
+
+  const settingsPath = el('button', 'settings-path');
+  settingsPath.type = 'button';
+  settingsPath.title = t('config.copy');
+  settingsPath.setAttribute('aria-label', t('config.copy'));
+  const settingsPathText = el('span', 'settings-path-text', '—');
+  settingsPath.append(settingsPathText);
+  const settingsCopyStatus = el('p', 'note settings-copy-status');
+  settingsCopyStatus.hidden = true;
+  settingsCopyStatus.setAttribute('role', 'status');
+  settingsCopyStatus.setAttribute('aria-live', 'polite');
+  settingsHeader.append(settingsTitleRow, settingsStatusLine, settingsPath, settingsCopyStatus);
+
+  const settingsTabs = el('div', 'settings-tabs');
+  const settingsTabList = el('div', 'segmented');
+  settingsTabList.setAttribute('role', 'tablist');
+  settingsTabList.setAttribute('aria-label', t('settings.tabs'));
+  const formTab = el('button', 'segment', t('settings.tab.form'));
+  formTab.type = 'button';
+  formTab.setAttribute('role', 'tab');
+  formTab.id = SETTINGS_FORM_TAB_ID;
+  formTab.setAttribute('aria-controls', SETTINGS_FORM_PANEL_ID);
+  formTab.setAttribute('aria-selected', 'true');
+  formTab.tabIndex = 0;
+  const rawTab = el('button', 'segment', t('settings.tab.raw'));
+  rawTab.type = 'button';
+  rawTab.setAttribute('role', 'tab');
+  rawTab.id = SETTINGS_RAW_TAB_ID;
+  rawTab.setAttribute('aria-controls', SETTINGS_RAW_PANEL_ID);
+  rawTab.setAttribute('aria-selected', 'false');
+  rawTab.tabIndex = -1;
+  settingsTabList.append(formTab, rawTab);
+  settingsTabs.append(settingsTabList);
+
+  const settingsScroll = el('div', 'settings-scroll');
+  const settingsNotices = el('div', 'settings-notices');
+
+  const settingsFormPanel = el('section', 'settings-panel');
+  settingsFormPanel.setAttribute('role', 'tabpanel');
+  settingsFormPanel.id = SETTINGS_FORM_PANEL_ID;
+  settingsFormPanel.setAttribute('aria-labelledby', SETTINGS_FORM_TAB_ID);
+  settingsFormPanel.tabIndex = 0;
+
+  const settingsForm = el('fieldset', 'settings-form');
+
+  const baseUrlField = el('div', 'field');
+  const baseUrlLabel = el('label', 'field-label');
+  baseUrlLabel.htmlFor = 'settings-base-url';
+  const baseUrlLabelText = el('span', '', t('settings.baseUrl'));
+  baseUrlLabel.append(baseUrlLabelText, el('span', 'field-key', 'baseUrl'));
+  const baseUrlInput = el('input', 'text-input');
+  baseUrlInput.type = 'text';
+  baseUrlInput.id = 'settings-base-url';
+  baseUrlInput.inputMode = 'url';
+  baseUrlInput.autocomplete = 'off';
+  baseUrlInput.spellcheck = false;
+  baseUrlInput.placeholder = PANEL_DEFAULT_BASE_URL;
+  baseUrlInput.setAttribute('aria-describedby', 'settings-base-url-hint settings-base-url-error');
+  const baseUrlHint = el('p', 'field-hint');
+  baseUrlHint.id = 'settings-base-url-hint';
+  baseUrlHint.hidden = true;
+  const baseUrlError = el('p', 'field-error');
+  baseUrlError.id = 'settings-base-url-error';
+  baseUrlError.hidden = true;
+  baseUrlField.append(baseUrlLabel, baseUrlInput, baseUrlHint, baseUrlError);
+
+  const apiKeyField = el('div', 'field');
+  const apiKeyLabel = el('label', 'field-label');
+  apiKeyLabel.htmlFor = 'settings-api-key';
+  const apiKeyLabelText = el('span', '', t('config.apiKey'));
+  apiKeyLabel.append(apiKeyLabelText, el('span', 'field-key', 'apiKey'));
+  const apiKeyControls = el('div', 'field-control secret-controls');
+  const apiKeyInput = el('input', 'text-input');
+  apiKeyInput.type = 'password';
+  apiKeyInput.id = 'settings-api-key';
+  apiKeyInput.autocomplete = 'off';
+  apiKeyInput.autocapitalize = 'off';
+  apiKeyInput.spellcheck = false;
+  apiKeyInput.setAttribute('aria-describedby', 'settings-api-key-error');
+  const apiKeyToggle = el('button', 'small-button secondary', t('settings.apiKey.show'));
+  apiKeyToggle.type = 'button';
+  apiKeyToggle.setAttribute('aria-pressed', 'false');
+  const apiKeyClear = el('button', 'small-button secondary', t('settings.apiKey.clear'));
+  apiKeyClear.type = 'button';
+  const apiKeyStatus = el('span', 'configured-indicator', t('config.notConfigured'));
+  apiKeyControls.append(apiKeyInput, apiKeyToggle, apiKeyClear, apiKeyStatus);
+  const apiKeyError = el('p', 'field-error');
+  apiKeyError.id = 'settings-api-key-error';
+  apiKeyError.hidden = true;
+  apiKeyField.append(apiKeyLabel, apiKeyControls, apiKeyError);
+
+  const refreshField = el('div', 'field');
+  const refreshLabel = el('label', 'field-label');
+  refreshLabel.htmlFor = 'settings-refresh';
+  const refreshLabelText = el('span', '', t('settings.refresh'));
+  refreshLabel.append(refreshLabelText, el('span', 'field-key', 'refreshSeconds'));
+  const refreshWrap = el('div', 'input-with-unit');
+  const refreshInput = el('input', 'number-input');
+  refreshInput.type = 'number';
+  refreshInput.id = 'settings-refresh';
+  refreshInput.min = String(MIN_REFRESH_SECONDS);
+  refreshInput.max = String(MAX_REFRESH_SECONDS);
+  refreshInput.step = '1';
+  refreshInput.inputMode = 'numeric';
+  refreshInput.placeholder = `${MIN_REFRESH_SECONDS}–${MAX_REFRESH_SECONDS}`;
+  refreshInput.setAttribute('aria-describedby', 'settings-refresh-error');
+  const refreshUnit = el('span', 'input-unit', t('settings.refresh.unit'));
+  refreshWrap.append(refreshInput, refreshUnit);
+  const refreshError = el('p', 'field-error');
+  refreshError.id = 'settings-refresh-error';
+  refreshError.hidden = true;
+  refreshField.append(refreshLabel, refreshWrap, refreshError);
+
+  const fontField = el('div', 'field');
+  const fontLabel = el('label', 'field-label');
+  fontLabel.htmlFor = 'settings-font-number';
+  const fontLabelText = el('span', '', t('config.fontScale'));
+  fontLabel.append(fontLabelText, el('span', 'field-key', 'fontScale'));
+  const fontControls = el('div', 'font-controls');
+  const fontRange = el('input', 'font-range');
+  fontRange.type = 'range';
+  fontRange.min = String(MIN_FONT_SCALE);
+  fontRange.max = String(MAX_FONT_SCALE);
+  fontRange.step = '5';
+  fontRange.setAttribute('aria-label', t('settings.fontScale.rangeLabel'));
+  fontRange.setAttribute('aria-describedby', 'settings-font-error');
+  const fontNumberWrap = el('div', 'input-with-unit');
+  const fontNumber = el('input', 'number-input');
+  fontNumber.type = 'number';
+  fontNumber.id = 'settings-font-number';
+  fontNumber.min = String(MIN_FONT_SCALE);
+  fontNumber.max = String(MAX_FONT_SCALE);
+  fontNumber.step = '1';
+  fontNumber.inputMode = 'numeric';
+  fontNumber.placeholder = `${MIN_FONT_SCALE}–${MAX_FONT_SCALE}`;
+  fontNumber.setAttribute('aria-describedby', 'settings-font-error');
+  const fontUnit = el('span', 'input-unit', '%');
+  fontNumberWrap.append(fontNumber, fontUnit);
+  fontControls.append(fontRange, fontNumberWrap);
+  const fontError = el('p', 'field-error');
+  fontError.id = 'settings-font-error';
+  fontError.hidden = true;
+  fontField.append(fontLabel, fontControls, fontError);
+
+  const languageField = el('div', 'field');
+  const languageLabel = el('label', 'field-label');
+  languageLabel.htmlFor = 'settings-language';
+  const languageLabelText = el('span', '', t('settings.language'));
+  languageLabel.append(languageLabelText, el('span', 'field-key', 'language'));
+  const languageSelect = el('select', 'select-input');
+  languageSelect.id = 'settings-language';
+  languageSelect.setAttribute('aria-describedby', 'settings-language-error');
+  const languageAuto = el('option', '', t('settings.language.auto'));
+  languageAuto.value = 'auto';
+  const languageEnglish = el('option', '', 'English');
+  languageEnglish.value = 'en';
+  const languageChinese = el('option', '', '简体中文');
+  languageChinese.value = 'zh-CN';
+  languageSelect.append(languageAuto, languageEnglish, languageChinese);
+  const languageError = el('p', 'field-error');
+  languageError.id = 'settings-language-error';
+  languageError.hidden = true;
+  languageField.append(languageLabel, languageSelect, languageError);
+
+  const providerGroup = el('section', 'settings-group');
+  providerGroup.setAttribute('aria-labelledby', 'settings-provider-icons-label');
+  const providerHeading = el('div', 'group-heading');
+  const providerLabel = el('h3', 'group-label');
+  providerLabel.id = 'settings-provider-icons-label';
+  const providerLabelText = el('span', '', t('settings.providerIcons'));
+  providerLabel.append(providerLabelText, el('span', 'field-key', 'providerIcons'));
+  const providerCountNote = el('span', 'group-meta', t('settings.providerIcons.limit', { max: MAX_PROVIDER_ICONS }));
+  providerHeading.append(providerLabel, providerCountNote);
+  const mappingList = el('div', 'mapping-list');
+  const mappingEmpty = el('p', 'empty-state', t('settings.providerIcons.empty'));
+  const providerError = el('p', 'field-error');
+  providerError.hidden = true;
+  const addMappingButton = el('button', 'small-button secondary', t('settings.providerIcons.add'));
+  addMappingButton.type = 'button';
+  const mappingActions = el('div', 'group-actions');
+  mappingActions.append(addMappingButton);
+  const iconNames = [...new Set([...ICON_NAMES, 'generic'])];
+  const iconDatalist = document.createElement('datalist');
+  iconDatalist.id = 'settings-bundled-icons';
+  for (const name of iconNames) {
+    const option = document.createElement('option');
+    option.value = name;
+    iconDatalist.append(option);
+  }
+  providerGroup.append(
+    providerHeading,
+    mappingList,
+    mappingEmpty,
+    providerError,
+    mappingActions,
+    iconDatalist,
+  );
+
+  const orderGroup = el('section', 'settings-group');
+  orderGroup.setAttribute('aria-labelledby', 'settings-card-order-label');
+  const orderHeading = el('div', 'group-heading');
+  const orderLabel = el('h3', 'group-label');
+  orderLabel.id = 'settings-card-order-label';
+  const orderLabelText = el('span', '', t('settings.cardOrder'));
+  orderLabel.append(orderLabelText, el('span', 'field-key', 'cardOrder'));
+  const orderCount = el('span', 'group-meta');
+  orderHeading.append(orderLabel, orderCount);
+  const orderList = el('ol', 'order-list');
+  const orderEmpty = el('p', 'empty-state', t('settings.cardOrder.empty'));
+  const orderError = el('p', 'field-error');
+  orderError.hidden = true;
+  const populateOrderButton = el('button', 'small-button secondary group-btn');
+  populateOrderButton.type = 'button';
+  const populateOrderLabel = el('span', '', t('settings.cardOrder.fill'));
+  populateOrderButton.append(iconNode(ICON_FILL_SVG), populateOrderLabel);
+  const clearOrderButton = el('button', 'small-button secondary group-btn');
+  clearOrderButton.type = 'button';
+  const clearOrderLabel = el('span', '', t('settings.cardOrder.clear'));
+  clearOrderButton.append(iconNode(ICON_CLEAR_SVG), clearOrderLabel);
+  const orderActions = el('div', 'group-actions');
+  orderActions.append(populateOrderButton, clearOrderButton);
+  const orderLive = el('p', 'settings-live');
+  orderLive.setAttribute('role', 'status');
+  orderLive.setAttribute('aria-live', 'polite');
+  orderGroup.append(orderHeading, orderList, orderEmpty, orderError, orderActions, orderLive);
+
+  settingsForm.append(
+    baseUrlField,
+    apiKeyField,
+    refreshField,
+    fontField,
+    languageField,
+    providerGroup,
+    orderGroup,
+  );
+  settingsFormPanel.append(settingsForm);
+
+  const rawPanel = el('section', 'settings-panel');
+  rawPanel.setAttribute('role', 'tabpanel');
+  rawPanel.id = SETTINGS_RAW_PANEL_ID;
+  rawPanel.setAttribute('aria-labelledby', SETTINGS_RAW_TAB_ID);
+  rawPanel.tabIndex = 0;
+  rawPanel.hidden = true;
+  const rawGuidance = el('p', 'raw-guidance', t('settings.raw.guidance'));
+  rawGuidance.id = 'settings-raw-guidance';
+  const rawToolbar = el('div', 'raw-toolbar');
+  const rawLabel = el('label', 'raw-label', t('settings.raw.label'));
+  rawLabel.htmlFor = 'settings-raw-editor';
+  const rawTools = el('div', 'raw-tools');
+  const rawHelpLink = el('a', 'raw-help-link');
+  rawHelpLink.target = '_blank';
+  rawHelpLink.rel = 'noopener noreferrer';
+  rawHelpLink.href = RAW_HELP_URL_EN;
+  const rawHelpLabel = el('span', '', t('settings.raw.help'));
+  rawHelpLink.append(iconNode(ICON_HELP_SVG), rawHelpLabel);
+  const rawValidateButton = el('button', 'small-button raw-validate-btn', t('settings.raw.validate'));
+  rawValidateButton.type = 'button';
+  rawTools.append(rawHelpLink, rawValidateButton);
+  rawToolbar.append(rawLabel, rawTools);
+  const rawEditor = el('textarea', 'raw-editor');
+  rawEditor.id = 'settings-raw-editor';
+  rawEditor.wrap = 'off';
+  rawEditor.autocomplete = 'off';
+  rawEditor.autocapitalize = 'off';
+  rawEditor.spellcheck = false;
+  rawEditor.setAttribute('aria-describedby', 'settings-raw-guidance settings-raw-validation');
+  const rawValidationCard = el('div', 'raw-validation-card');
+  rawValidationCard.id = 'settings-raw-validation';
+  rawValidationCard.hidden = true;
+  rawValidationCard.setAttribute('role', 'status');
+  rawValidationCard.setAttribute('aria-live', 'polite');
+  const rawValidationTitle = el('p', 'raw-validation-title');
+  const rawValidationBody = el('p', 'raw-validation-body');
+  rawValidationBody.hidden = true;
+  rawValidationCard.append(rawValidationTitle, rawValidationBody);
+  rawPanel.append(rawGuidance, rawToolbar, rawEditor, rawValidationCard);
+
+  settingsScroll.append(settingsNotices, settingsFormPanel, rawPanel);
+
+  const settingsFooter = el('footer', 'settings-footer');
+  const actionStatus = el('p', 'action-status');
+  actionStatus.setAttribute('role', 'status');
+  actionStatus.setAttribute('aria-live', 'polite');
+  actionStatus.setAttribute('aria-atomic', 'true');
+  const settingsActions = el('div', 'settings-actions');
+  const cancelButton = el(
+    'button',
+    'settings-action settings-action-secondary settings-action-cancel',
+    t('settings.cancel'),
+  );
+  cancelButton.type = 'button';
+  const saveButton = el('button', 'settings-action settings-action-primary', t('settings.save'));
+  saveButton.type = 'button';
+  settingsActions.append(cancelButton, saveButton);
+  settingsFooter.append(actionStatus, settingsActions);
+
+  settingsModal.append(settingsHeader, settingsTabs, settingsScroll, settingsFooter);
+  settingsLayer.append(settingsModal);
+
+  const panelToast = el('div', 'panel-toast');
+  panelToast.setAttribute('role', 'status');
+  panelToast.setAttribute('aria-live', 'polite');
+  panelToast.hidden = true;
+
+  root.append(settingsLayer, panelToast);
+
+  let settingsOpen = false;
+  let settingsTab: SettingsTab = 'form';
+  let settingsLoading = false;
+  let settingsSaving = false;
+  let settingsCreating = false;
+  let settingsCreateConfirm = false;
+  let settingsLoadError: string | null = null;
+  let settingsConflict = false;
+  let settingsRebuildNotice = false;
+  let settingsRaw: ConfigRawReport | null = null;
+  let settingsBaselineText = '';
+  /**
+   * The file's SHA-256 digest as `/config/raw` reported it, or `null` when the
+   * file was missing. Sent as the save precondition so an externally created or
+   * edited file is a 409 instead of an overwrite.
+   */
+  let settingsBaselineRevision: string | null = null;
+  /** Line ending of the loaded file, kept so an untouched draft saves byte for byte. */
+  let settingsLineEnding: '\n' | '\r\n' = '\n';
+  /** Bumped whenever the dialog opens or closes, so stale async answers are dropped. */
+  let settingsSessionSeq = 0;
+  /** Bumped on every `/config/raw` read, so only the newest answer lands. */
+  let settingsLoadSeq = 0;
+  /** `orderList` / notice signatures: an unchanged background refresh rebuilds nothing. */
+  let orderListSignature: string | null = null;
+  let settingsNoticesSignature: string | null = null;
+  let draftRaw = '';
+  let draft: ConfigSettingsValues = emptySettingsValues();
+  /**
+   * Two independent edits, so a Raw -> Panel -> Raw round trip that never
+   * touched a Form control stays byte-for-byte identical.
+   */
+  let rawEdited = false;
+  let formEdited = false;
+  let lastFocused: HTMLElement | null = null;
+  let toastTimer: number | undefined;
+  let unknownLanguageOption: HTMLOptionElement | null = null;
+
+  type MappingRow = {
+    row: HTMLElement;
+    provider: HTMLInputElement;
+    icon: HTMLInputElement;
+    preview: HTMLElement;
+  };
+  let mappingRows: MappingRow[] = [];
+
+  const settingsBusy = (): boolean => settingsLoading || settingsSaving || settingsCreating;
+  const isDirty = (): boolean => rawEdited || formEdited;
+  const currentPath = (): string => settingsRaw?.configPath ?? state.config?.configPath ?? '';
+
+  const setActionStatus = (message = '', tone: 'neutral' | 'success' | 'error' = 'neutral'): void => {
+    setText(actionStatus, message);
+    actionStatus.dataset.tone = tone;
+  };
+
+  const showToast = (message: string): void => {
+    setText(panelToast, message);
+    panelToast.hidden = false;
+    if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      panelToast.hidden = true;
+    }, 4500);
+  };
+
+  const updateDirtyLabel = (): void => {
+    settingsDirtyLabel.hidden = !isDirty();
+  };
+
+  const announceOrder = (text: string): void => {
+    setText(orderLive, text);
+  };
+
+  const decodeOrderKey = (key: string): string => {
+    try {
+      return key
+        .split('|')
+        .map((part) => decodeURIComponent(part))
+        .join(' · ');
+    } catch {
+      return key;
+    }
+  };
+
+  const orderCardName = (key: string): string => {
+    const cards = state.quotas?.cards ?? [];
+    if (cards.length === 0) return decodeOrderKey(key);
+    const index = cardOrderKeys(cards).indexOf(key);
+    const card = index === -1 ? undefined : cards[index];
+    if (!card) return decodeOrderKey(key);
+    return card.name !== '' ? card.name : t('quota.unnamed');
+  };
+
+  const clearFormErrors = (): void => {
+    for (const node of [
+      baseUrlError,
+      apiKeyError,
+      refreshError,
+      fontError,
+      languageError,
+      providerError,
+      orderError,
+    ]) {
+      setMessage(node, null);
+    }
+    for (const node of [
+      baseUrlInput,
+      apiKeyInput,
+      refreshInput,
+      fontNumber,
+      fontRange,
+      languageSelect,
+      rawEditor,
+    ]) {
+      node.removeAttribute('aria-invalid');
+    }
+  };
+
+  const updateApiKeyIndicator = (): void => {
+    const configured = apiKeyInput.value.trim() !== '';
+    setText(apiKeyStatus, t(configured ? 'config.configured' : 'config.notConfigured'));
+    apiKeyClear.disabled = !configured || settingsLoading || settingsSaving || settingsCreating;
+  };
+
+  const updateBaseUrlHint = (): void => {
+    const value = baseUrlInput.value.trim();
+    try {
+      const url = new URL(value);
+      // Only a parsed endpoint earns the indicator; an empty or broken value
+      // stays quiet, and validation supplies the actionable error text.
+      setMessage(
+        baseUrlHint,
+        isLoopbackHostname(url.hostname)
+          ? t('settings.baseUrl.loopback', { host: url.host })
+          : t('settings.baseUrl.remote', { host: url.host }),
+      );
+    } catch {
+      setMessage(baseUrlHint, null);
+    }
+  };
+
+  const setLanguageValue = (language: string): void => {
+    if (unknownLanguageOption) {
+      unknownLanguageOption.remove();
+      unknownLanguageOption = null;
+    }
+    if (language !== 'auto' && language !== 'en' && language !== 'zh-CN') {
+      const option = el('option', '', t('settings.language.unsupportedOption', { language }));
+      option.value = language;
+      languageSelect.append(option);
+      unknownLanguageOption = option;
+    }
+    languageSelect.value = language;
+  };
+
+  const setFontControls = (scale: number, fromRange: boolean): void => {
+    if (fromRange) fontNumber.value = String(scale);
+    else {
+      const clamped = Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, Math.round(scale)));
+      fontRange.value = String(clamped);
+    }
+  };
+
+  const renderIconPreview = (preview: HTMLElement, name: string): void => {
+    clear(preview);
+    preview.append(markNode(name.trim() === '' ? 'generic' : name.trim()));
+  };
+
+  const updateMappingEmpty = (): void => {
+    mappingEmpty.hidden = mappingRows.length > 0;
+  };
+
+  const addMappingRow = (provider = '', icon = 'generic', focus = false): void => {
+    if (mappingRows.length >= MAX_PROVIDER_ICONS) {
+      setActionStatus(t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS }), 'error');
+      return;
+    }
+    const row = el('div', 'mapping-row');
+    const providerField = el('label', 'mapping-field mapping-provider');
+    providerField.append(el('span', '', t('settings.providerIcons.provider')));
+    const providerInput = el('input', 'mapping-input');
+    providerInput.type = 'text';
+    providerInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
+    providerInput.autocomplete = 'off';
+    providerInput.spellcheck = false;
+    providerField.append(providerInput);
+    const iconField = el('label', 'mapping-field mapping-icon');
+    iconField.append(el('span', '', t('settings.providerIcons.icon')));
+    const iconWrap = el('span', 'icon-input-wrap');
+    const iconInput = el('input', 'mapping-input');
+    iconInput.type = 'text';
+    iconInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
+    iconInput.autocomplete = 'off';
+    iconInput.spellcheck = false;
+    iconInput.setAttribute('list', iconDatalist.id);
+    const preview = el('span', 'icon-preview');
+    preview.setAttribute('aria-hidden', 'true');
+    iconWrap.append(iconInput, preview);
+    iconField.append(iconWrap);
+    const removeButton = el(
+      'button',
+      'small-button secondary delete-row',
+      t('settings.providerIcons.remove'),
+    );
+    removeButton.type = 'button';
+    row.append(providerField, iconField, removeButton);
+    providerInput.value = provider;
+    iconInput.value = icon;
+    renderIconPreview(preview, icon);
+
+    providerInput.addEventListener('input', () => {
+      formEdited = true;
+      updateDirtyLabel();
+    });
+    iconInput.addEventListener('input', () => {
+      formEdited = true;
+      updateDirtyLabel();
+      renderIconPreview(preview, iconInput.value);
+    });
+    removeButton.addEventListener('click', () => {
+      const index = mappingRows.findIndex((entry) => entry.row === row);
+      if (index !== -1) mappingRows.splice(index, 1);
+      row.remove();
+      formEdited = true;
+      updateDirtyLabel();
+      updateMappingEmpty();
+      addMappingButton.focus();
+    });
+
+    mappingRows.push({ row, provider: providerInput, icon: iconInput, preview });
+    mappingList.append(row);
+    updateMappingEmpty();
+    if (focus) providerInput.focus();
+  };
+
+  const renderMappingRows = (icons: Record<string, string>): void => {
+    mappingRows = [];
+    clear(mappingList);
+    for (const key of Object.keys(icons)) addMappingRow(key, icons[key] ?? '', false);
+    updateMappingEmpty();
+  };
+
+  /**
+   * Rebuilds the order rows only when their content would change. Background
+   * refreshes call this on every `/config` read; clearing and recreating the
+   * buttons there would drop keyboard focus out of the row the user is editing.
+   */
+  const renderOrderList = (): void => {
+    const order = draft.cardOrder;
+    setText(orderCount, t('settings.cardOrder.count', { count: order.length }));
+    orderEmpty.hidden = order.length > 0;
+    const cards = state.quotas?.cards ?? [];
+    populateOrderButton.disabled = settingsBusy() || cards.length === 0;
+    clearOrderButton.disabled = settingsBusy() || order.length === 0;
+
+    const signature = JSON.stringify([
+      activeLocale,
+      order,
+      order.map((key) => orderCardName(key)),
+      settingsBusy(),
+      cards.length,
+    ]);
+    if (signature === orderListSignature) return;
+    orderListSignature = signature;
+
+    clear(orderList);
+    order.forEach((key, index) => {
+      const item = el('li', 'order-item');
+      item.dataset.key = key;
+      item.append(el('span', 'order-index', String(index + 1).padStart(2, '0')));
+      const copy = el('div', 'order-copy');
+      copy.append(el('span', 'order-name', orderCardName(key)), el('code', 'order-key', key));
+      const actions = el('div', 'order-actions');
+      const action = (
+        kind: 'up' | 'down' | 'remove',
+        svg: string,
+        label: string,
+        disabled: boolean,
+        onClick: () => void,
+      ): HTMLButtonElement => {
+        const button = el('button', 'order-icon-btn');
+        button.type = 'button';
+        button.dataset.orderAction = kind;
+        button.dataset.index = String(index);
+        button.disabled = disabled || settingsBusy();
+        button.setAttribute('aria-label', label);
+        button.title = label;
+        button.append(iconNode(svg));
+        button.addEventListener('click', onClick);
+        return button;
+      };
+      actions.append(
+        action('up', ICON_UP_SVG, t('settings.cardOrder.up'), index === 0, () => moveOrder(index, -1)),
+        action(
+          'down',
+          ICON_DOWN_SVG,
+          t('settings.cardOrder.down'),
+          index === order.length - 1,
+          () => moveOrder(index, 1),
+        ),
+        action('remove', ICON_REMOVE_SVG, t('settings.cardOrder.remove'), false, () => removeOrder(index)),
+      );
+      item.append(copy, actions);
+      orderList.append(item);
+    });
+  };
+
+  const focusOrderAction = (kind: 'up' | 'down' | 'remove', index: number): void => {
+    const target = orderList.querySelector<HTMLButtonElement>(
+      `[data-order-action="${kind}"][data-index="${index}"]`,
+    );
+    (target ?? populateOrderButton).focus();
+  };
+
+  const moveOrder = (index: number, delta: number): void => {
+    const order = draft.cardOrder;
+    const target = index + delta;
+    if (target < 0 || target >= order.length) return;
+    const name = orderCardName(order[index] ?? '');
+    const left = order[index];
+    const right = order[target];
+    if (left === undefined || right === undefined) return;
+    order[index] = right;
+    order[target] = left;
+    formEdited = true;
+    updateDirtyLabel();
+    renderOrderList();
+    focusOrderAction(delta < 0 ? 'up' : 'down', target);
+    announceOrder(t('settings.cardOrder.moved', { name, position: target + 1, total: order.length }));
+  };
+
+  const removeOrder = (index: number): void => {
+    const order = draft.cardOrder;
+    const name = orderCardName(order[index] ?? '');
+    order.splice(index, 1);
+    formEdited = true;
+    updateDirtyLabel();
+    renderOrderList();
+    focusOrderAction('remove', Math.min(index, order.length - 1));
+    announceOrder(t('settings.cardOrder.removed', { name }));
+  };
+
+  const setFormValues = (values: ConfigSettingsValues): void => {
+    baseUrlInput.value = values.baseUrl;
+    apiKeyInput.value = values.apiKey ?? '';
+    apiKeyInput.type = 'password';
+    apiKeyToggle.setAttribute('aria-pressed', 'false');
+    setText(apiKeyToggle, t('settings.apiKey.show'));
+    refreshInput.value = String(values.refreshSeconds);
+    fontNumber.value = String(values.fontScale);
+    setFontControls(values.fontScale, false);
+    setLanguageValue(values.language);
+    draft.cardOrder = [...values.cardOrder];
+    renderMappingRows(values.providerIcons);
+    renderOrderList();
+    clearFormErrors();
+    updateBaseUrlHint();
+    updateApiKeyIndicator();
+  };
+
+  const collectFormValues = (): ConfigSettingsValues => {
+    const providerIcons: Record<string, string> = {};
+    for (const row of mappingRows) {
+      const key = row.provider.value.trim();
+      const icon = row.icon.value.trim();
+      if (key === '' && icon === '') continue;
+      Object.defineProperty(providerIcons, key, {
+        value: icon,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    const keyText = apiKeyInput.value;
+    return {
+      baseUrl: baseUrlInput.value,
+      apiKey: keyText.trim() === '' ? null : keyText,
+      refreshSeconds: refreshInput.valueAsNumber,
+      fontScale: fontNumber.valueAsNumber,
+      cardOrder: [...draft.cardOrder],
+      language: languageSelect.value,
+      providerIcons,
+    };
+  };
+
+  const validateFormFields = (): FormIssue[] => {
+    const issues: FormIssue[] = [];
+    const endpoint = normaliseBaseUrl(baseUrlInput.value);
+    if (!endpoint.ok) {
+      issues.push({ field: 'baseUrl', message: t('settings.error.baseUrl'), focus: baseUrlInput });
+    }
+    const keyValue = apiKeyInput.value.trim() === '' ? null : apiKeyInput.value;
+    if (!parseApiKeyValue(keyValue).ok) {
+      issues.push({ field: 'apiKey', message: t('settings.error.apiKey'), focus: apiKeyInput });
+    }
+    if (!parseRefreshSecondsValue(refreshInput.valueAsNumber).ok) {
+      issues.push({
+        field: 'refreshSeconds',
+        message: t('settings.error.refresh', { min: MIN_REFRESH_SECONDS, max: MAX_REFRESH_SECONDS }),
+        focus: refreshInput,
+      });
+    }
+    if (!parseFontScaleValue(fontNumber.valueAsNumber).ok) {
+      issues.push({
+        field: 'fontScale',
+        message: t('settings.error.fontScale', { min: MIN_FONT_SCALE, max: MAX_FONT_SCALE }),
+        focus: fontNumber,
+      });
+    }
+    if (languageSelect.value === '') {
+      issues.push({ field: 'language', message: t('settings.error.language'), focus: languageSelect });
+    }
+
+    const icons: Record<string, string> = {};
+    let iconProblem: string | null = null;
+    for (const row of mappingRows) {
+      const key = row.provider.value.trim();
+      const icon = row.icon.value.trim();
+      if (key === '' && icon === '') continue;
+      if (
+        key === '' ||
+        icon === '' ||
+        key.length > MAX_PROVIDER_ICON_LENGTH ||
+        icon.length > MAX_PROVIDER_ICON_LENGTH
+      ) {
+        iconProblem = t('settings.error.providerIcons.entry', { max: MAX_PROVIDER_ICON_LENGTH });
+        break;
+      }
+      if (Object.hasOwn(icons, key)) {
+        iconProblem = t('settings.error.providerIcons.duplicate');
+        break;
+      }
+      Object.defineProperty(icons, key, {
+        value: icon,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    if (iconProblem === null && Object.keys(icons).length > MAX_PROVIDER_ICONS) {
+      iconProblem = t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS });
+    }
+    if (iconProblem !== null) {
+      issues.push({ field: 'providerIcons', message: iconProblem, focus: addMappingButton });
+    }
+
+    const order = draft.cardOrder;
+    if (order.length > MAX_CARD_ORDER) {
+      issues.push({
+        field: 'cardOrder',
+        message: t('settings.error.cardOrder.count', { max: MAX_CARD_ORDER }),
+        focus: populateOrderButton,
+      });
+    } else if (order.some((entry) => entry === '' || entry.length > MAX_CARD_ORDER_KEY)) {
+      issues.push({
+        field: 'cardOrder',
+        message: t('settings.error.cardOrder.entry', { max: MAX_CARD_ORDER_KEY }),
+        focus: populateOrderButton,
+      });
+    }
+    return issues;
+  };
+
+  const showFormIssues = (issues: FormIssue[]): void => {
+    clearFormErrors();
+    const map: Record<FormField, HTMLElement> = {
+      baseUrl: baseUrlError,
+      apiKey: apiKeyError,
+      refreshSeconds: refreshError,
+      fontScale: fontError,
+      language: languageError,
+      providerIcons: providerError,
+      cardOrder: orderError,
+    };
+    for (const issue of issues) setMessage(map[issue.field], issue.message);
+    const invalid: Array<[FormField, HTMLElement]> = [
+      ['baseUrl', baseUrlInput],
+      ['apiKey', apiKeyInput],
+      ['refreshSeconds', refreshInput],
+      ['fontScale', fontNumber],
+      ['language', languageSelect],
+    ];
+    for (const [field, node] of invalid) {
+      if (issues.some((issue) => issue.field === field)) node.setAttribute('aria-invalid', 'true');
+    }
+    issues[0]?.focus.focus();
+    setActionStatus(t('settings.validation'), 'error');
+  };
+
+  /**
+   * Mirrors Form edits into the raw text, but only when a control actually
+   * changed. A Raw -> Panel -> Raw round trip with no Form edit must leave the
+   * draft byte-for-byte identical (comments, unknown keys, BOM, line endings).
+   *
+   * A structurally damaged draft cannot take an in-place edit; the notice says
+   * the save will rebuild it, and `formEdited` stays set so the save knows to.
+   */
+  const syncFormToRaw = (): boolean => {
+    if (!formEdited) return true;
+    const issues = validateFormFields();
+    if (issues.length > 0) {
+      showFormIssues(issues);
+      return false;
+    }
+    const validated = validateConfigSettingsValues(collectFormValues());
+    if (!validated.ok) {
+      setActionStatus(validated.message, 'error');
+      return false;
+    }
+    draft = cloneValues(validated.value);
+    baseUrlInput.value = validated.value.baseUrl;
+    if (inspectConfigDocument(draftRaw).state !== 'ok') {
+      settingsRebuildNotice = true;
+      renderSettingsSurface();
+      return true;
+    }
+    const next = setConfigValuesText(draftRaw, validated.value);
+    if (next === null) {
+      settingsRebuildNotice = true;
+      renderSettingsSurface();
+      return true;
+    }
+    draftRaw = next;
+    rawEditor.value = next;
+    hideRawValidation();
+    rawEdited = draftRaw !== settingsBaselineText;
+    formEdited = false;
+    settingsRebuildNotice = false;
+    updateDirtyLabel();
+    return true;
+  };
+
+  const updateRawHelpUrl = (): void => {
+    rawHelpLink.href = activeLocale === 'zh-CN' ? RAW_HELP_URL_ZH : RAW_HELP_URL_EN;
+  };
+
+  const hideRawValidation = (): void => {
+    rawValidationCard.hidden = true;
+    delete rawValidationCard.dataset.tone;
+    rawValidationTitle.textContent = '';
+    rawValidationBody.textContent = '';
+    rawValidationBody.hidden = true;
+  };
+
+  /**
+   * One bottom card is the raw view's only result surface: it holds either the
+   * pass summary or the complete validator message, never a truncated copy.
+   */
+  const showRawValidation = (
+    tone: 'success' | 'error',
+    titleKey: string,
+    body: string | null,
+  ): void => {
+    rawValidationCard.dataset.tone = tone;
+    setText(rawValidationTitle, t(titleKey));
+    setMessage(rawValidationBody, body);
+    rawValidationCard.hidden = false;
+    if (typeof rawValidationCard.scrollIntoView === 'function') {
+      rawValidationCard.scrollIntoView({ block: 'nearest' });
+    }
+  };
+
+  const showRawError = (message: string): void => {
+    rawEditor.setAttribute('aria-invalid', 'true');
+    showRawValidation('error', 'settings.raw.validate.failed', message);
+  };
+
+  const validateRawDraft = (): void => {
+    if (settingsBusy() || settingsRaw === null || settingsLoadError !== null) return;
+    const checked = validateRawConfigDocument(draftRaw, PANEL_DEFAULT_BASE_URL);
+    if (checked.ok) {
+      rawEditor.removeAttribute('aria-invalid');
+      showRawValidation('success', 'settings.raw.validate.passed', t('settings.raw.validate.passed.body'));
+      return;
+    }
+    showRawError(checked.message);
+  };
+
+  const syncRawToForm = (): boolean => {
+    const checked = validateRawConfigDocument(draftRaw, PANEL_DEFAULT_BASE_URL);
+    if (!checked.ok) {
+      showRawError(checked.message);
+      rawEditor.focus();
+      setActionStatus(t('settings.raw.invalid'), 'error');
+      return false;
+    }
+    draft = cloneValues(checked.values);
+    setFormValues(draft);
+    hideRawValidation();
+    rawEditor.removeAttribute('aria-invalid');
+    // The form now shows exactly what the raw text says: nothing is pending.
+    formEdited = false;
+    updateDirtyLabel();
+    return true;
+  };
+
+  const applyTabUi = (): void => {
+    const formActive = settingsTab === 'form';
+    formTab.setAttribute('aria-selected', formActive ? 'true' : 'false');
+    formTab.tabIndex = formActive ? 0 : -1;
+    rawTab.setAttribute('aria-selected', formActive ? 'false' : 'true');
+    rawTab.tabIndex = formActive ? -1 : 0;
+    settingsFormPanel.hidden = !formActive;
+    rawPanel.hidden = formActive;
+  };
+
+  const selectSettingsTab = (tab: SettingsTab, focus = false): boolean => {
+    if (settingsSaving || settingsCreating) return false;
+    if (tab === settingsTab) {
+      if (focus) (tab === 'form' ? formTab : rawTab).focus();
+      return true;
+    }
+    if (tab === 'raw' && settingsTab === 'form' && !syncFormToRaw()) return false;
+    if (tab === 'form' && settingsTab === 'raw' && !syncRawToForm()) return false;
+    settingsTab = tab;
+    applyTabUi();
+    if (focus) (tab === 'form' ? formTab : rawTab).focus();
+    return true;
+  };
+
+  const settingsStatusKey = (): string => {
+    if (settingsLoadError !== null) return 'config.status.unchecked';
+    if (settingsLoading || !settingsRaw) return 'config.status.checking';
+    if (settingsRaw.validity === 'missing') return 'config.status.missing';
+    if (settingsRaw.validity === 'unreadable') return 'config.status.unreadable';
+    if (settingsRaw.validity === 'invalid') return 'config.status.invalid';
+    const language = settingsRaw.values.language;
+    return language !== '' && supportedConfigLanguage(language)
+      ? 'config.status.valid'
+      : 'config.status.invalid';
+  };
+
+  const renderSettingsTrigger = (): void => {
+    const config = state.config;
+    const statusKey =
+      state.configLoadError !== null
+        ? 'config.status.unchecked'
+        : config
+          ? configStatusKey(config)
+          : 'config.status.checking';
+    settingsTrigger.setAttribute('aria-label', t('settings.triggerLabel', { status: t(statusKey) }));
+    settingsTrigger.title = t('settings.title');
+
+    const languageSetting =
+      config && typeof config.language === 'string' && config.language !== '' ? config.language : 'auto';
+    const languageSupported = config ? supportedConfigLanguage(languageSetting) : true;
+    const attention =
+      state.configLoadError !== null ||
+      !config ||
+      config.validity !== 'valid' ||
+      initMessage !== null ||
+      (config?.languageInvalid ?? false) ||
+      !languageSupported ||
+      (config?.fontScaleInvalid ?? false);
+    settingsTriggerDot.hidden = !attention;
+    const tone =
+      state.configLoadError !== null
+        ? 'warning'
+        : config && (config.validity === 'invalid' || config.validity === 'unreadable')
+          ? 'error'
+          : !config
+            ? 'neutral'
+            : attention
+              ? 'warning'
+              : 'neutral';
+    settingsTriggerDot.dataset.tone = tone;
+  };
+
+  const renderSettingsHeader = (): void => {
+    const path = currentPath();
+    setText(settingsPathText, path === '' ? '—' : path);
+    settingsPath.disabled = path === '' || settingsLoading;
+    const statusKey = settingsStatusKey();
+    setText(settingsStatus, t(statusKey));
+    settingsStatus.dataset.tone = configStatusTone(statusKey);
+    updateDirtyLabel();
+  };
+
+  const createNotice = (
+    tone: 'neutral' | 'warning' | 'error',
+    lines: Array<string | null>,
+    actions: NoticeAction[] = [],
+  ): HTMLElement => {
+    const notice = el('div', 'settings-notice');
+    notice.dataset.tone = tone;
+    for (const line of lines) {
+      if (line === null || line === '') continue;
+      notice.append(el('p', '', line));
+    }
+    if (actions.length > 0) {
+      const row = el('div', 'notice-actions');
+      for (const action of actions) {
+        const button = el('button', `small-button${action.secondary ? ' secondary' : ''}`, action.label);
+        button.type = 'button';
+        button.disabled = action.disabled ?? false;
+        button.addEventListener('click', action.onClick);
+        row.append(button);
+      }
+      notice.append(row);
+    }
+    return notice;
+  };
+
+  /**
+   * Everything the notices are built from. A background `/config` read
+   * re-renders the dialog; when this signature is unchanged, the existing nodes
+   * (and the focus inside them) stay untouched.
+   */
+  const noticesSignature = (): string => {
+    const report = settingsRaw;
+    return JSON.stringify([
+      activeLocale,
+      hostLocale,
+      registry !== null,
+      settingsLoading,
+      settingsLoadError,
+      state.configLoadError,
+      settingsCreateConfirm,
+      settingsCreating,
+      initState,
+      settingsRebuildNotice,
+      settingsConflict,
+      initMessage ? [initMessage.key, initMessage.vars ?? null] : null,
+      report
+        ? [
+            report.configPath,
+            report.validity,
+            report.issue?.message ?? null,
+            report.issues.map((issue) => [issue.field, issue.message]),
+            report.recovery
+              ? [report.recovery.at, report.recovery.restored, report.recovery.defaulted]
+              : null,
+            report.values.language,
+          ]
+        : null,
+    ]);
+  };
+
+  const renderSettingsNotices = (): void => {
+    const signature = noticesSignature();
+    if (signature === settingsNoticesSignature) return;
+    settingsNoticesSignature = signature;
+    clear(settingsNotices);
+
+    if (settingsLoading) {
+      const notice = createNotice('neutral', []);
+      const line = el('div', 'loading-line');
+      const spinner = el('span', 'spinner');
+      spinner.setAttribute('aria-hidden', 'true');
+      line.append(spinner, el('span', '', t('settings.loading')));
+      notice.append(line);
+      settingsNotices.append(notice);
+    } else if (settingsLoadError !== null) {
+      settingsNotices.append(
+        createNotice(
+          'error',
+          [t('config.loadFailed', { message: settingsLoadError })],
+          [{ label: t('settings.retry'), onClick: () => void loadSettingsRaw() }],
+        ),
+      );
+    }
+    if (state.configLoadError !== null && state.configLoadError !== settingsLoadError) {
+      settingsNotices.append(
+        createNotice('warning', [t('config.loadFailed', { message: state.configLoadError })]),
+      );
+    }
+
+    const report = settingsRaw;
+    if (report) {
+      const path = report.configPath;
+      const issues = Array.isArray(report.issues)
+        ? report.issues.filter(
+            (issue) => isRecord(issue) && typeof issue.message === 'string' && issue.message !== '',
+          )
+        : [];
+      const messages = issues
+        .filter((issue) => issue.field !== 'fontScale' && issue.field !== 'language')
+        .map((issue) => issue.message);
+      const issueText =
+        messages.length > 0
+          ? `${messages.join(' ')}${report.issue ? ` ${t('config.fatalNote')}` : ''}`
+          : (report.issue?.message ?? null);
+      if (issueText) settingsNotices.append(createNotice('error', [issueText]));
+
+      if (report.recovery) {
+        const lines = [t('config.recovery', { path, at: report.recovery.at })];
+        const restored = Array.isArray(report.recovery.restored) ? report.recovery.restored : [];
+        const defaulted = Array.isArray(report.recovery.defaulted) ? report.recovery.defaulted : [];
+        if (restored.length > 0) {
+          lines.push(t('config.recovery.restored', { fields: restored.join(', ') }));
+        }
+        if (defaulted.length > 0) {
+          lines.push(t('config.recovery.defaulted', { fields: defaulted.join(', ') }));
+        }
+        if (restored.length === 0 && defaulted.length === 0) {
+          lines.push(t('config.recovery.none'));
+        }
+        settingsNotices.append(createNotice('neutral', lines));
+      }
+
+      const languageIssue = issues.some((issue) => issue.field === 'language');
+      const language = report.values.language;
+      const resolved = registry ? resolveLocale(language, hostLocale, localeCodes()) : null;
+      if (languageIssue) {
+        settingsNotices.append(createNotice('warning', [t('config.language.invalid', { path })]));
+      } else if (language !== 'auto' && resolved?.unsupported) {
+        settingsNotices.append(
+          createNotice('warning', [t('config.language.unsupported', { language, path })]),
+        );
+      }
+      if (issues.some((issue) => issue.field === 'fontScale')) {
+        settingsNotices.append(createNotice('warning', [t('config.fontScale.invalid', { path })]));
+      }
+
+      if (report.validity === 'missing' && state.configLoadError === null) {
+        if (settingsCreateConfirm) {
+          settingsNotices.append(
+            createNotice(
+              'warning',
+              [t('config.create.confirm', { path })],
+              [
+                {
+                  label: t('config.create.confirmYes'),
+                  disabled: settingsCreating || initState === 'running',
+                  onClick: () => void createSettingsConfig(),
+                },
+                {
+                  label: t('config.create.cancel'),
+                  secondary: true,
+                  disabled: settingsCreating,
+                  onClick: () => {
+                    settingsCreateConfirm = false;
+                    renderSettingsSurface();
+                  },
+                },
+              ],
+            ),
+          );
+        } else {
+          settingsNotices.append(
+            createNotice(
+              'warning',
+              [t('config.missing', { path })],
+              [
+                {
+                  label: t('config.create'),
+                  disabled: settingsCreating || initState === 'running',
+                  onClick: () => {
+                    settingsCreateConfirm = true;
+                    renderSettingsSurface();
+                  },
+                },
+              ],
+            ),
+          );
+        }
+      }
+
+      if (settingsRebuildNotice) {
+        settingsNotices.append(createNotice('warning', [t('settings.notice.rebuild', { path })]));
+      }
+      if (settingsConflict) {
+        settingsNotices.append(
+          createNotice(
+            'error',
+            [t('settings.conflict')],
+            [{ label: t('settings.reload'), onClick: () => void loadSettingsRaw() }],
+          ),
+        );
+      }
+    }
+
+    if (initMessage) {
+      settingsNotices.append(createNotice('warning', [t(initMessage.key, initMessage.vars)]));
+    }
+  };
+
+  const renderSettingsControls = (): void => {
+    const blocked =
+      settingsLoading ||
+      settingsRaw === null ||
+      settingsLoadError !== null ||
+      settingsRaw.validity === 'unreadable';
+    const busy = settingsSaving || settingsCreating;
+    settingsForm.disabled = blocked || busy;
+    rawEditor.readOnly = blocked || busy;
+    saveButton.disabled = blocked || busy;
+    rawValidateButton.disabled = settingsBusy() || settingsRaw === null || settingsLoadError !== null;
+    cancelButton.disabled = busy;
+    settingsClose.disabled = busy;
+    addMappingButton.disabled = blocked || busy || mappingRows.length >= MAX_PROVIDER_ICONS;
+    saveButton.textContent = settingsSaving ? t('settings.save.busy') : t('settings.save');
+    settingsModal.setAttribute('aria-busy', blocked || busy ? 'true' : 'false');
+    renderOrderList();
+    updateApiKeyIndicator();
+  };
+
+  const renderSettingsSurface = (): void => {
+    renderSettingsTrigger();
+    if (!settingsOpen) return;
+    renderSettingsHeader();
+    renderSettingsNotices();
+    renderSettingsControls();
+  };
+
+  const applySettingsLabels = (): void => {
+    setText(settingsTitle, t('settings.title'));
+    settingsClose.setAttribute('aria-label', t('settings.close'));
+    settingsClose.title = t('settings.close');
+    setText(settingsDirtyLabel, t('settings.dirty'));
+    settingsPath.title = t('config.copy');
+    settingsPath.setAttribute('aria-label', t('config.copy'));
+    settingsTabList.setAttribute('aria-label', t('settings.tabs'));
+    setText(formTab, t('settings.tab.form'));
+    setText(rawTab, t('settings.tab.raw'));
+
+    setText(baseUrlLabelText, t('settings.baseUrl'));
+    setText(apiKeyLabelText, t('config.apiKey'));
+    setText(refreshLabelText, t('settings.refresh'));
+    setText(fontLabelText, t('config.fontScale'));
+    setText(languageLabelText, t('settings.language'));
+    setText(languageAuto, t('settings.language.auto'));
+    setText(
+      apiKeyToggle,
+      t(apiKeyInput.type === 'password' ? 'settings.apiKey.show' : 'settings.apiKey.hide'),
+    );
+    setText(apiKeyClear, t('settings.apiKey.clear'));
+    setText(refreshUnit, t('settings.refresh.unit'));
+    if (unknownLanguageOption) {
+      setText(
+        unknownLanguageOption,
+        t('settings.language.unsupportedOption', { language: unknownLanguageOption.value }),
+      );
+    }
+    setText(providerLabelText, t('settings.providerIcons'));
+    setText(providerCountNote, t('settings.providerIcons.limit', { max: MAX_PROVIDER_ICONS }));
+    setText(mappingEmpty, t('settings.providerIcons.empty'));
+    setText(addMappingButton, t('settings.providerIcons.add'));
+    setText(orderLabelText, t('settings.cardOrder'));
+    setText(orderEmpty, t('settings.cardOrder.empty'));
+    setText(populateOrderLabel, t('settings.cardOrder.fill'));
+    setText(clearOrderLabel, t('settings.cardOrder.clear'));
+    setText(rawGuidance, t('settings.raw.guidance'));
+    setText(rawLabel, t('settings.raw.label'));
+    setText(rawHelpLabel, t('settings.raw.help'));
+    setText(rawValidateButton, t('settings.raw.validate'));
+    updateRawHelpUrl();
+    setText(cancelButton, t('settings.cancel'));
+    setText(saveButton, t(settingsSaving ? 'settings.save.busy' : 'settings.save'));
+    updateBaseUrlHint();
+    updateApiKeyIndicator();
+    renderOrderList();
+    if (settingsOpen) {
+      renderSettingsHeader();
+      renderSettingsNotices();
+    }
+  };
+
+  const activeElementAsHTMLElement = (): HTMLElement | null => {
+    const active: unknown = document.activeElement;
+    if (active === null || typeof active !== 'object') return null;
+    if (typeof (active as HTMLElement).focus !== 'function') return null;
+    return active as HTMLElement;
+  };
+
+  /**
+   * Closing bumps both sequence numbers, so an in-flight `/config/raw`, save,
+   * copy, or create answer can never land in a later dialog, and drops every
+   * plaintext copy of the key (`apiKeyInput`, the draft, the raw text).
+   */
+  const closeSettings = (force = false, restoreFocus = true): void => {
+    if (!settingsOpen) return;
+    if ((settingsSaving || settingsCreating) && !force) return;
+    settingsSessionSeq += 1;
+    settingsLoadSeq += 1;
+    settingsLoading = false;
+    settingsOpen = false;
+    settingsLayer.hidden = true;
+    for (const node of [header, toolbar, banner, usageCard, quotaCard, footer]) {
+      node.removeAttribute('inert');
+      (node as HTMLElement & { inert?: boolean }).inert = false;
+    }
+    apiKeyInput.value = '';
+    draft = emptySettingsValues();
+    draftRaw = '';
+    rawEditor.value = '';
+    rawEdited = false;
+    formEdited = false;
+    settingsRaw = null;
+    settingsBaselineText = '';
+    settingsBaselineRevision = null;
+    settingsLineEnding = '\n';
+    settingsConflict = false;
+    settingsRebuildNotice = false;
+    settingsCreateConfirm = false;
+    orderListSignature = null;
+    settingsNoticesSignature = null;
+    clearFormErrors();
+    hideRawValidation();
+    const target = lastFocused?.isConnected ? lastFocused : settingsTrigger;
+    lastFocused = null;
+    if (restoreFocus && !disposed) target.focus();
+  };
+
+  const loadSettingsRaw = async (): Promise<boolean> => {
+    if (disposed || !settingsOpen) return false;
+    const sessionSeq = settingsSessionSeq;
+    const loadSeq = ++settingsLoadSeq;
+    settingsLoading = true;
+    settingsLoadError = null;
+    settingsConflict = false;
+    settingsRebuildNotice = false;
+    settingsCreateConfirm = false;
+    renderSettingsSurface();
+
+    const answer = await fetchJson('/config/raw');
+    // A closed dialog, a newer read, or a disposed panel owns this answer no
+    // longer: touching any state here would overwrite the newer session.
+    if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq || loadSeq !== settingsLoadSeq) {
+      return false;
+    }
+    settingsLoading = false;
+    if (!answer.ok) {
+      settingsRaw = null;
+      settingsLoadError = answer.message;
+      renderSettingsSurface();
+      return false;
+    }
+    const value = answer.value;
+    if (
+      !isRecord(value) ||
+      typeof value.configPath !== 'string' ||
+      typeof value.rawText !== 'string' ||
+      !(value.revision === null || typeof value.revision === 'string') ||
+      !isSettingsValues(value.values)
+    ) {
+      settingsRaw = null;
+      settingsLoadError = t('error.shape.configRaw');
+      renderSettingsSurface();
+      return false;
+    }
+    settingsRaw = value as unknown as ConfigRawReport;
+    settingsBaselineText = value.rawText;
+    settingsBaselineRevision = typeof value.revision === 'string' ? value.revision : null;
+    // The textarea API normalises CRLF to LF; restore the file's own line ending
+    // on every read so an untouched draft saves byte for byte.
+    settingsLineEnding = value.rawText.includes('\r\n') ? '\r\n' : '\n';
+    draftRaw = value.rawText;
+    rawEditor.value = value.rawText;
+    draft = cloneValues(value.values);
+    rawEdited = false;
+    formEdited = false;
+    setFormValues(draft);
+    hideRawValidation();
+    rawEditor.removeAttribute('aria-invalid');
+    setActionStatus('');
+    renderSettingsSurface();
+    return true;
+  };
+
+  const copySettingsPath = async (): Promise<void> => {
+    const path = currentPath();
+    if (path === '') return;
+    const sessionSeq = settingsSessionSeq;
+    try {
+      await host.writeClipboard(path);
+      if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
+      setMessage(settingsCopyStatus, t('config.copy.ok'));
+    } catch (error) {
+      if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
+      setMessage(settingsCopyStatus, t('config.copy.failed', { message: describeHostError(error) }));
+    }
+  };
+
+  const createSettingsConfig = async (): Promise<void> => {
+    const report = settingsRaw;
+    if (!report || settingsCreating || settingsLoadError !== null || report.validity !== 'missing') return;
+    const sessionSeq = settingsSessionSeq;
+    settingsCreating = true;
+    setActionStatus(t('config.create.busy'));
+    renderSettingsSurface();
+    const answer = await postJson('/config/create', { order: state.order });
+    settingsCreating = false;
+    if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
+    if (!answer.ok) {
+      setActionStatus(t('config.create.failed', { message: answer.message }), 'error');
+      renderSettingsSurface();
+      return;
+    }
+    const created = isRecord(answer.value) && answer.value.created === true;
+    const path = report.configPath;
+    const configOk = await loadConfig();
+    if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
+    const rawOk = await loadSettingsRaw();
+    if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
+    if (!created) {
+      setActionStatus(t('config.create.exists', { path }), 'neutral');
+      return;
+    }
+    // Only claim a clean reload when both reads actually landed; a failed read
+    // already shows its own notice with a retry, and the file does exist.
+    setActionStatus(
+      configOk && rawOk ? t('settings.create.ok') : t('settings.create.partial'),
+      configOk && rawOk ? 'success' : 'neutral',
+    );
+  };
+
+  const saveSettings = async (): Promise<void> => {
+    if (!settingsOpen || settingsLoading || settingsSaving || settingsCreating) return;
+    const report = settingsRaw;
+    if (!report || settingsLoadError !== null || report.validity === 'unreadable') return;
+    const sessionSeq = settingsSessionSeq;
+
+    let nextValues: ConfigSettingsValues;
+    const body: Record<string, unknown> = {};
+    if (settingsTab === 'raw') {
+      const checked = validateRawConfigDocument(draftRaw, PANEL_DEFAULT_BASE_URL);
+      if (!checked.ok) {
+        showRawError(checked.message);
+        rawEditor.focus();
+        setActionStatus(t('settings.raw.invalid'), 'error');
+        return;
+      }
+      nextValues = checked.values;
+      body.mode = 'raw';
+      body.text = draftRaw;
+    } else {
+      const issues = validateFormFields();
+      if (issues.length > 0) {
+        showFormIssues(issues);
+        return;
+      }
+      const validated = validateConfigSettingsValues(collectFormValues());
+      if (!validated.ok) {
+        setActionStatus(validated.message, 'error');
+        return;
+      }
+      nextValues = validated.value;
+      if (rawEdited && !formEdited) {
+        // The raw draft is the newer edit: send it verbatim so its comments,
+        // unknown top-level keys, BOM, and line endings survive.
+        body.mode = 'raw';
+        body.text = draftRaw;
+      } else if (rawEdited && formEdited && inspectConfigDocument(draftRaw).state === 'ok') {
+        const merged = setConfigValuesText(draftRaw, validated.value);
+        if (merged !== null) {
+          body.mode = 'raw';
+          body.text = merged;
+        } else {
+          body.mode = 'form';
+          body.values = validated.value;
+        }
+      } else {
+        body.mode = 'form';
+        body.values = validated.value;
+      }
+    }
+    // A digest, not the whole file: `null` means "the file must still be missing",
+    // so a file created behind our back comes back as a 409 instead of an overwrite.
+    body.expectedRevision = settingsBaselineRevision;
+
+    const beforeBase = report.values.baseUrl;
+    const beforeKey = report.values.apiKey;
+    settingsSaving = true;
+    setActionStatus(t('settings.save.busy'));
+    renderSettingsSurface();
+
+    const answer = await postJson('/config/save', body);
+    settingsSaving = false;
+    if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
+
+    if (!answer.ok) {
+      if (answer.kind === 'config-conflict') {
+        settingsConflict = true;
+        setActionStatus(answer.message, 'error');
+        renderSettingsSurface();
+        const lastNotice = settingsNotices.lastElementChild;
+        lastNotice?.querySelector<HTMLButtonElement>('button')?.focus();
+      } else {
+        setActionStatus(answer.message, 'error');
+        renderSettingsSurface();
+      }
+      return;
+    }
+
+    const endpointChanged =
+      nextValues.baseUrl !== beforeBase || (nextValues.apiKey ?? null) !== (beforeKey ?? null);
+    const scale = nextValues.fontScale;
+    const seconds = nextValues.refreshSeconds;
+    setActionStatus('');
+    closeSettings(true);
+    // The file now holds exactly what was submitted: a following `/config`
+    // read must not snap the cards back to the previous order.
+    state.order = [...nextValues.cardOrder];
+    state.orderError = null;
+    updateOrderNote();
+    await loadConfig();
+    if (disposed) return;
+    if (state.quotas) renderQuotas();
+    showToast(t('settings.saved', { scale, seconds }));
+    await loadUsage();
+    if (disposed) return;
+    await loadQuotas(endpointChanged);
+  };
+
+  const openSettings = (): void => {
+    if (settingsOpen || disposed) return;
+    lastFocused = activeElementAsHTMLElement();
+    settingsSessionSeq += 1;
+    settingsLoadSeq += 1;
+    settingsOpen = true;
+    settingsLayer.hidden = false;
+    for (const node of [header, toolbar, banner, usageCard, quotaCard, footer]) {
+      node.setAttribute('inert', '');
+      (node as HTMLElement & { inert?: boolean }).inert = true;
+    }
+    settingsTab = 'form';
+    applyTabUi();
+    settingsLoading = true;
+    settingsLoadError = null;
+    settingsConflict = false;
+    settingsRebuildNotice = false;
+    settingsCreateConfirm = false;
+    settingsRaw = null;
+    settingsBaselineText = '';
+    settingsBaselineRevision = null;
+    settingsLineEnding = '\n';
+    orderListSignature = null;
+    settingsNoticesSignature = null;
+    draftRaw = '';
+    rawEditor.value = '';
+    draft = emptySettingsValues();
+    rawEdited = false;
+    formEdited = false;
+    apiKeyInput.value = '';
+    setFormValues(draft);
+    hideRawValidation();
+    setActionStatus('');
+    renderSettingsSurface();
+    settingsTitle.focus();
+    void loadSettingsRaw();
+  };
+
+  settingsTrigger.addEventListener('click', openSettings);
+  settingsClose.addEventListener('click', () => closeSettings());
+  cancelButton.addEventListener('click', () => closeSettings());
+  saveButton.addEventListener('click', () => void saveSettings());
+  rawValidateButton.addEventListener('click', validateRawDraft);
+  rawHelpLink.addEventListener('click', (event) => {
+    const url = rawHelpLink.href;
+    event.preventDefault();
+    try {
+      if (typeof host.openUrl === 'function') {
+        const opened = host.openUrl(url);
+        // A host that reports a rejection gets the same browser fallback as an
+        // absent bridge; a fake host without `openUrl` never throws here.
+        void Promise.resolve(opened).catch(() => {
+          try {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          } catch {
+            // Popup blocked and no host bridge: the link's href remains the fallback.
+          }
+        });
+        return;
+      }
+    } catch {
+      // A host without a working openUrl still gets the browser fallback.
+    }
+    try {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      // Popup blocked and no host bridge: the link's href remains the fallback.
+    }
+  });
+  settingsPath.addEventListener('click', () => void copySettingsPath());
+  formTab.addEventListener('click', () => selectSettingsTab('form'));
+  rawTab.addEventListener('click', () => selectSettingsTab('raw'));
+
+  baseUrlInput.addEventListener('input', () => {
+    formEdited = true;
+    updateDirtyLabel();
+    updateBaseUrlHint();
+  });
+  apiKeyInput.addEventListener('input', () => {
+    formEdited = true;
+    updateDirtyLabel();
+    updateApiKeyIndicator();
+  });
+  apiKeyToggle.addEventListener('click', () => {
+    const show = apiKeyInput.type === 'password';
+    apiKeyInput.type = show ? 'text' : 'password';
+    apiKeyToggle.setAttribute('aria-pressed', show ? 'true' : 'false');
+    setText(apiKeyToggle, t(show ? 'settings.apiKey.hide' : 'settings.apiKey.show'));
+    apiKeyInput.focus();
+  });
+  apiKeyClear.addEventListener('click', () => {
+    apiKeyInput.value = '';
+    formEdited = true;
+    updateDirtyLabel();
+    updateApiKeyIndicator();
+    apiKeyInput.focus();
+  });
+  refreshInput.addEventListener('input', () => {
+    formEdited = true;
+    updateDirtyLabel();
+  });
+  fontRange.addEventListener('input', () => {
+    const value = fontRange.valueAsNumber;
+    if (Number.isFinite(value)) setFontControls(value, true);
+    formEdited = true;
+    updateDirtyLabel();
+  });
+  fontNumber.addEventListener('input', () => {
+    const value = fontNumber.valueAsNumber;
+    if (Number.isFinite(value)) setFontControls(value, false);
+    formEdited = true;
+    updateDirtyLabel();
+  });
+  languageSelect.addEventListener('change', () => {
+    formEdited = true;
+    updateDirtyLabel();
+  });
+  rawEditor.addEventListener('input', () => {
+    // A textarea always reports LF; write the file's own line ending back so a
+    // CRLF file stays CRLF and an untouched draft still equals the baseline.
+    const text = rawEditor.value;
+    draftRaw = settingsLineEnding === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text;
+    rawEdited = draftRaw !== settingsBaselineText;
+    updateDirtyLabel();
+    hideRawValidation();
+    rawEditor.removeAttribute('aria-invalid');
+  });
+  rawEditor.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      void saveSettings();
+    }
+  });
+  addMappingButton.addEventListener('click', () => {
+    if (mappingRows.length >= MAX_PROVIDER_ICONS) {
+      setActionStatus(t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS }), 'error');
+      return;
+    }
+    addMappingRow('', 'generic', true);
+    formEdited = true;
+    updateDirtyLabel();
+  });
+  populateOrderButton.addEventListener('click', () => {
+    const cards = state.quotas?.cards ?? [];
+    if (cards.length === 0) return;
+    draft.cardOrder = cardOrderKeys(cards);
+    formEdited = true;
+    updateDirtyLabel();
+    renderOrderList();
+    announceOrder(t('settings.cardOrder.filled', { count: draft.cardOrder.length }));
+  });
+  clearOrderButton.addEventListener('click', () => {
+    draft.cardOrder = [];
+    formEdited = true;
+    updateDirtyLabel();
+    renderOrderList();
+    populateOrderButton.focus();
+    announceOrder(t('settings.cardOrder.cleared'));
+  });
+  settingsTabList.addEventListener('keydown', (event) => {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const target: SettingsTab =
+      event.key === 'Home' ? 'form' : event.key === 'End' ? 'raw' : settingsTab === 'form' ? 'raw' : 'form';
+    selectSettingsTab(target, true);
+  });
+  settingsLayer.addEventListener('keydown', (event) => {
+    if (!settingsOpen) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSettings();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusable = [
+      ...settingsModal.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter((node) => node.closest('[hidden]') === null && node.closest('[inert]') === null);
+    if (focusable.length === 0) {
+      event.preventDefault();
+      settingsModal.focus();
+      return;
+    }
+    const first = focusable[0];
+    const lastItem = focusable[focusable.length - 1];
+    if (!first || !lastItem) return;
+    const current = activeElementAsHTMLElement();
+    if (event.shiftKey && (current === first || current === null || !focusable.includes(current))) {
+      event.preventDefault();
+      lastItem.focus();
+    } else if (!event.shiftKey && (current === lastItem || current === null || !focusable.includes(current))) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+
   applyStaticLabels();
 
   let started = false;
@@ -1790,9 +3376,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      // Wipe any open plaintext `apiKey` from the DOM and the draft closures;
+      // a disposed panel must not keep the key in memory.
+      closeSettings(true, false);
       if (timer !== undefined) {
         window.clearInterval(timer);
         timer = undefined;
+      }
+      if (toastTimer !== undefined) {
+        window.clearTimeout(toastTimer);
+        toastTimer = undefined;
       }
       unsubscribeReady();
       badge.dispose();

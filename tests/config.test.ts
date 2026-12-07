@@ -17,6 +17,7 @@ import {
   normaliseBaseUrl,
   parseCardOrder,
   parseProviderIcons,
+  validateConfigSettingsValues,
   type QuotaCard,
 } from '../src/shared/magpie.ts';
 import { parseConfigText } from '../src/shared/config-document.ts';
@@ -465,5 +466,186 @@ describe('normaliseBaseUrl', () => {
   test('reports the host with its non-default port', () => {
     const parsed = normaliseBaseUrl('http://127.0.0.1:3425');
     expect(parsed).toEqual({ ok: true, baseUrl: 'http://127.0.0.1:3425', host: '127.0.0.1:3425', loopback: true });
+  });
+});
+
+describe('validateConfigSettingsValues', () => {
+  const base = {
+    baseUrl: 'https://magpie.example.com',
+    apiKey: null,
+    refreshSeconds: 60,
+    fontScale: 100,
+    language: 'auto',
+  };
+
+  const rejects = (values: unknown, needle?: string): void => {
+    const result = validateConfigSettingsValues(values);
+    expect(result.ok).toBe(false);
+    if (!result.ok && needle !== undefined) expect(result.message).toContain(needle);
+  };
+
+  test('accepts a valid seven-field object and normalises baseUrl and apiKey', () => {
+    const result = validateConfigSettingsValues({
+      baseUrl: 'https://magpie.example.com/',
+      apiKey: '  sk-live-key  ',
+      refreshSeconds: 90,
+      fontScale: 150,
+      cardOrder: ['a|b|', 'c|d|'],
+      language: 'zh-CN',
+      providerIcons: { '~keys': 'magpie', openai: 'claude' },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toEqual({
+      baseUrl: 'https://magpie.example.com',
+      apiKey: 'sk-live-key',
+      refreshSeconds: 90,
+      fontScale: 150,
+      cardOrder: ['a|b|', 'c|d|'],
+      language: 'zh-CN',
+      providerIcons: { '~keys': 'magpie', openai: 'claude' },
+    });
+  });
+
+  test('keeps a path prefix and accepts a loopback http endpoint', () => {
+    const prefix = validateConfigSettingsValues({ ...base, baseUrl: 'https://example.com/magpie/' });
+    expect(prefix.ok === true ? prefix.value.baseUrl : null).toBe('https://example.com/magpie');
+
+    const loopback = validateConfigSettingsValues({ ...base, baseUrl: 'http://127.0.0.1:3425' });
+    expect(loopback.ok === true ? loopback.value.baseUrl : null).toBe('http://127.0.0.1:3425');
+  });
+
+  test('accepts null and undefined apiKey as null; cardOrder and providerIcons may be absent', () => {
+    for (const apiKey of [null, undefined]) {
+      const result = validateConfigSettingsValues({ ...base, apiKey });
+      expect({ apiKey, ok: result.ok }).toEqual({ apiKey, ok: true });
+      if (result.ok) expect(result.value.apiKey).toBeNull();
+    }
+    const bare = validateConfigSettingsValues(base);
+    expect(bare.ok).toBe(true);
+    if (bare.ok) {
+      expect(bare.value.cardOrder).toEqual([]);
+      expect(bare.value.providerIcons).toEqual({});
+    }
+  });
+
+  test('rejects an unusable baseUrl', () => {
+    rejects({ ...base, baseUrl: 'ftp://example.com' }, 'http');
+    rejects({ ...base, baseUrl: 'http://magpie.example.com' }, 'https');
+    rejects({ ...base, baseUrl: 'https://user:pass@example.com' }, 'credentials');
+    rejects({ ...base, baseUrl: 'https://example.com/?a=1' });
+    rejects({ ...base, baseUrl: 'https://example.com/#x' });
+    rejects({ ...base, baseUrl: '/v1' });
+    rejects({ ...base, baseUrl: '' });
+    rejects({ ...base, baseUrl: 42 }, 'string');
+  });
+
+  test('rejects an unusable apiKey', () => {
+    rejects({ ...base, apiKey: '' }, 'empty');
+    rejects({ ...base, apiKey: '   ' }, 'empty');
+    rejects({ ...base, apiKey: 'a b' }, 'whitespace');
+    rejects({ ...base, apiKey: 'a\nb' }, 'whitespace');
+    rejects({ ...base, apiKey: 'a\u0007b' }, 'control');
+    rejects({ ...base, apiKey: 'a'.repeat(4097) }, '4096');
+    rejects({ ...base, apiKey: 7 }, 'string');
+  });
+
+  test('accepts an apiKey at the 4096-character limit', () => {
+    const result = validateConfigSettingsValues({ ...base, apiKey: 'a'.repeat(4096) });
+    expect(result.ok).toBe(true);
+  });
+
+  test('rejects refreshSeconds outside 5..3600 and non-integers', () => {
+    rejects({ ...base, refreshSeconds: 4 }, 'between');
+    rejects({ ...base, refreshSeconds: 3601 }, 'between');
+    rejects({ ...base, refreshSeconds: 1.5 }, 'integer');
+    rejects({ ...base, refreshSeconds: '60' }, 'integer');
+    rejects({ ...base, refreshSeconds: true });
+  });
+
+  test('rejects fontScale outside 50..200 and non-integers', () => {
+    rejects({ ...base, fontScale: 49 }, '50');
+    rejects({ ...base, fontScale: 201 }, '200');
+    rejects({ ...base, fontScale: 1.5 });
+    rejects({ ...base, fontScale: '100' });
+    rejects({ ...base, fontScale: null });
+  });
+
+  test('rejects an empty or non-string language, including a missing one', () => {
+    rejects({ ...base, language: '' }, 'non-empty');
+    rejects({ ...base, language: 42 }, 'string');
+    rejects({ ...base, language: null });
+    const { language: _omitted, ...withoutLanguage } = base;
+    rejects(withoutLanguage, 'language');
+  });
+
+  test('rejects a non-array or invalid cardOrder', () => {
+    rejects({ ...base, cardOrder: 'nope' }, 'array');
+    rejects({ ...base, cardOrder: 42 });
+    rejects({ ...base, cardOrder: [7] });
+    rejects({ ...base, cardOrder: [''] });
+    rejects({ ...base, cardOrder: ['x'.repeat(MAX_CARD_ORDER_KEY + 1)] });
+    rejects({
+      ...base,
+      cardOrder: Array.from({ length: MAX_CARD_ORDER + 1 }, (_, index) => `k${index}`),
+    });
+  });
+
+  test('rejects a non-object or invalid providerIcons', () => {
+    rejects({ ...base, providerIcons: 'nope' }, 'object');
+    rejects({ ...base, providerIcons: 42 });
+    rejects({ ...base, providerIcons: [] });
+    rejects({ ...base, providerIcons: null });
+    rejects({ ...base, providerIcons: { good: 'claude', bad: 7 } }, 'values');
+    rejects({ ...base, providerIcons: { good: '' } }, 'values');
+    rejects({ ...base, providerIcons: { '': 'claude' } }, 'keys');
+    rejects(
+      { ...base, providerIcons: { ['k'.repeat(MAX_PROVIDER_ICON_LENGTH + 1)]: 'claude' } },
+      'keys',
+    );
+    rejects(
+      { ...base, providerIcons: { long: 'v'.repeat(MAX_PROVIDER_ICON_LENGTH + 1) } },
+      'values',
+    );
+    rejects(
+      {
+        ...base,
+        providerIcons: Object.fromEntries(
+          Array.from({ length: MAX_PROVIDER_ICONS + 1 }, (_, index) => [`p${index}`, 'claude']),
+        ),
+      },
+      '200',
+    );
+  });
+
+  test('rejects values that are not JSON objects, and missing mandatory fields', () => {
+    for (const raw of ['nope', 42, null, [], true]) rejects(raw);
+    rejects({}, 'baseUrl');
+  });
+
+  test('__proto__, constructor, and prototype stay own data properties without polluting Object.prototype', () => {
+    const raw = JSON.parse(
+      '{"baseUrl":"http://127.0.0.1:3425","apiKey":null,"refreshSeconds":60,"fontScale":100,"language":"auto","providerIcons":{"__proto__":"claude","constructor":"magpie","prototype":"codex","plain":"generic"}}',
+    ) as Record<string, unknown>;
+    const result = validateConfigSettingsValues(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const icons = result.value.providerIcons as Record<string, unknown>;
+    for (const key of ['__proto__', 'constructor', 'prototype', 'plain']) {
+      expect({ key, own: Object.hasOwn(icons, key) }).toEqual({ key, own: true });
+    }
+    expect(icons['__proto__']).toBe('claude');
+    expect(icons['constructor']).toBe('magpie');
+    expect(icons['prototype']).toBe('codex');
+    expect(Object.getPrototypeOf(icons)).toBe(Object.prototype);
+    // No prototype pollution happened anywhere.
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+
+    // The mapping survives a serialisation round trip unchanged.
+    const stored = JSON.parse(JSON.stringify(icons)) as Record<string, string>;
+    expect(Object.keys(stored).sort()).toEqual(['__proto__', 'constructor', 'plain', 'prototype'].sort());
+    expect(stored['__proto__']).toBe('claude');
   });
 });

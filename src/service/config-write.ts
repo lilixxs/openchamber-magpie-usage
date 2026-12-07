@@ -2,7 +2,7 @@
 // rebuild a structurally damaged file. Reads stay in config.ts; this file owns
 // the write sequence (fresh read, edit, temp file, mode, publish) and the one
 // in-process serialisation point shared by every write route.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmod, link, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
@@ -10,9 +10,10 @@ import {
   inspectConfigDocument,
   recoverConfigValues,
   setCardOrderText,
+  setConfigValuesText,
   splitLeadingBom,
 } from '../shared/config-document.ts';
-import type { ConfigRecovery } from '../shared/magpie.ts';
+import type { ConfigRecovery, ConfigSettingsValues } from '../shared/magpie.ts';
 import { modeOf, readConfigFile } from './config.ts';
 import {
   recoveryReport,
@@ -37,6 +38,12 @@ const isCode = (error: unknown, code: string): boolean =>
 
 const tempName = (path: string): string =>
   `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+
+/**
+ * The file's revision as `/config/raw` reports it. A digest can be sent back as
+ * an expectation without shipping the text itself, and it changes with any byte.
+ */
+const revisionOf = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
 /**
  * Writes a temp file in the target directory, then publishes it. `exclusive`
@@ -226,3 +233,151 @@ export const saveCardOrder = (
   order: string[],
   hooks?: ConfigWriteHooks,
 ): Promise<OrderSave> => serialized(() => saveOnce(path, order, hooks));
+
+export type SettingsSaveOptions = {
+  /**
+   * The exact text the caller last read. `string`: the file must still hold it;
+   * `null`: the file must still be missing; `undefined`: no precondition.
+   */
+  expectedText?: string | null;
+  /**
+   * The file's SHA-256 hex digest as `/config/raw` reported it. `string`: the
+   * file must still hash to it; `null`: the file must still be missing;
+   * `undefined`: no precondition.
+   */
+  expectedRevision?: string | null;
+  hooks?: ConfigWriteHooks;
+};
+
+export type SettingsSave = {
+  /** Set only when a structurally damaged file had to be rebuilt. */
+  recovery: ConfigRecovery | null;
+};
+
+type ExistingText = { kind: 'ok'; text: string } | { kind: 'missing' };
+
+/**
+ * The one optimistic-concurrency check shared by both save modes. It answers
+ * the file state the write must work against and throws `conflict` (409) when
+ * the caller's snapshot no longer matches. A `null` expectation means "the file
+ * must not exist yet", so a file on disk is a conflict, never a merge.
+ */
+const resolveSaveBaseline = (
+  existing: ExistingText,
+  options: SettingsSaveOptions | undefined,
+): ExistingText => {
+  const { expectedText, expectedRevision } = options ?? {};
+
+  if (expectedText === null || expectedRevision === null) {
+    if (existing.kind === 'ok') {
+      throw new ConfigWriteError('conflict', 'The config file appeared on disk; retry.');
+    }
+    return existing;
+  }
+
+  if (typeof expectedText === 'string' && (existing.kind === 'missing' || existing.text !== expectedText)) {
+    throw new ConfigWriteError('conflict', 'The config file changed on disk; retry.');
+  }
+
+  if (
+    typeof expectedRevision === 'string' &&
+    (existing.kind === 'missing' || revisionOf(existing.text) !== expectedRevision)
+  ) {
+    throw new ConfigWriteError('conflict', 'The config file changed on disk; retry.');
+  }
+
+  return existing;
+};
+
+/** True when the caller required the file to stay absent. */
+const requiresMissing = (options: SettingsSaveOptions | undefined): boolean =>
+  options?.expectedText === null || options?.expectedRevision === null;
+
+const saveFormOnce = async (
+  path: string,
+  values: ConfigSettingsValues,
+  options?: SettingsSaveOptions,
+): Promise<SettingsSave> => {
+  let existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
+
+  if (existing.kind === 'missing') {
+    try {
+      await writeAtomic(path, renderConfigTemplate(values.cardOrder, values), 0o600, { exclusive: true });
+      return { recovery: null };
+    } catch (error) {
+      if (!(error instanceof ConfigWriteError) || error.code !== 'conflict') throw error;
+      // The caller required the file to stay absent: a rival file is a 409 and
+      // is never merged into.
+      if (requiresMissing(options)) throw error;
+      // The file appeared after the pre-check: merge into it instead of
+      // overwriting whatever the user or another panel just created.
+      existing = assertReadable(await readConfigFile(path));
+      if (existing.kind === 'missing') throw error;
+    }
+  }
+
+  const inspection = inspectConfigDocument(existing.text);
+  const mode = await modeOf(path);
+
+  if (inspection.state === 'ok') {
+    const next = setConfigValuesText(existing.text, values);
+    if (next === null) {
+      throw new ConfigWriteError('write-failed', 'The config file could not be edited.');
+    }
+    await options?.hooks?.beforePublish?.(path);
+    await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
+    return { recovery: null };
+  }
+
+  // A structural problem rebuilds the file from the template, then keeps the
+  // old text as comments. Field-value problems on a valid document stay in
+  // place and are rewritten through `setConfigValuesText` above.
+  const at = new Date().toISOString();
+  const { body, bom } = splitLeadingBom(existing.text);
+  const recovered = recoverConfigValues(body);
+  const template = renderRebuiltConfig(body, values.cardOrder, values, at);
+  const rebuilt = bom ? `\uFEFF${template}` : template;
+  await options?.hooks?.beforePublish?.(path);
+  await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
+  return { recovery: recoveryReport(at, recovered) };
+};
+
+const saveRawOnce = async (
+  path: string,
+  text: string,
+  options?: SettingsSaveOptions,
+): Promise<{ recovery: null }> => {
+  const existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
+
+  if (existing.kind === 'missing') {
+    // An exclusive create: a file that appears between the check and the
+    // publish is a 409, never a silent overwrite.
+    await writeAtomic(path, text, 0o600, { exclusive: true });
+    return { recovery: null };
+  }
+
+  const mode = await modeOf(path);
+  await options?.hooks?.beforePublish?.(path);
+  await writeAtomic(path, text, mode, { exclusive: false, expectedText: existing.text });
+  return { recovery: null };
+};
+
+/**
+ * Writes all seven form settings. A missing file is created; a valid file is
+ * edited in place; a structurally damaged file is rebuilt conservatively.
+ */
+export const saveConfigForm = (
+  path: string,
+  values: ConfigSettingsValues,
+  options?: SettingsSaveOptions,
+): Promise<SettingsSave> => serialized(() => saveFormOnce(path, values, options));
+
+/**
+ * Writes already-validated raw JSONC text verbatim, creating the file when
+ * missing. The caller validates the text with `validateRawConfigText` first.
+ */
+export const saveConfigRaw = (
+  path: string,
+  text: string,
+  options?: SettingsSaveOptions,
+): Promise<SettingsSave> => serialized(() => saveRawOnce(path, text, options));

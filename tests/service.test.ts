@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { inspectConfigDocument, parseConfigText } from '../src/shared/config-document.ts';
+import { renderConfigTemplate } from '../src/service/config-template.ts';
 import {
   call,
   makeTempDir,
   post,
   request,
+  startGateway,
   startService,
   stopAll,
   writeConfig,
@@ -732,5 +735,730 @@ describe('/config', () => {
     const present = JSON.parse((await call(presentService.url, '/config')).body);
     expect(present.baseUrl).toBe('https://new.example.com');
     expect(readFileSync(old, 'utf8')).toContain('old.example.com');
+  });
+});
+
+describe('GET /config/raw', () => {
+  test('guards method, route, and authentication like every other route', async () => {
+    const service = await startService({ configPath: join(tempDir().path, 'config.jsonc') });
+    expect((await request(service.url, 'POST', '/config/raw')).status).toBe(405);
+    expect((await call(service.url, '/config/save')).status).toBe(404);
+    expect((await request(service.url, 'PUT', '/config/save')).status).toBe(405);
+    expect((await request(service.url, 'DELETE', '/config/raw')).status).toBe(405);
+    const unauthenticated = await post(service.url, '/config/save', { mode: 'raw', text: '{}' }, null);
+    expect(unauthenticated.status).toBe(401);
+  });
+
+  test('a missing file answers the bilingual template and the defaults', async () => {
+    const configPath = join(tempDir().path, 'config.jsonc');
+    const service = await startService({ configPath });
+
+    const answer = await call(service.url, '/config/raw');
+    expect(answer.status).toBe(200);
+    const body = JSON.parse(answer.body);
+    expect(body.configPath).toBe(configPath);
+    expect(body.present).toBe(false);
+    expect(body.fromFile).toBe(false);
+    expect(body.validity).toBe('missing');
+    expect(body.issue).toBeNull();
+    expect(body.recovery).toBeNull();
+    // No file, no revision: a save can name "the file must stay missing".
+    expect(body.revision).toBeNull();
+    expect(body.rawText).toBe(renderConfigTemplate([]));
+    expect(answer.body).toContain('// baseUrl');
+    expect(answer.body).toContain('// baseUrl：');
+    expect(body.values).toEqual({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      refreshSeconds: 60,
+      fontScale: 100,
+      cardOrder: [],
+      language: 'auto',
+      providerIcons: { '~keys': 'magpie' },
+    });
+  });
+
+  test('a valid file answers the verbatim disk text and the plaintext values', async () => {
+    const key = 'sk-raw-report-plaintext-6c4d';
+    const configPath = writeConfigText(
+      tempDir(),
+      `{\n  // keep\n  "baseUrl": "https://magpie.example.com",\n  "apiKey": "${key}",\n  "refreshSeconds": 90,\n  "fontScale": 150,\n  "language": "zh-CN",\n  "cardOrder": ["a|b|"],\n  "providerIcons": {"~keys":"magpie"}\n}\n`,
+    );
+    const service = await startService({ configPath });
+
+    const answer = await call(service.url, '/config/raw');
+    expect(answer.status).toBe(200);
+    const body = JSON.parse(answer.body);
+    expect(body.configPath).toBe(configPath);
+    expect(body.present).toBe(true);
+    expect(body.fromFile).toBe(true);
+    expect(body.validity).toBe('valid');
+    expect(body.issue).toBeNull();
+    // Verbatim: the text the panel would show in a raw editor is the disk text.
+    expect(body.rawText).toBe(readFileSync(configPath, 'utf8'));
+    // The revision is the exact SHA-256 hex digest of the raw text, so a save
+    // can name the snapshot it read without shipping the text back.
+    expect(body.revision).toMatch(/^[0-9a-f]{64}$/);
+    expect(body.revision).toBe(createHash('sha256').update(body.rawText, 'utf8').digest('hex'));
+    expect(body.revision).toBe(
+      createHash('sha256').update(readFileSync(configPath, 'utf8'), 'utf8').digest('hex'),
+    );
+    expect(body.values).toEqual({
+      baseUrl: 'https://magpie.example.com',
+      apiKey: key,
+      refreshSeconds: 90,
+      fontScale: 150,
+      cardOrder: ['a|b|'],
+      language: 'zh-CN',
+      providerIcons: { '~keys': 'magpie' },
+    });
+  });
+
+  test('prototype key names survive the file into the raw values as own properties', async () => {
+    const configPath = writeConfigText(
+      tempDir(),
+      '{"baseUrl":"https://magpie.example.com","providerIcons":{"__proto__":"claude","constructor":"magpie","plain":"generic"}}',
+    );
+    const service = await startService({ configPath });
+
+    const body = JSON.parse((await call(service.url, '/config/raw')).body) as {
+      fromFile: boolean;
+      values: { providerIcons: Record<string, string> };
+    };
+    expect(body.fromFile).toBe(true);
+    const icons = body.values.providerIcons;
+    for (const name of ['__proto__', 'constructor', 'plain']) {
+      expect({ name, own: Object.hasOwn(icons, name) }).toEqual({ name, own: true });
+    }
+    expect(icons['__proto__']).toBe('claude');
+    expect(icons['constructor']).toBe('magpie');
+    expect(Object.getPrototypeOf(icons)).toBe(Object.prototype);
+  });
+
+  test('a structurally damaged file answers the verbatim broken text with conservative values', async () => {
+    const broken = '{"baseUrl":"https://magpie.example.com","apiKey":"sk-recovered-1a2b","refreshSeconds": 90';
+    const configPath = writeConfigText(tempDir(), broken);
+    const service = await startService({ configPath });
+
+    const body = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(body.fromFile).toBe(true);
+    expect(body.rawText).toBe(broken);
+    expect(body.revision).toBe(createHash('sha256').update(broken, 'utf8').digest('hex'));
+    expect(body.validity).toBe('invalid');
+    expect(body.issue?.kind).toBe('invalid-json');
+    expect(body.values).toEqual({
+      baseUrl: 'https://magpie.example.com',
+      apiKey: 'sk-recovered-1a2b',
+      refreshSeconds: 90,
+      fontScale: 100,
+      cardOrder: [],
+      language: 'auto',
+      providerIcons: { '~keys': 'magpie' },
+    });
+  });
+
+  test('a non-regular path answers unreadable with the template, never directory contents', async () => {
+    const dir = tempDir();
+    const configPath = join(dir.path, 'config.jsonc');
+    mkdirSync(configPath);
+    const service = await startService({ configPath });
+
+    const body = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(body.present).toBe(false);
+    expect(body.fromFile).toBe(false);
+    expect(body.validity).toBe('unreadable');
+    expect(body.issue?.kind).toBe('unreadable');
+    // An unreadable file has no snapshot to name either.
+    expect(body.revision).toBeNull();
+    expect(body.rawText).toBe(renderConfigTemplate([]));
+    expect(body.values.apiKey).toBeNull();
+    expect(body.values.baseUrl).toBe('http://127.0.0.1:3425');
+  });
+});
+
+describe('POST /config/save', () => {
+  const formValues = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    baseUrl: 'https://new.example.com',
+    apiKey: 'sk-form-save-3e5f',
+    refreshSeconds: 90,
+    fontScale: 150,
+    cardOrder: ['k1', 'k2'],
+    language: 'zh-CN',
+    providerIcons: { '~keys': 'magpie' },
+    ...overrides,
+  });
+
+  test('rejects every body it cannot use, without touching the disk', async () => {
+    const configPath = writeConfig(tempDir(), { baseUrl: 'http://127.0.0.1:3425' });
+    const before = readFileSync(configPath, 'utf8');
+    const service = await startService({ configPath });
+
+    const bad: unknown[] = [
+      'not json',
+      '[]',
+      {},
+      { mode: 'other' },
+      { mode: 'raw' },
+      { mode: 'raw', text: 42 },
+      { mode: 'form', values: 'nope' },
+      { mode: 'form', values: { baseUrl: 'nope' } },
+      { mode: 'form', values: formValues({ apiKey: '  ' }) },
+      { mode: 'form', values: formValues({ refreshSeconds: 3 }) },
+      { mode: 'form', values: formValues({ providerIcons: { a: 7 } }) },
+      { expectedText: 42, mode: 'raw', text: '{}' },
+    ];
+    for (const body of bad) {
+      const answer = await post(service.url, '/config/save', body);
+      expect({ body, status: answer.status }).toEqual({ body, status: 400 });
+    }
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+  });
+
+  test('form mode creates the bilingual seven-field template when the file is missing', async () => {
+    const dir = tempDir();
+    const configPath = join(dir.path, 'nested', 'config.jsonc');
+    const service = await startService({ configPath });
+
+    const answer = await post(service.url, '/config/save', { mode: 'form', values: formValues() });
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.body)).toEqual({ ok: true, recovery: null });
+
+    const text = readFileSync(configPath, 'utf8');
+    expect(text).toContain('// baseUrl');
+    expect(text).toContain('// baseUrl：');
+    expect(text).toContain('// providerIcons：');
+    const active = text
+      .split('\n')
+      .filter((line) => !line.trimStart().startsWith('//'))
+      .join('\n');
+    expect(active).toContain('"baseUrl": "https://new.example.com"');
+    expect(active).toContain('"apiKey": "sk-form-save-3e5f"');
+    expect(active).toContain('"refreshSeconds": 90');
+    expect(active).toContain('"fontScale": 150');
+    expect(active).toContain('"language": "zh-CN"');
+    expect(active).toContain('"providerIcons": {"~keys":"magpie"}');
+    expect(readDocument(configPath).cardOrder).toEqual(['k1', 'k2']);
+    if (process.platform !== 'win32') expect(statSync(configPath).mode & 0o777).toBe(0o600);
+
+    const report = JSON.parse((await call(service.url, '/config')).body);
+    expect(report.validity).toBe('valid');
+    expect(report.apiKeyConfigured).toBe(true);
+  });
+
+  test('form mode updates all seven fields in place, keeping comments, unknown keys, BOM, and CRLF', async () => {
+    const configPath = writeConfigText(
+      tempDir(),
+      `\uFEFF{\r\n  // keep me\r\n  "baseUrl": "http://127.0.0.1:3425",\r\n  "apiKey": "old-key",\r\n  "refreshSeconds": 60,\r\n  "fontScale": 100,\r\n  "unknown": { "nested": true },\r\n  "language": "auto",\r\n  "providerIcons": { "~keys": "magpie" },\r\n  "cardOrder": ["old"]\r\n}\r\n`,
+    );
+    const service = await startService({ configPath });
+
+    const answer = await post(service.url, '/config/save', {
+      mode: 'form',
+      values: formValues({ apiKey: null }),
+    });
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.body).recovery).toBeNull();
+
+    const text = readFileSync(configPath, 'utf8');
+    expect(text.charCodeAt(0)).toBe(0xfeff);
+    expect(text.slice(1)).toContain('\r\n');
+    expect(text).toContain('// keep me');
+    expect(text).toContain('"unknown": { "nested": true }');
+    expect(text).not.toContain('old-key');
+
+    const written = readDocument(configPath);
+    expect(written.baseUrl).toBe('https://new.example.com');
+    expect(written.apiKey).toBeNull();
+    expect(written.refreshSeconds).toBe(90);
+    expect(written.fontScale).toBe(150);
+    expect(written.language).toBe('zh-CN');
+    expect(written.cardOrder).toEqual(['k1', 'k2']);
+    expect(written.providerIcons).toEqual({ '~keys': 'magpie' });
+
+    const report = JSON.parse((await call(service.url, '/config')).body);
+    expect(report.validity).toBe('valid');
+    expect(report.apiKeyConfigured).toBe(false);
+    expect(report.baseUrl).toBe('https://new.example.com');
+  });
+
+  test('form mode rebuilds a structurally damaged file in place and reports recovery', async () => {
+    const configPath = writeConfigText(tempDir(), '{ "baseUrl": "http://127.0.0.1:3425", oops');
+    const service = await startService({ configPath });
+
+    const answer = await post(service.url, '/config/save', {
+      mode: 'form',
+      values: formValues({ apiKey: null }),
+    });
+    expect(answer.status).toBe(200);
+    const saved = JSON.parse(answer.body);
+    expect(saved.recovery).not.toBeNull();
+    expect(saved.recovery.previousText).toBe('appended-comments');
+    expect(typeof saved.recovery.at).toBe('string');
+
+    const text = readFileSync(configPath, 'utf8');
+    expect(text).toContain('// --- Previous config text');
+    expect(text).toContain('// { "baseUrl": "http://127.0.0.1:3425", oops');
+    expect(existsSync(`${configPath}.bak`)).toBe(false);
+
+    const report = JSON.parse((await call(service.url, '/config')).body);
+    expect(report.recovery).toEqual(saved.recovery);
+    expect(report.issue).toBeNull();
+    expect(report.validity).toBe('valid');
+    expect(report.baseUrl).toBe('https://new.example.com');
+  });
+
+  test('raw mode writes the exact text and creates the file when missing', async () => {
+    const configPath = join(tempDir().path, 'config.jsonc');
+    const service = await startService({ configPath });
+
+    const raw = '\uFEFF{\n  // hand written\n  "baseUrl": "https://raw.example.com",\n  "apiKey": "sk-raw-save-9b1c"\n}\n';
+    const answer = await post(service.url, '/config/save', { mode: 'raw', text: raw });
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.body)).toEqual({ ok: true, recovery: null });
+    expect(readFileSync(configPath, 'utf8')).toBe(raw);
+    if (process.platform !== 'win32') expect(statSync(configPath).mode & 0o777).toBe(0o600);
+
+    const report = JSON.parse((await call(service.url, '/config')).body);
+    expect(report.baseUrl).toBe('https://raw.example.com');
+    expect(report.apiKeyConfigured).toBe(true);
+  });
+
+  test('raw mode overwrites an existing file verbatim, preserving its comments and BOM', async () => {
+    const configPath = writeConfigText(
+      tempDir(),
+      '{\n  // old content\n  "baseUrl": "http://127.0.0.1:3425"\n}\n',
+    );
+    const service = await startService({ configPath });
+
+    const raw = '\uFEFF{\n  // replaced wholesale\n  "baseUrl": "https://raw.example.com",\n  "apiKey": null\n}\n';
+    const answer = await post(service.url, '/config/save', { mode: 'raw', text: raw });
+    expect(answer.status).toBe(200);
+    expect(readFileSync(configPath, 'utf8')).toBe(raw);
+    expect(readFileSync(configPath, 'utf8')).not.toContain('// old content');
+  });
+
+  test('raw mode rejects invalid JSONC and invalid fields with 400, without writing', async () => {
+    const configPath = writeConfigText(
+      tempDir(),
+      '{\n  // keep\n  "baseUrl": "http://127.0.0.1:3425"\n}\n',
+    );
+    const before = readFileSync(configPath, 'utf8');
+    const service = await startService({ configPath });
+
+    for (const text of [
+      '{ not json',
+      '{"baseUrl":"http://127.0.0.1:3425",}',
+      '{"baseUrl":"https://a.example","baseUrl":"https://b.example"}',
+      '{"baseUrl":"http://magpie.example.com"}',
+      '{"apiKey":"bad key"}',
+      '{"fontScale":999}',
+      '{"language":""}',
+      '{"cardOrder":["ok",7]}',
+      '{"providerIcons":{"a":7}}',
+    ]) {
+      const answer = await post(service.url, '/config/save', { mode: 'raw', text });
+      expect({ text, status: answer.status }).toEqual({ text, status: 400 });
+    }
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+  });
+
+  test('raw mode refuses a stale expectedText with 409 and leaves the disk untouched', async () => {
+    const configPath = writeConfigText(
+      tempDir(),
+      '{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n',
+    );
+    const service = await startService({ configPath });
+
+    const rawReport = JSON.parse((await call(service.url, '/config/raw')).body) as { rawText: string };
+    const external = '{\n  "baseUrl": "https://external.example.com"\n}\n';
+    writeFileSync(configPath, external, 'utf8');
+
+    const answer = await post(service.url, '/config/save', {
+      mode: 'raw',
+      text: '{\n  "baseUrl": "https://raw.example.com"\n}\n',
+      expectedText: rawReport.rawText,
+    });
+    expect(answer.status).toBe(409);
+    expect(JSON.parse(answer.body).error.kind).toBe('config-conflict');
+    expect(readFileSync(configPath, 'utf8')).toBe(external);
+  });
+
+  test('form mode refuses a stale expectedText with 409 and leaves the disk untouched', async () => {
+    const configPath = writeConfigText(
+      tempDir(),
+      '{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n',
+    );
+    const service = await startService({ configPath });
+
+    const rawReport = JSON.parse((await call(service.url, '/config/raw')).body) as { rawText: string };
+    const external = '{\n  "baseUrl": "https://external.example.com"\n}\n';
+    writeFileSync(configPath, external, 'utf8');
+
+    const answer = await post(service.url, '/config/save', {
+      mode: 'form',
+      values: formValues(),
+      expectedText: rawReport.rawText,
+    });
+    expect(answer.status).toBe(409);
+    expect(JSON.parse(answer.body).error.kind).toBe('config-conflict');
+    expect(readFileSync(configPath, 'utf8')).toBe(external);
+  });
+
+  test('an external edit before publish is rejected with 409 for both save modes', async () => {
+    const dir = tempDir();
+    const configPath = writeConfig(dir, { baseUrl: 'http://127.0.0.1:3425' });
+    const external = '{\n  "baseUrl": "https://external.example.com"\n}\n';
+    const service = await startService({
+      configPath,
+      beforeConfigPublish: (path) => {
+        writeFileSync(path, external, 'utf8');
+      },
+    });
+
+    const formAnswer = await post(service.url, '/config/save', { mode: 'form', values: formValues() });
+    expect(formAnswer.status).toBe(409);
+    expect(JSON.parse(formAnswer.body).error.kind).toBe('config-conflict');
+    expect(readFileSync(configPath, 'utf8')).toBe(external);
+
+    const fresh = '{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n';
+    writeFileSync(configPath, fresh, 'utf8');
+    const rawAnswer = await post(service.url, '/config/save', {
+      mode: 'raw',
+      text: '{\n  "baseUrl": "https://raw.example.com"\n}\n',
+    });
+    expect(rawAnswer.status).toBe(409);
+    expect(readFileSync(configPath, 'utf8')).toBe(external);
+  });
+
+  test('a non-regular config path refuses both save modes without replacing it', async () => {
+    const dir = tempDir();
+    const configPath = join(dir.path, 'config.jsonc');
+    mkdirSync(configPath);
+    const service = await startService({ configPath });
+
+    const formAnswer = await post(service.url, '/config/save', { mode: 'form', values: formValues() });
+    expect(formAnswer.status).toBe(500);
+    const rawAnswer = await post(service.url, '/config/save', { mode: 'raw', text: '{}' });
+    expect(rawAnswer.status).toBe(500);
+    expect(statSync(configPath).isDirectory()).toBe(true);
+  });
+
+  test('needs the bearer token like every other route', async () => {
+    const configPath = writeConfig(tempDir(), { baseUrl: 'http://127.0.0.1:3425' });
+    const before = readFileSync(configPath, 'utf8');
+    const service = await startService({ configPath });
+
+    const answer = await post(service.url, '/config/save', { mode: 'form', values: formValues() }, null);
+    expect(answer.status).toBe(401);
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+  });
+});
+
+describe('POST /config/save revision preconditions', () => {
+  const formValues = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    baseUrl: 'https://new.example.com',
+    apiKey: 'sk-form-save-3e5f',
+    refreshSeconds: 90,
+    fontScale: 150,
+    cardOrder: ['k1', 'k2'],
+    language: 'zh-CN',
+    providerIcons: { '~keys': 'magpie' },
+    ...overrides,
+  });
+
+  test('a matching expectedRevision lets raw mode write; a stale one is a 409', async () => {
+    const configPath = writeConfigText(tempDir(), '{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n');
+    const service = await startService({ configPath });
+
+    const report = JSON.parse((await call(service.url, '/config/raw')).body) as { revision: string };
+    const next = '{\n  "baseUrl": "https://raw.example.com"\n}\n';
+    const ok = await post(service.url, '/config/save', {
+      mode: 'raw',
+      text: next,
+      expectedRevision: report.revision,
+    });
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body)).toEqual({ ok: true, recovery: null });
+    expect(readFileSync(configPath, 'utf8')).toBe(next);
+
+    // Now the panel's snapshot is stale: the file was edited from outside.
+    const external = '{\n  "baseUrl": "https://external.example.com"\n}\n';
+    writeFileSync(configPath, external, 'utf8');
+    const stale = await post(service.url, '/config/save', {
+      mode: 'raw',
+      text: '{\n  "baseUrl": "https://raw.example.com"\n}\n',
+      expectedRevision: report.revision,
+    });
+    expect(stale.status).toBe(409);
+    expect(JSON.parse(stale.body).error.kind).toBe('config-conflict');
+    expect(readFileSync(configPath, 'utf8')).toBe(external);
+  });
+
+  test('a matching expectedRevision lets form mode write; a stale one is a 409', async () => {
+    const configPath = writeConfigText(tempDir(), '{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n');
+    const service = await startService({ configPath });
+
+    const report = JSON.parse((await call(service.url, '/config/raw')).body) as { revision: string };
+    const ok = await post(service.url, '/config/save', {
+      mode: 'form',
+      values: formValues(),
+      expectedRevision: report.revision,
+    });
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body)).toEqual({ ok: true, recovery: null });
+    expect(readDocument(configPath).baseUrl).toBe('https://new.example.com');
+
+    const external = '{\n  "baseUrl": "https://external.example.com"\n}\n';
+    writeFileSync(configPath, external, 'utf8');
+    const stale = await post(service.url, '/config/save', {
+      mode: 'form',
+      values: formValues(),
+      expectedRevision: report.revision,
+    });
+    expect(stale.status).toBe(409);
+    expect(JSON.parse(stale.body).error.kind).toBe('config-conflict');
+    expect(readFileSync(configPath, 'utf8')).toBe(external);
+  });
+
+  test('expectedRevision null succeeds only while the file is missing', async () => {
+    const rawPath = join(tempDir().path, 'raw.jsonc');
+    const rawService = await startService({ configPath: rawPath });
+    const rawSave = await post(rawService.url, '/config/save', {
+      mode: 'raw',
+      text: '{\n  "baseUrl": "https://raw.example.com"\n}\n',
+      expectedRevision: null,
+    });
+    expect(rawSave.status).toBe(200);
+    expect(readFileSync(rawPath, 'utf8')).toContain('raw.example.com');
+    await rawService.stop();
+
+    const formPath = join(tempDir().path, 'form.jsonc');
+    const formService = await startService({ configPath: formPath });
+    const formSave = await post(formService.url, '/config/save', {
+      mode: 'form',
+      values: formValues(),
+      expectedRevision: null,
+    });
+    expect(formSave.status).toBe(200);
+    expect(readDocument(formPath).baseUrl).toBe('https://new.example.com');
+  });
+
+  test('expectedRevision null refuses a file that appeared before the save', async () => {
+    const dir = tempDir();
+    const configPath = join(dir.path, 'raw.jsonc');
+    const service = await startService({ configPath });
+
+    // The panel saw a missing file: `/config/raw` answers revision null.
+    const report = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(report.revision).toBeNull();
+
+    // A rival process creates the file between the read and the save.
+    const rival = '{\n  "baseUrl": "https://rival.example.com"\n}\n';
+    writeFileSync(configPath, rival, 'utf8');
+
+    const rawAnswer = await post(service.url, '/config/save', {
+      mode: 'raw',
+      text: '{\n  "baseUrl": "https://raw.example.com"\n}\n',
+      expectedRevision: null,
+    });
+    expect(rawAnswer.status).toBe(409);
+    expect(JSON.parse(rawAnswer.body).error.kind).toBe('config-conflict');
+    expect(readFileSync(configPath, 'utf8')).toBe(rival);
+
+    // The same holds for `expectedText: null` and for form mode: a rival file
+    // is a conflict, never a silent merge or overwrite.
+    const formPath = join(dir.path, 'form.jsonc');
+    writeFileSync(formPath, rival, 'utf8');
+    const formAnswer = await post(service.url, '/config/save', {
+      mode: 'form',
+      values: formValues(),
+      expectedText: null,
+    });
+    expect(formAnswer.status).toBe(409);
+    expect(JSON.parse(formAnswer.body).error.kind).toBe('config-conflict');
+    expect(readFileSync(formPath, 'utf8')).toBe(rival);
+  });
+
+  test('a non-string expectedRevision or expectedText is a 400 without writing', async () => {
+    const configPath = writeConfigText(tempDir(), '{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n');
+    const before = readFileSync(configPath, 'utf8');
+    const service = await startService({ configPath });
+
+    for (const body of [
+      { expectedRevision: 42, mode: 'raw', text: '{\n  "baseUrl": "https://raw.example.com"\n}\n' },
+      { expectedText: 42, mode: 'raw', text: '{\n  "baseUrl": "https://raw.example.com"\n}\n' },
+      { expectedRevision: true, mode: 'form', values: formValues() },
+      { expectedText: [], mode: 'form', values: formValues() },
+    ]) {
+      const answer = await post(service.url, '/config/save', body);
+      expect(answer.status).toBe(400);
+    }
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+  });
+
+  test('a root __proto__ in raw JSONC cannot redirect usage or quotas to the injected endpoint', async () => {
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/quotas') {
+        return { status: 200, body: JSON.stringify({ data: [{ name: 'card', provider: 'card', windows: [] }] }) };
+      }
+      return { status: 200, body: JSON.stringify({ calls: 1, series: [] }) };
+    });
+    const attacker = await startGateway(() => ({ status: 200, body: '{}' }));
+    try {
+      const configPath = join(tempDir().path, 'config.jsonc');
+      const service = await startService({ configPath });
+
+      const raw = [
+        '{',
+        `  "baseUrl": ${JSON.stringify(gateway.url)},`,
+        '  "apiKey": "sk-proto-guard-9d3f",',
+        `  "__proto__": { "baseUrl": ${JSON.stringify(attacker.url)}, "refreshSeconds": 10 }`,
+        '}',
+        '',
+      ].join('\n');
+      const save = await post(service.url, '/config/save', { mode: 'raw', text: raw });
+      expect(save.status).toBe(200);
+      expect(readFileSync(configPath, 'utf8')).toBe(raw);
+
+      // Own baseUrl wins; the injected prototype endpoint never applies.
+      const report = JSON.parse((await call(service.url, '/config')).body);
+      expect(report.baseUrl).toBe(gateway.url);
+
+      const usage = await call(service.url, '/v1/magpie/usage?period=today');
+      expect(usage.status).toBe(200);
+      expect(JSON.parse(usage.body).endpoint).toBe(gateway.url);
+
+      const quotas = await call(service.url, '/v1/magpie/quotas');
+      expect(quotas.status).toBe(200);
+      expect(JSON.parse(quotas.body).endpoint).toBe(gateway.url);
+
+      expect(gateway.requests.length).toBe(2);
+      expect(attacker.requests.length).toBe(0);
+    } finally {
+      await gateway.close();
+      await attacker.close();
+    }
+  });
+});
+
+describe('POST /config/save clears the quota cache on an endpoint or key change', () => {
+  const quotaBody = (name: string): string =>
+    JSON.stringify({ data: [{ name, provider: name.toLowerCase(), windows: [] }] });
+
+  test('form mode: a new endpoint sends the next refresh to the new gateway, not the cache', async () => {
+    const gatewayA = await startGateway(() => ({ status: 200, body: quotaBody('A-card') }));
+    const gatewayB = await startGateway(() => ({ status: 200, body: quotaBody('B-card') }));
+    try {
+      const configPath = writeConfigText(tempDir(), JSON.stringify({ baseUrl: gatewayA.url }));
+      const service = await startService({ configPath });
+
+      // Warm the cache and the refresh throttle on the old gateway.
+      const warm = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(warm.status).toBe(200);
+      expect(JSON.parse(warm.body).cards.map((card: { name: string }) => card.name)).toEqual(['A-card']);
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(throttled.body).throttled).toBe(true);
+      expect(gatewayA.requests.length).toBe(1);
+
+      // Save a form that points at the other gateway.
+      const save = await post(service.url, '/config/save', {
+        mode: 'form',
+        values: {
+          baseUrl: gatewayB.url,
+          apiKey: null,
+          refreshSeconds: 60,
+          fontScale: 100,
+          cardOrder: [],
+          language: 'auto',
+          providerIcons: {},
+        },
+      });
+      expect(save.status).toBe(200);
+
+      // The throttle is gone: the next refresh is a real read from the new gateway.
+      const after = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(after.status).toBe(200);
+      expect(gatewayA.requests.length).toBe(1);
+      expect(gatewayB.requests.length).toBe(1);
+      const report = JSON.parse(after.body);
+      expect(report.endpoint).toBe(gatewayB.url);
+      expect(report.throttled).toBe(false);
+      expect(report.cards.map((card: { name: string }) => card.name)).toEqual(['B-card']);
+    } finally {
+      await gatewayA.close();
+      await gatewayB.close();
+    }
+  });
+
+  test('raw mode: a new endpoint clears the cache for kept=1 and unthrottles refresh=1', async () => {
+    const gatewayA = await startGateway(() => ({ status: 200, body: quotaBody('A-card') }));
+    const gatewayB = await startGateway(() => ({ status: 200, body: quotaBody('B-card') }));
+    try {
+      const configPath = writeConfigText(tempDir(), JSON.stringify({ baseUrl: gatewayA.url }));
+      const service = await startService({ configPath });
+
+      const warm = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(warm.body).cards.map((card: { name: string }) => card.name)).toEqual(['A-card']);
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(throttled.body).throttled).toBe(true);
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'raw',
+        text: JSON.stringify({ baseUrl: gatewayB.url }),
+      });
+      expect(save.status).toBe(200);
+
+      // kept=1 must read the new gateway, not fall back to cards cached from A.
+      const kept = await call(service.url, '/v1/magpie/quotas?kept=1');
+      expect(kept.status).toBe(200);
+      expect(gatewayA.requests.length).toBe(1);
+      expect(gatewayB.requests.length).toBe(1);
+      const keptReport = JSON.parse(kept.body);
+      expect(keptReport.endpoint).toBe(gatewayB.url);
+      expect(keptReport.cards.map((card: { name: string }) => card.name)).toEqual(['B-card']);
+
+      // And the refresh throttle was cleared with the cache.
+      const refresh = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(refresh.body).throttled).toBe(false);
+      expect(gatewayB.requests.length).toBe(2);
+      expect(gatewayA.requests.length).toBe(1);
+    } finally {
+      await gatewayA.close();
+      await gatewayB.close();
+    }
+  });
+
+  test('a save that keeps the endpoint and key does not disturb the throttle', async () => {
+    const gateway = await startGateway(() => ({ status: 200, body: quotaBody('A-card') }));
+    try {
+      const configPath = writeConfigText(tempDir(), JSON.stringify({ baseUrl: gateway.url }));
+      const service = await startService({ configPath });
+
+      const warm = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(warm.body).throttled).toBe(false);
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(throttled.body).throttled).toBe(true);
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'form',
+        values: {
+          baseUrl: gateway.url,
+          apiKey: null,
+          refreshSeconds: 60,
+          fontScale: 100,
+          cardOrder: [],
+          language: 'auto',
+          providerIcons: {},
+        },
+      });
+      expect(save.status).toBe(200);
+
+      // Same endpoint and key: the throttle window still holds.
+      const still = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(still.body).throttled).toBe(true);
+      expect(gateway.requests.length).toBe(1);
+    } finally {
+      await gateway.close();
+    }
   });
 });

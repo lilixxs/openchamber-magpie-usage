@@ -202,30 +202,40 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 面板使用宿主的字体栈：`--oc-font` 与 `--oc-mono` 来自 OpenChamber 的主题。OpenChamber 把界面字体从 jsDelivr 载入宿主文档；guest 帧有自己的 `FontFaceSet`，只靠字体栈会落到本地回退字体。当字体栈首项是 OpenChamber 自带的字族（Inter、Noto Sans、Fira Code 等）时，`src/panel/fonts.ts` 声明同样的 `@font-face` 规则，从 jsDelivr 载入 Latin WOFF2。包在 `contributes.origins` 中声明 `https://cdn.jsdelivr.net`，安装或更新对话框会请求用户批准。自定义或系统字族不声明字体面，直接用本地回退。扩展不携带字体文件、字体许可全文或字体来源清单。
 
-面板里所有字号都用 rem。`config.jsonc` 的 `fontScale` 把根字号设为 `14px × fontScale / 100`，因此 100 对应 14px 基准；字号按 12px 设计稿编写，所以 100% 同时是旧尺寸的 14/12（约 +16.7%）。`fontScale` 是面板对 OpenChamber 界面字号设置的手动等价物：宿主不会把该百分比传给 guest 帧——SDK 2.5.1 的 `HostReadyContext` 只带 font、mono 与 radius，`applyHostReady` 给 guest 根写 `0.875rem`——所以配置卡会显示当前百分比，并提示把 `fontScale` 设成与 OpenChamber 相同的百分比。`fontScale` 非法时回退到 100 并产生可见提示；端点与 API 密钥不受影响。图表标签不随字号变化，数量固定（见[趋势](#趋势)）。
+面板里所有字号都用 rem。`config.jsonc` 的 `fontScale` 把根字号设为 `14px × fontScale / 100`，因此 100 对应 14px 基准；字号按 12px 设计稿编写，所以 100% 同时是旧尺寸的 14/12（约 +16.7%）。`fontScale` 是面板对 OpenChamber 界面字号设置的手动等价物：宿主不会把该百分比传给 guest 帧——SDK 2.5.1 的 `HostReadyContext` 只带 font、mono 与 radius，`applyHostReady` 给 guest 根写 `0.875rem`——所以设置弹窗会显示当前 `fontScale` 百分比，并提示把 `fontScale` 设成与 OpenChamber 相同的百分比。`fontScale` 非法时回退到 100 并产生可见提示；端点与 API 密钥不受影响。图表标签不随字号变化，数量固定（见[趋势](#趋势)）。
 
 ### 配置与语言
 
-配置卡是页脚前的最后一张卡。它不属于额度列表：没有拖拽手柄，不参与 `cardOrder` 排序，位置永远不变。默认收起；展开状态只记在当前面板实例的内存里——刷新、切换语言、重复 `onReady` 都不会丢，面板重新挂载时复位。卡头是单色齿轮、**配置** 二字、当前文件状态和一个箭头。它是一个真正的按钮，带 `aria-expanded` 与 `aria-controls`，隐藏的卡体无法用键盘访问。状态依次为 **正在检查…**、**未创建**、**有效**、**无效**、**无法读取**，只描述配置文件本身；网关连通性由 `serviceStatus` 徽章表示，不由这里反映。
+配置入口是顶部右上角、紧邻 `serviceStatus` 徽章的齿轮按钮（`.settings-trigger`）。当配置文件缺失、损坏、无法读取或检查失败时，按钮右上角显示提示圆点。点击齿轮打开模态设置弹窗（`.settings-modal`），替代了旧版底部的折叠配置卡。
 
-卡体显示完整的实际文件路径（自动换行，不做省略号），它是一个可聚焦的按钮，通过 `host.writeClipboard` 复制路径并给出成功或失败反馈；复制不会切换卡片的展开状态。卡体还显示生效端点、是否已配置 API 密钥、刷新间隔、当前 `fontScale` 百分比、配置问题，以及文件被重建后哪些字段被恢复、哪些回退到默认值。这里没有「编辑配置」按钮，没有关联到系统文件管理器，没有宿主文件预览，也不做本地/远端探测：面板只告诉你文件在哪、处于什么状态。文件缺失时，卡体改为提供带确认/取消步骤的「创建配置文件」按钮。
+设置弹窗包含：
+
+- **头部状态与路径**：显示文件状态（**正在检查…** / **无法检查** / **未创建** / **有效** / **无效** / **无法读取**，只反映配置文件本身，不反映网关连通性）、未保存修改标记，以及完整实际路径按钮（自动换行不省略，点击通过 `host.writeClipboard` 复制并给出成功/失败反馈）。
+- **诊断、恢复与创建流程**：显示配置问题、结构损坏重建后的字段恢复详情，以及首次打开或存储异常提示；文件缺失时提供带确认/取消步骤的「创建配置文件」按钮（`POST /config/create`）。
+- **两个可切换视图**：
+  - **面板配置**：用带键名气泡（`.field-key`）的紧凑控件编辑全部 7 项设置（`baseUrl`、`apiKey`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`cardOrder`），去掉冗余静态提示。其中 `apiKey` 默认掩码输入，提供显示/隐藏切换与清除按钮，不配置时留空；`cardOrder` 条目使用上移/下移/移除图标按钮（并配有填入当前配额卡/清空顺序图标按钮）。
+  - **配置代码**：直接编辑完整的 `config.jsonc` JSONC 文本，编辑器上方提供 **帮助** 链接（通过 `host.openUrl` 打开 GitHub 文档，无 `openUrl` 时回退到浏览器打开）与 **校验** 按钮（点击后在最下方弹出校验结果卡片，展示通过状态或完整错误信息）；提供简洁的复制/粘贴导入导出提示（不含文件上传/下载或导入/导出按钮）。
+- **操作按钮**：
+  - **保存 / 取消**：底部仅保留 **保存** 与 **取消**（不再提供导出/导入按钮）。保存时携带 `expectedRevision`（`config.jsonc` 内容的 SHA-256 十六进制摘要；文件缺失基线为 `null`）做并发冲突保护，若磁盘文件在此期间变化则返回 409 `config-conflict` 并保留草稿。保存成功后立即在当前面板生效（`fontScale`、`language`、`refreshSeconds`、`providerIcons`、`cardOrder` 与端点/密钥均无需等待下一轮刷新）；若 `baseUrl` 或 `apiKey` 变化，服务会清空缓存的额度卡片并立即重拉用量与配额。
+
+> **截图待重拍**：下面两张配置截图拍摄于旧版底部折叠配置卡时期，早于新版顶部齿轮按钮与设置弹窗，界面布局已变化，待后续重拍更新。
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/config-openchamber.png" alt="OpenChamber 配置卡：文件路径被黑色遮盖、环回端点、API 密钥未配置、每 60 秒刷新" width="420"></td>
+<td width="50%"><img src="docs/images/config-openchamber.png" alt="OpenChamber 旧版配置卡：文件路径被黑色遮盖、环回端点、API 密钥未配置、每 60 秒刷新" width="420"></td>
 <td width="50%"><img src="docs/images/config-magpie.png" alt="magpie 桌面端设置·常规：语言菜单展开，包含跟随系统、English、简体中文、繁體中文" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>OpenChamber</b>：绝对路径用不可逆黑条遮盖。语言不是面板控件，而是从 <code>config.jsonc</code> 读取。</sub></td>
+<td><sub><b>OpenChamber（旧版截图）</b>：展示旧版配置卡，绝对路径用不可逆黑条遮盖。新版已改为右上角齿轮打开设置弹窗。</sub></td>
 <td><sub><b>magpie 桌面端</b>：它自己的语言控件。扩展与 Magpie 采用同一思路，但各自保存设置。</sub></td>
 </tr>
 </table>
 
-面板提供英文与简体中文，运行时只有这两种语言。把 `config.jsonc` 的 `language` 设为 `en` 或 `zh-CN`；`auto` 跟随宿主语言，只有精确命中 `zh-CN` 才显示中文。`panel/locales/ar.json` 以 `"test": true` 夹具的形式留在仓库里，用于键、复数与方向检查，但不再打进运行时产物：宿主语言为 `ar`，或显式写 `language: "ar"`，都会解析为英文、`dir=ltr`。文字用宿主字体栈（`--oc-font` / `--oc-mono`）渲染；面板为自带字族载入宿主的 Latin 网页字体，其他文字回退到系统字体，与宿主一致。下一轮刷新会重读 `/config`，不用重启服务或 OpenChamber。
+面板提供英文与简体中文，运行时只有这两种语言。可在设置弹窗的 **面板配置** 中选择 `language`，或直接在 `config.jsonc` 设为 `en`、`zh-CN` 或 `auto`；`auto` 跟随宿主语言，只有精确命中 `zh-CN` 才显示中文。`panel/locales/ar.json` 以 `"test": true` 夹具的形式留在仓库里，用于键、复数与方向检查，但不再打进运行时产物：宿主语言为 `ar`，或显式写 `language: "ar"`，都会解析为英文、`dir=ltr`。文字用宿主字体栈（`--oc-font` / `--oc-mono`）渲染；面板为自带字族载入宿主的 Latin 网页字体，其他文字回退到系统字体，与宿主一致。通过设置弹窗保存会立即生效；手动修改磁盘文件会在下一轮刷新重读 `/config`，不用重启服务或 OpenChamber。
 
-<img src="docs/images/config-english-openchamber.png" alt="OpenChamber 配置卡在 language 设为 en 后显示英文；绝对文件路径被涂黑" width="860">
+<img src="docs/images/config-english-openchamber.png" alt="OpenChamber 旧版配置卡在 language 设为 en 后显示英文；绝对文件路径被涂黑" width="860">
 
-<p><sub>设置 <code>language: "en"</code> 后，同一张卡显示英文。路径已遮盖。未知值或非字符串会回退 <code>auto</code> 并提示，不会禁用端点或密钥。</sub></p>
+<p><sub><b>旧版截图</b>：设置 <code>language: "en"</code> 后，旧版配置卡显示英文。路径已遮盖。未知值或非字符串会回退 <code>auto</code> 并提示，不会禁用端点或密钥。</sub></p>
 
 ## 配置
 
@@ -266,42 +276,44 @@ $XDG_CONFIG_HOME/openchamber-magpie-usage/config.jsonc
 | `fontScale` | 否 | 整数 50–200，默认 100，对应 14px 基准；根字号为 `14px × fontScale / 100`，面板所有字号均为 rem。非整数或越界时回退 100 并置 `fontScaleInvalid`；端点与密钥照常生效。 |
 | `cardOrder` | 否 | 字符串数组，最多 500 项，每项 1–200 字符。宽松解析：值不是数组、含非字符串项、项超长或超量时只丢坏的部分，其余配置照常生效。顺序只影响外观，绝不会让端点降级。 |
 | `language` | 否 | `auto`（默认）、`en` 或 `zh-CN`。大小写敏感，必须等于 `panel/locales/index.json` 中非 `test` 的 `code`（标了 `test` 的条目如 `ar` 不是运行时语言）。非字符串或空串回退 `auto` 并提示；端点与密钥照常生效。 |
-| `providerIcons` | 否 | 宽松对象：键是 provider 名最后一个 `/` 之后的部分，值是已打包的图标名。最多 200 项，键与值各不超过 80 字符，任意 own 字符串键都按普通映射保留。值不是对象时整体丢弃，坏项静默丢弃，未知图标名静默忽略；不产生新的 `invalid`，不改变配置卡卡头。扩展新建的文件默认带 `{ "~keys": "magpie" }`；已有文件不会被自动加上该字段，需要时自行添加——缺该字段的文件生效值为空映射。重建时，旧 `providerIcons` 映射能从原文证明完整就原样保留，只有无法恢复时才回退 `{ "~keys": "magpie" }`。 |
+| `providerIcons` | 否 | 宽松对象：键是 provider 名最后一个 `/` 之后的部分，值是已打包的图标名。最多 200 项，键与值各不超过 80 字符，任意 own 字符串键都按普通映射保留。值不是对象时整体丢弃，坏项静默丢弃，未知图标名静默忽略；不产生新的 `invalid`，不改变设置弹窗状态头。扩展新建的文件默认带 `{ "~keys": "magpie" }`；已有文件不会被自动加上该字段，需要时自行添加——缺该字段的文件生效值为空映射。重建时，旧 `providerIcons` 映射能从原文证明完整就原样保留，只有无法恢复时才回退 `{ "~keys": "magpie" }`。 |
 
 行为：
 
-- 文件不存在：生效配置是 `http://127.0.0.1:3425` 且无密钥，`present` 为 false、`validity` 为 `missing`。配置卡显示 **未创建**，并给出带确认/取消步骤的「创建配置文件」按钮；见下文「首次打开与存储」。
-- 文件存在但不可用（语法错误、重复顶层键、根不是对象、字段越界、http 指向远端等）：同样回退到默认端点，并在配置卡显示原因。面板不会因此空白。文件读不到、权限不足或路径不是普通文件时报告为 `unreadable`，绝不当作缺失，也绝不会被覆盖。
+- 文件不存在：生效配置是 `http://127.0.0.1:3425` 且无密钥，`present` 为 false、`validity` 为 `missing`。设置弹窗显示 **未创建**，并给出带确认/取消步骤的「创建配置文件」按钮；见下文「首次打开与存储」。
+- 文件存在但不可用（语法错误、重复顶层键、根不是对象、字段越界、http 指向远端等）：同样回退到默认端点，并在设置弹窗显示原因。面板不会因此空白。文件读不到、权限不足或路径不是普通文件时报告为 `unreadable`，绝不当作缺失，也绝不会被覆盖。
 - 服务每个请求都重读文件。保存即生效，不用重启服务或应用。
 - `apiKey` 可以缺失或为 `null`，两者都表示「未配置」。其他非字符串值不合法，空字符串也不是合法密钥。
 - `cardOrder` 的键为 `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)`。同一三元组的第二、第三张卡追加 `#2`、`#3`。网关已不存在的键会被忽略；新增卡片按网关顺序排在末尾。
 - `fontScale` 是面板对 OpenChamber 界面字号设置的手动等价物；宿主不会把该百分比传给 guest 帧。`GET /config` 回传 `fontScale` 与 `fontScaleInvalid`，`POST /config/order` 保留 `fontScale`。
-- `providerIcons` 只是图标覆盖映射：坏值不产生新的 `invalid`，不改变配置卡卡头；`GET /config` 回传该映射，任何字段都不携带由密钥推导的内容。厂商标识的四步解析见[额度卡](#额度卡)。
-- 写入只替换根级 `cardOrder`，用 `jsonc-parser` 就地编辑。其他字段、未知顶层键、该数组之外的注释、缩进与 CRLF/LF 换行都逐字节保留；`cardOrder` 数组内部的注释可能丢失，生成的模板对此有说明。保存在服务进程内通过一条 promise 链串行，两个面板不会交错读-改-写。文件保留原权限（读不到时 0600），先写 `<path>.<pid>.<rand>.tmp`，再 `rename` 发布。
-- 发布前服务会重读文件：磁盘内容变了就返回 409 `config-conflict`，不覆盖任何数据。新建文件是排他创建（硬链接，失败时回退到排他 `wx` 打开），期间出现的文件绝不会被替换。与其他进程的写入竞态无法被绝对排除，见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md#验证)。
-- 结构损坏的文件（语法错误、重复顶层键、根不是对象）只在保存顺序时原地重建：完整模板 + 提交的顺序，然后把旧原文逐行追加为 `//` 注释，并带双语标记。不会生成 `.bak` 或其他备份文件，旧版本留下的备份也不会被删除。字段值错误**不会**触发重建——只编辑 `cardOrder`，坏值留在文件里由用户自己修。服务把 `{ at, restored, defaulted, previousText: 'appended-comments' }` 记在内存里、只在服务存活期内有效；重启后提示消失，文件里的注释保留。回报中绝不含旧原文、密钥、密钥长度或密钥前缀。
-- 文件缺失时保存顺序会直接创建文件，于是 `present` 变为 `true`，面板的「No config file yet」随之消失。
+- `providerIcons` 只是图标覆盖映射：坏值不产生新的 `invalid`，不改变设置弹窗状态头；`GET /config` 回传该映射，任何字段都不携带由密钥推导的内容。厂商标识的四步解析见[额度卡](#额度卡)。
+- 写入分两种方式：`POST /config/order` 只替换根级 `cardOrder`，用 `jsonc-parser` 就地编辑；`POST /config/save`（`mode: 'form'`）使用 `setConfigValuesText` 就地更新全部 7 个字段，或（`mode: 'raw'`）在严格校验后写入完整 JSONC 文本。除被替换字段外，未知顶层键、注释、缩进与 CRLF/LF 换行都逐字节保留（`cardOrder` 数组内部的注释可能丢失，生成的模板对此有说明）。保存在服务进程内通过一条 promise 链串行，两个面板不会交错读-改-写。文件保留原权限（读不到时 0600），先写 `<path>.<pid>.<rand>.tmp`，再 `rename` 发布。
+- 发布前服务会重读文件：顺序保存按原文本比对，设置保存按 `expectedRevision` / `expectedText` 校验（传 `null` 要求文件仍缺失）；磁盘内容不符就返回 409 `config-conflict`，不覆盖任何数据。新建文件是排他创建（硬链接，失败时回退到排他 `wx` 打开），期间出现的文件绝不会被替换。与其他进程的写入竞态无法被绝对排除，见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md#验证)。
+- 结构损坏的文件（语法错误、重复顶层键、根不是对象）在保存顺序或以 `mode: 'form'` 保存设置时原地重建：完整模板 + 提交的值/顺序，然后把旧原文逐行追加为 `//` 注释，并带双语标记。不会生成 `.bak` 或其他备份文件，旧版本留下的备份也不会被删除。字段值错误**不会**触发重建——只编辑对应字段，坏值留在文件里。服务把 `{ at, restored, defaulted, previousText: 'appended-comments' }` 记在内存里、只在服务存活期内有效；重启后提示消失，文件里的注释保留。回报中绝不含旧原文、密钥、密钥长度或密钥前缀。
+- 文件缺失时保存顺序或保存设置会直接创建文件，于是 `present` 变为 `true`，设置弹窗的「未创建」提示随之消失。
 
 首次打开与存储：
 
 - 面板不写 `localStorage`、`sessionStorage`、IndexedDB 或 cookie。唯一的例外是一个带版本前缀、按实例作用域存放的宿主存储标记 `openchamber-magpie-usage:v1:config-initialized`，它只记录文件是否已初始化——绝不记录配置内容、路径、密钥、顺序或任何折叠状态。
 - 安装后的首次打开：文件确实缺失且标记不存在时，面板调用一次 `POST /config/create`，写入完整的双语模板。文件已存在时只写标记，绝不覆盖已有文件。
-- 标记读不到或写不进去时，面板既不自动创建，也不把现状当作首次安装。配置卡上的手动按钮照常可用，已存在的文件也绝不会被回滚。
-- 标记存在而文件后来被删除时，面板不会重建文件；配置卡显示创建按钮。
-- 文件缺失时重排卡片仍会按当前顺序创建完整模板——这是「只创建一次」的明确例外。
+- 标记读不到或写不进去时，面板既不自动创建，也不把现状当作首次安装。设置弹窗里的手动按钮照常可用，已存在的文件也绝不会被回滚。
+- 标记存在而文件后来被删除时，面板不会重建文件；设置弹窗显示创建按钮。
+- 文件缺失时重排卡片或保存设置仍会按当前内容创建文件——这是「只创建一次」的明确例外。
 
-密钥只进入服务进程。面板只拿到布尔值 `apiKeyConfigured`；没有密钥输入框，不回显，不写入任何存储、日志、URL 或构建产物。
+密钥只进入服务进程。`GET /config` 与 `/v1/magpie/*` 只给出布尔值 `apiKeyConfigured`，绝不回传密钥本身；`GET /config/raw` 与 `POST /config/save` 是供设置弹窗编辑使用的授权配置接口，会传输 `values.apiKey` 与 `rawText`。面板只在设置弹窗打开期间把 `apiKey` 保存在弹窗内存中，关闭、取消、保存或面板销毁时立即清除，绝不写入任何存储、日志、URL 或构建产物。在「配置代码」视图中复制原文时，若已配置 `apiKey` 会一并包含在内，请注意保管。
 
 ## 服务接口
 
-服务只监听 `127.0.0.1:<host 分配的端口>`。每个请求都必须带 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`。只接受 `GET`，以及写入用的 `POST /config/create` 与 `POST /config/order`；其余方法/路径组合一律 405（带 `Allow: GET, POST`）或 404。请求体上限 64 KiB。
+服务只监听 `127.0.0.1:<host 分配的端口>`。每个请求都必须带 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`。只接受 `GET`，以及写入用的 `POST /config/create`、`POST /config/order` 与 `POST /config/save`；其余方法/路径组合一律 405（带 `Allow: GET, POST`）或 404。`/config/create` 与 `/config/order` 请求体上限 64 KiB，`/config/save` 请求体上限 256 KiB。
 
 | 路径 | 作用 |
 | --- | --- |
 | `GET /health` | 原有契约 `{ ok, name, apiVersion }`，未改动。 |
 | `GET /config` | 完整文件状态：`configPath`、`baseUrl`、`host`、`loopback`、`apiKeyConfigured`、`refreshSeconds`、`fontScale`、`fontScaleInvalid`、`cardOrder`、`cardOrderInvalid`、`language`、`languageInvalid`、`providerIcons`、`recovery`（重建后为 `{ at, restored, defaulted, previousText: 'appended-comments' }`，否则 `null`）、`source`（`file` 或 `default`）、`present`、`validity`（`missing` / `valid` / `invalid` / `unreadable`）、`issue`（文档级或致命问题，否则 `null`）与 `issues`（`{ field, kind, message }` 数组）。任何字段都不可能承载密钥。 |
+| `GET /config/raw` | 供设置弹窗使用的授权配置接口：单次原子读取后返回 `configPath`、`present`、`validity`、`issue`、`issues`、`recovery`、`rawText`、`fromFile`、`revision`（文件存在时为 UTF-8 原文的 SHA-256 十六进制摘要，缺失或不可读时为 `null`）与 `values`（包含 `apiKey` 在内的 7 项当前值；文件损坏时为保守恢复值）。 |
 | `POST /config/create` | 体 `{}` 或 `{ "order"?: string[] }`；200 `{ ok: true, created, present: true }`。幂等：文件已存在则原样保留且 `created` 为 `false`。`order` 为 0–500 个字符串、每个 1–200 字符；其余一律 400 `bad-request`。 |
 | `POST /config/order` | 体 `{ "order": string[] }`；200 `{ ok: true, order, recovery }`。1–500 个字符串、每个 1–200 字符；其余一律 400 `bad-request`。字段值错误不触发重建，结构损坏才重建。 |
+| `POST /config/save` | 体 `{ mode: 'form', values, expectedRevision?, expectedText? }` 或 `{ mode: 'raw', text, expectedRevision?, expectedText? }`（上限 256 KiB）；200 `{ ok: true, recovery }`。可选 `expectedRevision` / `expectedText` 为 `null` 时要求文件仍缺失，为字符串时校验磁盘一致，不一致返回 409 `config-conflict`。若 `baseUrl` 或 `apiKey` 变化，服务立即清空缓存的额度卡片。 |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | 规范化后的用量汇总。 |
 | `GET /v1/magpie/quotas?kept=1` | 优先读上游缓存。 |
 | `GET /v1/magpie/quotas?refresh=1` | 请求新读数；30 秒内重复请求被节流。 |
@@ -309,12 +321,12 @@ $XDG_CONFIG_HOME/openchamber-magpie-usage/config.jsonc
 配置写入的细节：
 
 - 同一进程内所有写入串成一条 promise 链，两个面板不会交错读-改-写。失败的写入不会阻塞队列。
-- 合并只替换根级 `cardOrder`，用 `jsonc-parser` 就地编辑；`fontScale`、`language`、`refreshSeconds`、`providerIcons`、未知键与该数组之外的注释都逐字节保留。
-- 读文件 → 编辑 → 写 `<path>.<pid>.<rand>.tmp` → 按原文件权限 `chmod` 临时文件（读不到时 0600）→ 再读一次原文件，内容已变则以 409 `config-conflict` 中止 → `rename` 覆盖。
-- 新建是排他的：硬链接（失败时回退到排他 `wx` 打开）绝不会覆盖期间出现的文件。`POST /config/create` 或顺序保存创建的文件，平台支持时权限为 0600。
-- 结构损坏的文件原地重建：完整模板 + 提交的顺序，再把旧原文逐行追加为 `//` 注释并带双语标记。不写 `.bak`，也不删除旧备份。服务把 `{ at, restored, defaulted, previousText: 'appended-comments' }` 记在内存里供 `/config` 回报；重启后提示清空，文件注释保留。
-- 字段值错误不重建：只编辑 `cardOrder`，非法值留在文件里。读不到、权限不足或非普通文件的写入一律失败，绝不报成功。
-- 文件缺失时直接新建；`present` 变为 `true`，面板的「No config file yet」随之消失。
+- `POST /config/order` 只替换根级 `cardOrder`；`POST /config/save`（`mode: 'form'`）使用 `setConfigValuesText` 就地更新全部 7 个字段，或（`mode: 'raw'`）在 `validateRawConfigText` 校验通过后按原文本写入。除被替换字段外，未知键、注释、缩进与 CRLF/LF 换行都逐字节保留。
+- 读文件 → 校验基线（`expectedRevision` / `expectedText` 或原文本）→ 编辑 → 写 `<path>.<pid>.<rand>.tmp` → 按原文件权限 `chmod` 临时文件（读不到时 0600）→ 再读一次原文件，内容已变则以 409 `config-conflict` 中止 → `rename` 覆盖。
+- 新建是排他的：硬链接（失败时回退到排他 `wx` 打开）绝不会覆盖期间出现的文件。服务新建的文件在平台支持时权限为 0600。
+- 结构损坏的文件在 `POST /config/order` 或 `POST /config/save`（`mode: 'form'`）时原地重建：完整模板 + 提交的顺序/值，再把旧原文逐行追加为 `//` 注释并带双语标记。不写 `.bak`，也不删除旧备份。服务把 `{ at, restored, defaulted, previousText: 'appended-comments' }` 记在内存里供 `/config` 回报；重启后提示清空，文件注释保留。
+- 字段值错误在有效 JSONC 上不重建：只编辑对应字段，非法值留在文件里（`mode: 'form'` 会把 7 项替换为提交的合法值）。读不到、权限不足或非普通文件的写入一律失败，绝不报成功。
+- 文件缺失时直接新建；`present` 变为 `true`，设置弹窗的「未创建」提示随之消失。
 
 刷新策略：
 
@@ -341,11 +353,11 @@ upstream-redirect (跨源重定向被拒)
 
 ## 边界与安全
 
-- 面板运行在沙箱 iframe，只加载 classic IIFE 的 `panel/main.js`。它不能 `fetch`、不能用 XHR、不能碰 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，也不能直接拨号到本地服务。它唯一存储的是通过宿主存储 API 写入的实例作用域首开标记 `openchamber-magpie-usage:v1:config-initialized`——绝不存配置内容、路径、密钥、顺序或折叠状态。顺序保存与创建配置同样走 `host.serviceRequest`；面板不发 `fetch` 或 XHR 请求。它唯一的外部加载，是浏览器从已批准的 jsDelivr 源请求的界面字体 WOFF2。
+- 面板运行在沙箱 iframe，只加载 classic IIFE 的 `panel/main.js`。它不能 `fetch`、不能用 XHR、不能碰 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，也不能直接拨号到本地服务。它唯一存储的是通过宿主存储 API 写入的实例作用域首开标记 `openchamber-magpie-usage:v1:config-initialized`——绝不存配置内容、路径、密钥、顺序或折叠状态。顺序保存、配置创建与设置保存同样走 `host.serviceRequest`；面板不发 `fetch` 或 XHR 请求。它唯一的外部加载，是浏览器从已批准的 jsDelivr 源请求的界面字体 WOFF2。
 - 面板颜色只用宿主注入的 `--oc-*` 变量；样式表内没有硬编码的浅色或深色值。
 - 宿主控件（徽标、刷新按钮）在模块加载时挂载一次；`onReady` 再次触发时只更新值。
 - 本地服务以当前用户权限运行，只绑 `127.0.0.1`，每个请求校验 Bearer。token 不记录。
-- 密钥只属于服务进程。它不得出现在面板、产物、日志、URL 或提交中。
+- `GET /config` 与 `/v1/magpie/*` 只返回 `apiKeyConfigured` 等状态而不泄露密钥；`GET /config/raw` 与 `POST /config/save` 是供设置弹窗编辑使用的授权配置接口。面板只在设置弹窗打开期间把 `apiKey` 保存在弹窗内存中，关闭、取消、保存或销毁时立即清除，绝不写入存储、产物、日志、URL 或提交中。
 
 ## 贡献
 

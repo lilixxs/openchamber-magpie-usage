@@ -14,6 +14,7 @@
 // echoing the API key.
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   existsSync,
@@ -452,5 +453,156 @@ describe('service bundle on real Node', () => {
     } finally {
       await gateway.close();
     }
+  }, 20_000);
+
+  test('serves /config/raw and /config/save with form and raw modes', async () => {
+    expect(existsSync(BUNDLE)).toBe(true);
+    realNode();
+
+    // Real JSONC on disk: comments, an unknown key, a fake key, a mapping.
+    const area = makeArea();
+    const configHome = join(area, 'xdg');
+    const configDir = join(configHome, 'openchamber-magpie-usage');
+    mkdirSync(configDir, { recursive: true });
+    const configPath = join(configDir, 'config.jsonc');
+    writeFileSync(
+      configPath,
+      [
+        '{',
+        '  // gateway: fake used by the raw/save smoke test',
+        '  "baseUrl": "http://127.0.0.1:3425",',
+        '  /* key material lives here and must never be echoed elsewhere */',
+        `  "apiKey": ${JSON.stringify(GATEWAY_KEY)},`,
+        '  "unknownKeep": { "note": "kept verbatim" },',
+        '  "refreshSeconds": 60,',
+        '  "fontScale": 100,',
+        '  "language": "auto",',
+        '  "providerIcons": { "my-gateway": "claude" },',
+        '  "cardOrder": []',
+        '}',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const spawned = await spawnBundle(configHome);
+
+    // GET /config/raw: the file text plus the seven editable values, key included.
+    const raw = await getJson(spawned.url, '/config/raw', TOKEN);
+    expect(raw.status).toBe(200);
+    const rawReport = JSON.parse(raw.text) as {
+      configPath: string;
+      present: boolean;
+      validity: string;
+      fromFile: boolean;
+      rawText: string;
+      revision: string | null;
+      values: {
+        baseUrl: string;
+        apiKey: string | null;
+        refreshSeconds: number;
+        fontScale: number;
+        language: string;
+        providerIcons: Record<string, string>;
+        cardOrder: string[];
+      };
+    };
+    expect(rawReport.present).toBe(true);
+    expect(rawReport.validity).toBe('valid');
+    expect(rawReport.fromFile).toBe(true);
+    expect(rawReport.configPath).toBe(configPath);
+    // The revision is the file snapshot's SHA-256 hex digest, ready to be sent
+    // back as a save precondition.
+    expect(rawReport.revision).toMatch(/^[0-9a-f]{64}$/);
+    expect(rawReport.revision).toBe(
+      createHash('sha256').update(rawReport.rawText, 'utf8').digest('hex'),
+    );
+    expect(rawReport.values.baseUrl).toBe('http://127.0.0.1:3425');
+    expect(rawReport.values.apiKey === GATEWAY_KEY).toBe(true);
+    expect(rawReport.values.refreshSeconds).toBe(60);
+    expect(rawReport.values.fontScale).toBe(100);
+    expect(rawReport.values.language).toBe('auto');
+    expect(rawReport.values.providerIcons).toEqual({ 'my-gateway': 'claude' });
+    expect(rawReport.rawText.includes('// gateway:')).toBe(true);
+    expect(rawReport.rawText.includes('"unknownKeep"')).toBe(true);
+    expect(rawReport.rawText.includes(GATEWAY_KEY)).toBe(true);
+
+    // Form mode rewrites the seven values in place: comments and unknown keys stay.
+    const formSaved = await postJson(spawned.url, '/config/save', {
+      mode: 'form',
+      values: {
+        baseUrl: 'http://127.0.0.1:3425',
+        apiKey: GATEWAY_KEY,
+        refreshSeconds: 90,
+        fontScale: 150,
+        cardOrder: [],
+        language: 'zh-CN',
+        providerIcons: { 'my-gateway': 'kimi' },
+      },
+      expectedRevision: rawReport.revision,
+    });
+    expect(formSaved.status).toBe(200);
+    expect(JSON.parse(formSaved.text)).toEqual({ ok: true, recovery: null });
+    expect(formSaved.text.includes(GATEWAY_KEY)).toBe(false);
+    const afterForm = readFileSync(configPath, 'utf8');
+    expect(afterForm.includes('// gateway:')).toBe(true);
+    expect(afterForm.includes('/* key material')).toBe(true);
+    expect(afterForm.includes('"unknownKeep"')).toBe(true);
+    expect(afterForm.includes('"fontScale": 150')).toBe(true);
+    expect(afterForm.includes('"refreshSeconds": 90')).toBe(true);
+    expect(afterForm.includes('"language": "zh-CN"')).toBe(true);
+    expect(afterForm.includes('"my-gateway": "kimi"')).toBe(true);
+    expect(afterForm.includes(`"apiKey": ${JSON.stringify(GATEWAY_KEY)}`)).toBe(true);
+
+    // Raw mode rejects invalid JSONC with 400 and writes nothing.
+    const afterRevision = createHash('sha256').update(afterForm, 'utf8').digest('hex');
+    const bad = await postJson(spawned.url, '/config/save', {
+      mode: 'raw',
+      text: '{ "baseUrl": "http://127.0.0.1:3425", }',
+      expectedRevision: afterRevision,
+    });
+    expect(bad.status).toBe(400);
+    expect((JSON.parse(bad.text) as { error: { kind: string } }).error.kind).toBe('bad-request');
+    expect(bad.text.includes(GATEWAY_KEY)).toBe(false);
+    expect(readFileSync(configPath, 'utf8')).toBe(afterForm);
+
+    // `expectedRevision: null` claims the file must be missing: against the
+    // real bundle, a file on disk is a 409 and nothing is overwritten.
+    const nullConflict = await postJson(spawned.url, '/config/save', {
+      mode: 'raw',
+      text: afterForm.replace('"fontScale": 150', '"fontScale": 125'),
+      expectedRevision: null,
+    });
+    expect(nullConflict.status).toBe(409);
+    expect((JSON.parse(nullConflict.text) as { error: { kind: string } }).error.kind).toBe(
+      'config-conflict',
+    );
+    expect(readFileSync(configPath, 'utf8')).toBe(afterForm);
+
+    // Raw mode with a stale expectedRevision is a 409 conflict; the file is untouched.
+    const fresh = await getJson(spawned.url, '/config/raw', TOKEN);
+    expect(fresh.status).toBe(200);
+    const freshRaw = JSON.parse(fresh.text) as { rawText: string; revision: string };
+    expect(freshRaw.rawText).toBe(afterForm);
+    expect(freshRaw.revision).toBe(afterRevision);
+    const stale = await postJson(spawned.url, '/config/save', {
+      mode: 'raw',
+      text: afterForm.replace('"fontScale": 150', '"fontScale": 125'),
+      expectedRevision: rawReport.revision,
+    });
+    expect(stale.status).toBe(409);
+    expect((JSON.parse(stale.text) as { error: { kind: string } }).error.kind).toBe('config-conflict');
+    expect(readFileSync(configPath, 'utf8')).toBe(afterForm);
+
+    // Raw mode with the current revision is written verbatim.
+    const rawText = afterForm.replace('"fontScale": 150', '"fontScale": 125');
+    const rawSaved = await postJson(spawned.url, '/config/save', {
+      mode: 'raw',
+      text: rawText,
+      expectedRevision: afterRevision,
+    });
+    expect(rawSaved.status).toBe(200);
+    expect(JSON.parse(rawSaved.text)).toEqual({ ok: true, recovery: null });
+    expect(readFileSync(configPath, 'utf8')).toBe(rawText);
   }, 20_000);
 });

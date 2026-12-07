@@ -2,6 +2,7 @@
 // period and refresh behaviour, card order and expansion, repeated snapshots,
 // and host/config language. No HTTP, no real host, no user config directory.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { Window } from 'happy-dom';
 import { HostRequestError } from '@openchamber/sdk';
 import type {
@@ -16,7 +17,9 @@ import type {
 
 import { mountPanel, type PanelHandle } from '../src/panel/app.ts';
 import type {
+  ConfigRawReport,
   ConfigReport,
+  ConfigSettingsValues,
   QuotaCard,
   QuotaReport,
   QuotaWindow,
@@ -103,8 +106,24 @@ const summary = (index: number): HTMLButtonElement =>
 const usageOnly = (answer: Reply): Responder => (request) =>
   request.path === '/v1/magpie/usage' ? answer : respondOk(request);
 
-const withConfig = (config: ConfigReport): Responder => (request) =>
-  request.path === '/config' ? json(config) : respondOk(request);
+/**
+ * Serves `/config` and the matching `/config/raw` from one report, so the
+ * Settings modal and the panel header always agree about the file. A function
+ * is read on every call, so a test can flip the file state mid-flight.
+ */
+const servingConfig = (config: ConfigReport | (() => ConfigReport)): Responder => (request) => {
+  const report = typeof config === 'function' ? config() : config;
+  switch (request.path) {
+    case '/config':
+      return json(report);
+    case '/config/raw':
+      return json(rawReport(report));
+    default:
+      return respondOk(request);
+  }
+};
+
+const withConfig = servingConfig;
 
 /* -------------------------------------------------------------------------- */
 /* Fake host                                                                  */
@@ -171,6 +190,8 @@ type HostState = {
   storage: StorageState;
   clipboard: string[];
   clipboardError: Error | null;
+  /** Every URL handed to `host.openUrl`, in call order. */
+  openedUrls: string[];
 };
 
 type FakeHost = {
@@ -195,6 +216,7 @@ const makeHost = (reply: Responder = respondOk): FakeHost => {
     },
     clipboard: [],
     clipboardError: null,
+    openedUrls: [],
   };
   const requests: GuestRequest[] = [];
   const listeners = new Set<(context: HostReadyContext) => void>();
@@ -230,6 +252,9 @@ const makeHost = (reply: Responder = respondOk): FakeHost => {
     writeClipboard: async (text: string): Promise<void> => {
       if (state.clipboardError) throw state.clipboardError;
       state.clipboard.push(text);
+    },
+    openUrl: async (url: string): Promise<void> => {
+      state.openedUrls.push(url);
     },
     onReady: (listener: (context: HostReadyContext) => void): (() => void) => {
       listeners.add(listener);
@@ -279,6 +304,59 @@ const configReport = (overrides: Partial<ConfigReport> = {}): ConfigReport => ({
   issues: [],
   ...overrides,
 });
+
+/** The plaintext sample key the fake `/config/raw` carries; never a real secret. */
+const SAMPLE_KEY = 'sk-test-sample';
+
+/** SHA-256 hex digest, the same way the service computes a file's revision. */
+const revisionOf = (rawText: string): string =>
+  createHash('sha256').update(rawText, 'utf8').digest('hex');
+
+/** A config.jsonc text matching a report: one comment, one unknown key, the seven values. */
+const rawTextFor = (config: ConfigReport): string =>
+  [
+    '{',
+    '  // fake host config used by the panel tests',
+    `  "baseUrl": ${JSON.stringify(config.baseUrl)},`,
+    `  "apiKey": ${JSON.stringify(config.apiKeyConfigured ? SAMPLE_KEY : null)},`,
+    '  "unknownKeep": { "note": "kept verbatim" },',
+    `  "refreshSeconds": ${config.refreshSeconds ?? 60},`,
+    `  "fontScale": ${config.fontScale ?? 100},`,
+    `  "language": ${JSON.stringify(config.language ?? 'auto')},`,
+    `  "providerIcons": ${JSON.stringify(config.providerIcons ?? {})},`,
+    `  "cardOrder": ${JSON.stringify(config.cardOrder ?? [])}`,
+    '}',
+  ].join('\n');
+
+/**
+ * The `/config/raw` answer for a report, so the Settings modal and the panel
+ * header always describe the same file. Lenient fields fall back the way the
+ * service does when a report omits them. The revision is the digest of the
+ * exact text served, and `null` when the file is not on disk.
+ */
+const rawReport = (config: ConfigReport): ConfigRawReport => {
+  const rawText = rawTextFor(config);
+  return {
+    configPath: config.configPath,
+    present: config.present,
+    validity: config.validity,
+    issue: config.issue,
+    issues: config.issues,
+    recovery: config.recovery,
+    rawText,
+    fromFile: config.present,
+    revision: config.present ? revisionOf(rawText) : null,
+    values: {
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKeyConfigured ? SAMPLE_KEY : null,
+      refreshSeconds: config.refreshSeconds ?? 60,
+      fontScale: config.fontScale ?? 100,
+      cardOrder: config.cardOrder ?? [],
+      language: config.language ?? 'auto',
+      providerIcons: config.providerIcons ?? {},
+    },
+  };
+};
 
 const usageReport = (period = 'today', overrides: Partial<UsageReport> = {}): UsageReport => ({
   endpoint: 'https://magpie.test',
@@ -401,6 +479,10 @@ const respondOk: Responder = (request) => {
     }
     case '/config/create':
       return json({ ok: true, created: true, present: true });
+    case '/config/raw':
+      return json(rawReport(configReport()));
+    case '/config/save':
+      return json({ ok: true, recovery: null });
     default:
       return json({}, 404);
   }
@@ -1096,10 +1178,139 @@ describe('repeated onReady', () => {
 /* Language                                                                   */
 /* -------------------------------------------------------------------------- */
 
-const languageNotice = (): string =>
-  [...root.querySelectorAll('.card.config .issue')]
-    .map((node) => text(node))
-    .find((value) => value !== '') ?? '';
+/* -------------------------------------------------------------------------- */
+/* Settings modal                                                             */
+/* -------------------------------------------------------------------------- */
+
+const INIT_KEY = 'openchamber-magpie-usage:v1:config-initialized';
+
+const missingReport = (overrides: Partial<ConfigReport> = {}): ConfigReport =>
+  configReport({
+    present: false,
+    source: 'default',
+    validity: 'missing',
+    baseUrl: 'http://127.0.0.1:3425',
+    host: '127.0.0.1:3425',
+    loopback: true,
+    apiKeyConfigured: false,
+    issue: null,
+    issues: [],
+    ...overrides,
+  });
+
+const settingsTrigger = (): HTMLButtonElement =>
+  root.querySelector('.settings-trigger') as HTMLButtonElement;
+
+const triggerDot = (): HTMLElement =>
+  root.querySelector('.settings-trigger-dot') as HTMLElement;
+
+/** The status inside the trigger's localized aria-label, in English tests. */
+const triggerStatus = (): string => {
+  const label = settingsTrigger().getAttribute('aria-label') ?? '';
+  const prefix = 'Settings, config ';
+  return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+};
+
+const settingsLayer = (): HTMLElement => root.querySelector('.settings-layer') as HTMLElement;
+const settingsModalEl = (): HTMLElement => root.querySelector('.settings-modal') as HTMLElement;
+const modalStatus = (): string => text(root.querySelector('.settings-status'));
+
+const openSettings = async (): Promise<void> => {
+  settingsTrigger().click();
+  await drain();
+};
+
+const closeViaCancel = async (): Promise<void> => {
+  (root.querySelector('.settings-action-cancel') as HTMLButtonElement).click();
+  await drain();
+};
+
+const settingsNoticesText = (): string => text(root.querySelector('.settings-notices'));
+
+const noticeTexts = (): string[] =>
+  [...root.querySelectorAll('.settings-notices .settings-notice')].map((node) => text(node));
+
+const noticeButtons = (): HTMLButtonElement[] =>
+  [...root.querySelectorAll<HTMLButtonElement>('.settings-notices .notice-actions button')];
+
+const actionStatusText = (): string => text(root.querySelector('.action-status'));
+
+const formInput = (selector: string): HTMLInputElement =>
+  root.querySelector(selector) as HTMLInputElement;
+
+const buttonWith = (label: string, scope: ParentNode = root): HTMLButtonElement | undefined =>
+  [...scope.querySelectorAll('button')].find((button) => button.textContent === label);
+
+/** Identity across happy-dom's oddly separated element typings. */
+const same = (a: unknown, b: unknown): boolean => a === b;
+
+const dirtyLabel = (): HTMLElement => root.querySelector('.dirty-label') as HTMLElement;
+
+/** Sets a control's value and fires the event the panel listens for. */
+const setAndFire = (
+  node: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  value: string,
+  type = 'input',
+): void => {
+  node.value = value;
+  node.dispatchEvent(new dom.Event(type, { bubbles: true, cancelable: true }) as unknown as Event);
+};
+
+const saveRequestBody = (host: FakeHost): Record<string, unknown> => {
+  const writes = host.requests.filter((request) => request.path === '/config/save');
+  return JSON.parse(writes[writes.length - 1]?.body ?? '{}') as Record<string, unknown>;
+};
+
+const orderGroup = (): HTMLElement =>
+  root.querySelector('section[aria-labelledby="settings-card-order-label"]') as HTMLElement;
+
+const orderCount = (): string => text(orderGroup().querySelector('.group-heading > .group-meta'));
+
+const orderKeys = (): string[] =>
+  [...root.querySelectorAll<HTMLElement>('.order-item')].map((item) => item.dataset.key ?? '');
+
+const orderLive = (): string => text(orderGroup().querySelector('.settings-live'));
+
+const orderAction = (kind: 'up' | 'down' | 'remove', index: number): HTMLButtonElement =>
+  orderGroup().querySelectorAll(`.order-item [data-order-action="${kind}"]`)[index] as HTMLButtonElement;
+
+/**
+ * A host whose config file follows form saves, like the real service: the
+ * saved values become the next `/config` and `/config/raw` answers.
+ */
+const liveConfigHost = (): { host: FakeHost; config: () => ConfigReport } => {
+  let current = configReport();
+  const host = makeHost((request) => {
+    if (request.path === '/config') return json(current);
+    if (request.path === '/config/raw') return json(rawReport(current));
+    if (request.path === '/config/save') {
+      const body = JSON.parse(request.body ?? '{}') as {
+        mode?: string;
+        values?: ConfigSettingsValues;
+      };
+      if (body.mode === 'form' && body.values) {
+        current = configReport({
+          baseUrl: body.values.baseUrl,
+          apiKeyConfigured: body.values.apiKey !== null,
+          refreshSeconds: body.values.refreshSeconds,
+          fontScale: body.values.fontScale,
+          cardOrder: body.values.cardOrder,
+          language: body.values.language,
+          providerIcons: body.values.providerIcons,
+        });
+      }
+      return json({ ok: true, recovery: null });
+    }
+    return respondOk(request);
+  });
+  return { host, config: () => current };
+};
+
+/** Opens the modal and returns the notices block, for language/font assertions. */
+const languageNotice = async (): Promise<string> => {
+  await openSettings();
+  return settingsNoticesText();
+};
 
 describe('language selection', () => {
   test('auto follows an exact host locale', async () => {
@@ -1110,7 +1321,7 @@ describe('language selection', () => {
     expect(dom.document.documentElement.lang).toBe('zh-CN');
     expect(periodButton('today').textContent).toBe('今天');
     expect(text(root.querySelectorAll('.kpi-label')[1] ?? null)).toBe('缓存命中');
-    expect(languageNotice()).toBe('');
+    expect(await languageNotice()).toBe('');
   });
 
   test('an explicit supported language wins over the host locale', async () => {
@@ -1148,7 +1359,7 @@ describe('language selection', () => {
 
     expect(periodButton('today').textContent).toBe('Today');
     expect(dom.document.documentElement.lang).toBe('en');
-    expect(languageNotice()).toBe('');
+    expect(await languageNotice()).toBe('');
   });
 
   test('an unsupported explicit language falls back and explains itself', async () => {
@@ -1158,37 +1369,44 @@ describe('language selection', () => {
     await tick();
 
     expect(periodButton('today').textContent).toBe('Today');
-    expect(languageNotice()).toBe(
+    expect(triggerStatus()).toBe('Invalid');
+    expect(await languageNotice()).toBe(
       `Language "fr" from ${config.configPath} is unavailable; using the host language.`,
     );
   });
 
   test('languageInvalid is reported while the host language still applies', async () => {
-    const config = configReport({ language: 'auto', languageInvalid: true });
+    const config = configReport({
+      language: 'auto',
+      languageInvalid: true,
+      issues: [{ field: 'language', kind: 'invalid', message: 'language must be a non-empty string.' }],
+    });
     const host = makeHost(withConfig(config));
     start(host, { locale: 'zh-CN' });
     await tick();
 
     expect(periodButton('today').textContent).toBe('今天');
-    expect(languageNotice()).toBe(`${config.configPath} 中的 language 值不是字符串；使用宿主语言。`);
+    expect(await languageNotice()).toBe(`${config.configPath} 中的 language 值不是字符串；使用宿主语言。`);
   });
 });
 
 describe('font scale', () => {
-  test('applies the configured scale to the root after every ready', async () => {
+  test('applies the configured scale to the root after every ready and fills the modal', async () => {
     const host = makeHost(withConfig(configReport({ fontScale: 150 })));
     start(host);
     await tick();
 
     expect(dom.document.documentElement.style.fontSize).toBe('21px');
     host.emitReady();
-    await tick();
+    await drain();
     expect(dom.document.documentElement.style.fontSize).toBe('21px');
-    const row = [...root.querySelectorAll('.row')].find((node) => text(node).includes('Font size'));
-    expect(text(row ?? null)).toContain('150%');
+
+    await openSettings();
+    expect(formInput('#settings-font-number').value).toBe('150');
+    expect((root.querySelector('.font-range') as HTMLInputElement).value).toBe('150');
   });
 
-  test('an invalid scale falls back to 100 and explains why', async () => {
+  test('an invalid scale falls back to 100 and explains why in the modal', async () => {
     const host = makeHost(
       withConfig(
         configReport({
@@ -1208,10 +1426,13 @@ describe('font scale', () => {
     await tick();
 
     expect(dom.document.documentElement.style.fontSize).toBe('14px');
-    const issues = [...root.querySelectorAll('.issue')].map((node) => text(node));
-    expect(issues.some((issue) => issue.includes('50 to 200'))).toBe(true);
+    await openSettings();
+    const notices = settingsNoticesText();
+    expect(notices).toContain('must be an integer from 50 to 200');
+    expect(notices).toContain('using 100%');
     // The localized notice replaces the service's English duplicate.
-    expect(issues.some((issue) => issue.includes('fontScale must be'))).toBe(false);
+    expect(notices.includes('fontScale must be an integer from 50 to 200.')).toBe(false);
+    expect(formInput('#settings-font-number').value).toBe('100');
   });
 
   test('a config without fontScale falls back to 100%', async () => {
@@ -1222,8 +1443,24 @@ describe('font scale', () => {
     await tick();
 
     expect(dom.document.documentElement.style.fontSize).toBe('14px');
-    const row = [...root.querySelectorAll('.row')].find((node) => text(node).includes('Font size'));
-    expect(text(row ?? null)).toContain('100%');
+    await openSettings();
+    expect(formInput('#settings-font-number').value).toBe('100');
+  });
+
+  test('the font range and the number input stay in sync', async () => {
+    const host = makeHost();
+    start(host);
+    await tick();
+    await openSettings();
+
+    const range = root.querySelector('.font-range') as HTMLInputElement;
+    const number = formInput('#settings-font-number');
+
+    setAndFire(range, '150');
+    expect(number.value).toBe('150');
+
+    setAndFire(number, '50');
+    expect(range.value).toBe('50');
   });
 });
 
@@ -1309,69 +1546,62 @@ describe('chart labels', () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* Configuration card                                                         */
+/* Settings trigger and modal shell                                           */
 /* -------------------------------------------------------------------------- */
 
-const INIT_KEY = 'openchamber-magpie-usage:v1:config-initialized';
-
-const configCard = (): HTMLElement => root.querySelector('.card.config') as HTMLElement;
-const configHead = (): HTMLButtonElement =>
-  root.querySelector('.config-head') as HTMLButtonElement;
-const configBodyEl = (): HTMLElement => root.querySelector('.config-body') as HTMLElement;
-const configStatusText = (): string => text(root.querySelector('.config-status'));
-const configPathButton = (): HTMLButtonElement =>
-  root.querySelector('.config-path') as HTMLButtonElement;
-
-const missingReport = (overrides: Partial<ConfigReport> = {}): ConfigReport =>
-  configReport({
-    present: false,
-    source: 'default',
-    validity: 'missing',
-    baseUrl: 'http://127.0.0.1:3425',
-    host: '127.0.0.1:3425',
-    loopback: true,
-    apiKeyConfigured: false,
-    issue: null,
-    issues: [],
-    ...overrides,
-  });
-
-describe('configuration card shell', () => {
-  test('is last before the footer, collapsed by default, and toggles with its header', async () => {
+describe('settings trigger and modal shell', () => {
+  test('the config card is gone; the trigger sits beside the badge and opens the modal', async () => {
     const host = makeHost();
     start(host);
-    await tick();
+    await drain();
 
-    expect(configCard()).toBeDefined();
-    expect(configCard().nextElementSibling?.className).toBe('footer');
-    expect(root.querySelectorAll('.quotas .card.config').length).toBe(0);
-    expect(configBodyEl().hidden).toBe(true);
-    expect(configHead().getAttribute('aria-expanded')).toBe('false');
-    expect(configHead().getAttribute('aria-controls')).toBe('config-body');
-    expect(configBodyEl().id).toBe('config-body');
-    expect(configHead().getAttribute('draggable')).toBeNull();
-    expect(configHead().querySelector('.quo-logo')).toBeNull();
+    expect(root.querySelector('.card.config')).toBeNull();
+    expect(root.querySelector('.config-head')).toBeNull();
 
-    configHead().click();
-    expect(configBodyEl().hidden).toBe(false);
-    expect(configHead().getAttribute('aria-expanded')).toBe('true');
+    const actions = root.querySelector('.top-actions') as HTMLElement;
+    const [slot, trigger] = [...actions.children];
+    expect(slot?.className).toBe('badge-slot');
+    expect(same(trigger, settingsTrigger())).toBe(true);
+    expect(settingsTrigger().type).toBe('button');
+    expect(settingsTrigger().getAttribute('aria-haspopup')).toBe('dialog');
+    expect(settingsTrigger().getAttribute('aria-controls')).toBe('settings-layer');
+    expect(triggerStatus()).toBe('Valid');
+    expect(triggerDot().hidden).toBe(true);
 
-    // Refresh and a repeated snapshot do not reset the fold.
+    const modal = settingsModalEl();
+    expect(modal.getAttribute('role')).toBe('dialog');
+    expect(modal.getAttribute('aria-modal')).toBe('true');
+    expect(modal.getAttribute('aria-labelledby')).toBe('settings-title');
+    expect(settingsLayer().hidden).toBe(true);
+
+    settingsTrigger().focus();
+    settingsTrigger().click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(false);
+    expect(modalStatus()).toBe('Valid');
+    expect(host.requests.some((request) => request.path === '/config/raw' && request.method === 'GET')).toBe(
+      true,
+    );
+
+    // A manual refresh and a repeated snapshot never close the open modal.
     (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
     await tick();
-    expect(configBodyEl().hidden).toBe(false);
-
     host.emitReady({ locale: 'zh-CN' });
     await tick();
-    expect(configBodyEl().hidden).toBe(false);
+    expect(settingsLayer().hidden).toBe(false);
+
+    await closeViaCancel();
+    expect(settingsLayer().hidden).toBe(true);
+    expect(same(dom.document.activeElement, settingsTrigger())).toBe(true);
   });
 
-  test('a remounted panel starts collapsed again', async () => {
+  test('a remounted panel starts with the modal closed again', async () => {
     const host = makeHost();
     start(host);
-    await tick();
-    configHead().click();
-    expect(configBodyEl().hidden).toBe(false);
+    await drain();
+    settingsTrigger().click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(false);
     handle?.dispose();
     handle = null;
 
@@ -1382,10 +1612,10 @@ describe('configuration card shell', () => {
     handle = second;
     secondHost.emitReady();
     await tick();
-    expect((secondRoot.querySelector('.config-body') as HTMLElement).hidden).toBe(true);
+    expect((secondRoot.querySelector('.settings-layer') as HTMLElement).hidden).toBe(true);
   });
 
-  test('the header reports only file validity and unsupported language', async () => {
+  test('the trigger and the modal header report every file validity', async () => {
     const gate = makeHost((request) =>
       request.path === '/config'
         ? new Promise((resolve) => {
@@ -1395,84 +1625,104 @@ describe('configuration card shell', () => {
     );
     handle = start(gate);
     await tick();
-    expect(configStatusText()).toBe('Checking…');
-
+    expect(triggerStatus()).toBe('Checking…');
+    // Before any read the panel cannot vouch for the file.
+    expect(triggerDot().hidden).toBe(false);
+    expect(triggerDot().dataset.tone).toBe('neutral');
     await new Promise((resolve) => setTimeout(resolve, 15));
-    expect(configStatusText()).toBe('Valid');
+    expect(triggerStatus()).toBe('Valid');
+    expect(triggerDot().hidden).toBe(true);
 
-    const remount = (host: FakeHost): void => {
+    const remountWith = (config: ConfigReport): void => {
       handle?.dispose();
       handle = null;
       root.replaceChildren();
-      handle = start(host);
+      handle = start(makeHost(withConfig(config)));
     };
 
-    const invalid = makeHost(withConfig(configReport({ validity: 'invalid', fontScaleInvalid: true })));
-    remount(invalid);
+    remountWith(configReport({ validity: 'invalid', fontScaleInvalid: true }));
     await tick();
-    expect(configStatusText()).toBe('Invalid');
+    expect(triggerStatus()).toBe('Invalid');
+    expect(triggerDot().dataset.tone).toBe('error');
+    await openSettings();
+    expect(modalStatus()).toBe('Invalid');
+    await closeViaCancel();
 
-    remount(makeHost(withConfig(missingReport())));
+    remountWith(missingReport());
     await tick();
-    expect(configStatusText()).toBe('Not created');
+    expect(triggerStatus()).toBe('Not created');
+    expect(triggerDot().dataset.tone).toBe('warning');
+    await openSettings();
+    expect(modalStatus()).toBe('Not created');
+    await closeViaCancel();
 
-    remount(
-      makeHost(
-        withConfig(
-          missingReport({
-            validity: 'unreadable',
-            issue: { kind: 'unreadable', message: 'The config file could not be read.' },
-            issues: [
-              { field: 'document', kind: 'unreadable', message: 'The config file could not be read.' },
-            ],
-          }),
-        ),
-      ),
+    remountWith(
+      missingReport({
+        validity: 'unreadable',
+        issue: { kind: 'unreadable', message: 'The config file could not be read.' },
+        issues: [
+          { field: 'document', kind: 'unreadable', message: 'The config file could not be read.' },
+        ],
+      }),
     );
     await tick();
-    expect(configStatusText()).toBe('Unreadable');
+    expect(triggerStatus()).toBe('Unreadable');
+    expect(triggerDot().dataset.tone).toBe('error');
+    await openSettings();
+    expect(modalStatus()).toBe('Unreadable');
+    // An unreadable file blocks every control that could write.
+    expect((buttonWith('Save') as HTMLButtonElement).disabled).toBe(true);
+    await closeViaCancel();
 
-    remount(makeHost(withConfig(configReport({ language: 'fr' }))));
+    remountWith(configReport({ language: 'fr' }));
     await tick();
-    expect(configStatusText()).toBe('Invalid');
+    expect(triggerStatus()).toBe('Invalid');
+    expect(triggerDot().dataset.tone).toBe('warning');
+    await openSettings();
+    expect(modalStatus()).toBe('Invalid');
+    await closeViaCancel();
   });
 
-  test('the full path is a focusable copy button with success and failure feedback', async () => {
+  test('the full path is a copy button with success and failure feedback', async () => {
     const host = makeHost();
     start(host);
-    await tick();
+    await drain();
+    await openSettings();
 
-    expect(configPathButton().tagName).toBe('BUTTON');
-    expect(configPathButton().type).toBe('button');
-    expect(configPathButton().tabIndex).toBe(0);
-    expect(text(configPathButton())).toBe(
+    const pathButton = root.querySelector('.settings-path') as HTMLButtonElement;
+    expect(pathButton.tagName).toBe('BUTTON');
+    expect(pathButton.type).toBe('button');
+    expect(pathButton.tabIndex).toBe(0);
+    expect(text(root.querySelector('.settings-path-text'))).toBe(
       '/home/tester/.config/openchamber-magpie-usage/config.jsonc',
     );
+    // The dedicated hint paragraph under the path button was removed; the
+    // button's own title and aria-label carry the affordance now.
+    expect(root.querySelector('.path-copy-hint')).toBeNull();
 
-    configHead().click();
-    configPathButton().click();
+    pathButton.click();
     await tick();
     expect(host.state.clipboard).toEqual([
       '/home/tester/.config/openchamber-magpie-usage/config.jsonc',
     ]);
-    expect(text(root.querySelector('.config-copy'))).toBe('Path copied.');
-    // Copying never folds the card.
-    expect(configBodyEl().hidden).toBe(false);
+    expect((root.querySelector('.settings-copy-status') as HTMLElement).hidden).toBe(false);
+    expect(text(root.querySelector('.settings-copy-status'))).toBe('Path copied.');
 
     host.state.clipboardError = new Error('clipboard denied');
-    configPathButton().click();
+    pathButton.click();
     await tick();
-    expect(text(root.querySelector('.config-copy'))).toContain('clipboard denied');
-    expect(configBodyEl().hidden).toBe(false);
+    expect(text(root.querySelector('.settings-copy-status'))).toContain('clipboard denied');
   });
 
-  test('recovery details live in the body, not in the title', async () => {
+  test('recovery details live in the modal notices', async () => {
     const host = makeHost(
       withConfig(
         configReport({
           validity: 'invalid',
           issue: { kind: 'invalid-json', message: 'The config file is not valid JSONC.' },
-          issues: [{ field: 'document', kind: 'invalid-json', message: 'The config file is not valid JSONC.' }],
+          issues: [
+            { field: 'document', kind: 'invalid-json', message: 'The config file is not valid JSONC.' },
+          ],
           recovery: {
             at: '2026-11-07T00:00:00.000Z',
             restored: ['baseUrl'],
@@ -1483,15 +1733,14 @@ describe('configuration card shell', () => {
       ),
     );
     start(host);
-    await tick();
+    await drain();
+    await openSettings();
 
-    configHead().click();
-    const bodyText = text(configBodyEl());
-    expect(bodyText).toContain('Restored: baseUrl');
-    expect(bodyText).toContain('Defaults used: apiKey');
-    expect(bodyText).toContain('previous text is kept as comments');
-    expect(text(configHead())).not.toContain('Restored');
-    expect(configStatusText()).toBe('Invalid');
+    const notices = settingsNoticesText();
+    expect(notices).toContain('Restored: baseUrl');
+    expect(notices).toContain('Defaults used: apiKey');
+    expect(notices).toContain('previous text is kept as comments');
+    expect(modalStatus()).toBe('Invalid');
   });
 });
 
@@ -1500,20 +1749,23 @@ describe('configuration creation', () => {
     const host = makeHost(withConfig(missingReport()));
     host.state.storage.values.set(INIT_KEY, { version: 1 });
     start(host);
-    await tick();
+    await drain();
 
     expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
-    configHead().click();
-    expect((root.querySelector('.config-create') as HTMLElement).hidden).toBe(false);
-    expect((root.querySelector('.config-create .config-action') as HTMLButtonElement).textContent).toBe(
-      'Create config file',
-    );
+    await openSettings();
+    expect(settingsNoticesText()).toContain('No config file yet');
+    expect(settingsNoticesText()).toContain(missingReport().configPath);
+    const create = noticeButtons().find((button) => button.textContent === 'Create config file');
+    expect(create).toBeDefined();
+    expect(create?.disabled).toBe(false);
   });
 
   test('first open with no marker and no file creates once, then remembers', async () => {
     let present = false;
+    const config = (): ConfigReport => (present ? configReport() : missingReport());
     const host = makeHost((request) => {
-      if (request.path === '/config') return json(present ? configReport() : missingReport());
+      if (request.path === '/config') return json(config());
+      if (request.path === '/config/raw') return json(rawReport(config()));
       if (request.path === '/config/create') {
         present = true;
         return json({ ok: true, created: true, present: true });
@@ -1521,13 +1773,13 @@ describe('configuration creation', () => {
       return respondOk(request);
     });
     start(host);
-    await tick();
+    await drain();
 
     const creates = host.requests.filter((request) => request.path === '/config/create');
     expect(creates.length).toBe(1);
     expect(JSON.parse(creates[0]?.body ?? '{}')).toEqual({ order: [] });
     expect(host.state.storage.values.get(INIT_KEY)).toMatchObject({ version: 1 });
-    expect(configStatusText()).toBe('Valid');
+    expect(triggerStatus()).toBe('Valid');
 
     host.emitReady();
     await tick();
@@ -1547,13 +1799,16 @@ describe('configuration creation', () => {
     const host = makeHost(withConfig(missingReport()));
     host.state.storage.getError = new Error('storage unavailable');
     start(host);
-    await tick();
+    await drain();
 
     expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
-    configHead().click();
-    const issues = [...root.querySelectorAll('.config-body .issue')].map((node) => text(node)).join(' ');
-    expect(issues).toContain('storage unavailable');
-    expect((root.querySelector('.config-create') as HTMLElement).hidden).toBe(false);
+    await openSettings();
+    const notices = settingsNoticesText();
+    expect(notices).toContain('storage unavailable');
+    expect(notices).toContain('Automatic creation is off');
+    const create = noticeButtons().find((button) => button.textContent === 'Create config file');
+    expect(create).toBeDefined();
+    expect(create?.disabled).toBe(false);
   });
 
   test('the confirm/cancel flow posts only intent and order, then refreshes', async () => {
@@ -1562,8 +1817,10 @@ describe('configuration creation', () => {
     const createGate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const config = (): ConfigReport => (present ? configReport() : missingReport());
     const host = makeHost((request) => {
-      if (request.path === '/config') return json(present ? configReport() : missingReport());
+      if (request.path === '/config') return json(config());
+      if (request.path === '/config/raw') return json(rawReport(config()));
       if (request.path === '/config/create') {
         return createGate.then(() => {
           present = true;
@@ -1574,33 +1831,56 @@ describe('configuration creation', () => {
     });
     host.state.storage.values.set(INIT_KEY, { version: 1 });
     start(host);
-    await tick();
+    await drain();
+    await openSettings();
 
-    configHead().click();
-    (root.querySelector('.config-create .config-action') as HTMLButtonElement).click();
-    expect((root.querySelector('.config-confirm') as HTMLElement).hidden).toBe(false);
-    const yes = root.querySelectorAll<HTMLButtonElement>('.config-confirm .config-action')[0];
-    const no = root.querySelectorAll<HTMLButtonElement>('.config-confirm .config-action')[1];
-    expect(no?.textContent).toBe('Cancel');
-    yes?.click();
+    // The confirm step names the path and offers Create / Cancel.
+    (noticeButtons().find((b) => b.textContent === 'Create config file') as HTMLButtonElement).click();
     await tick();
-    expect(yes?.disabled).toBe(true);
-    expect(text(root.querySelector('.config-create-status'))).toBe('Creating…');
+    expect(settingsNoticesText()).toContain(
+      `Create ${missingReport().configPath} with the seven default settings?`,
+    );
+    const confirmButtons = noticeButtons().filter(
+      (b) => b.textContent === 'Create' || b.textContent === 'Cancel',
+    );
+    expect(confirmButtons.map((b) => b.textContent)).toEqual(['Create', 'Cancel']);
+
+    // Cancel returns to the plain create notice without posting anything.
+    confirmButtons[1]?.click();
+    await tick();
+    expect(noticeButtons().some((b) => b.textContent === 'Create config file')).toBe(true);
+    expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
+
+    // Create again and wait through the in-flight state.
+    (noticeButtons().find((b) => b.textContent === 'Create config file') as HTMLButtonElement).click();
+    await tick();
+    (noticeButtons().find((b) => b.textContent === 'Create') as HTMLButtonElement).click();
+    await tick();
+    expect((noticeButtons().find((b) => b.textContent === 'Create') as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(actionStatusText()).toBe('Creating…');
 
     release();
-    await tick();
-    await tick();
+    await drain();
     const creates = host.requests.filter((request) => request.path === '/config/create');
     expect(creates.length).toBe(1);
     expect(JSON.parse(creates[0]?.body ?? '{}')).toEqual({ order: [] });
-    expect(host.requests.some((request) => request.path === '/config' && request.method === 'GET')).toBe(true);
-    expect(configStatusText()).toBe('Valid');
+    expect(host.requests.some((request) => request.path === '/config' && request.method === 'GET')).toBe(
+      true,
+    );
+    expect(host.requests.some((request) => request.path === '/config/raw' && request.method === 'GET')).toBe(
+      true,
+    );
+    expect(modalStatus()).toBe('Valid');
+    expect(actionStatusText()).toBe('Config file created and reloaded.');
   });
 
   test('a failed create keeps the button usable for a retry', async () => {
     let attempts = 0;
     const host = makeHost((request) => {
       if (request.path === '/config') return json(missingReport());
+      if (request.path === '/config/raw') return json(rawReport(missingReport()));
       if (request.path === '/config/create') {
         attempts += 1;
         return json({ error: { kind: 'internal', message: 'The config file could not be written.' } }, 500);
@@ -1609,25 +1889,28 @@ describe('configuration creation', () => {
     });
     host.state.storage.values.set(INIT_KEY, { version: 1 });
     start(host);
-    await tick();
+    await drain();
+    await openSettings();
 
-    configHead().click();
-    (root.querySelector('.config-create .config-action') as HTMLButtonElement).click();
-    const yes = root.querySelectorAll<HTMLButtonElement>('.config-confirm .config-action')[0];
-    yes?.click();
+    (noticeButtons().find((b) => b.textContent === 'Create config file') as HTMLButtonElement).click();
     await tick();
-    expect(text(root.querySelector('.config-create-status'))).toContain('could not be written');
-    expect(yes?.disabled).toBe(false);
+    (noticeButtons().find((b) => b.textContent === 'Create') as HTMLButtonElement).click();
+    await tick();
+    expect(actionStatusText()).toContain('could not be written');
+    const yes = noticeButtons().find((b) => b.textContent === 'Create') as HTMLButtonElement;
+    expect(yes.disabled).toBe(false);
 
-    yes?.click();
+    yes.click();
     await tick();
     expect(attempts).toBe(2);
   });
 
   test('a marker write failure after creation does not roll the file back or claim success', async () => {
     let present = false;
+    const config = (): ConfigReport => (present ? configReport() : missingReport());
     const host = makeHost((request) => {
-      if (request.path === '/config') return json(present ? configReport() : missingReport());
+      if (request.path === '/config') return json(config());
+      if (request.path === '/config/raw') return json(rawReport(config()));
       if (request.path === '/config/create') {
         present = true;
         return json({ ok: true, created: true, present: true });
@@ -1636,38 +1919,39 @@ describe('configuration creation', () => {
     });
     host.state.storage.setError = new Error('marker write failed');
     start(host);
-    await tick();
+    await drain();
 
     expect(present).toBe(true);
     expect(host.state.storage.values.get(INIT_KEY)).toBeUndefined();
-    expect(text(root.querySelector('.config-body'))).toContain('marker write failed');
-    expect(configStatusText()).toBe('Valid');
+    expect(triggerStatus()).toBe('Valid');
+    await openSettings();
+    expect(settingsNoticesText()).toContain('marker write failed');
   });
 });
 
 describe('configuration check failures', () => {
-  const configLoadIssue = (): HTMLElement =>
-    root.querySelector('.config-load-issue') as HTMLElement;
-
-  test('a failed first /config says Unable to check, not Checking, and never initialises storage', async () => {
+  test('a failed first /config says Unable to check on the trigger and never initialises storage', async () => {
     const host = makeHost((request) =>
       request.path === '/config'
         ? new HostRequestError('SERVICE_FAILED', 'UPSTREAM_TEXT_SECRET')
         : respondOk(request),
     );
     start(host);
-    await tick();
+    await drain();
 
-    expect(configStatusText()).toBe('Unable to check');
-    expect(root.querySelector('.config-status')?.getAttribute('data-tone')).toBe('warning');
-    expect(configLoadIssue().hidden).toBe(false);
-    expect(text(configLoadIssue())).toBe(
+    expect(triggerStatus()).toBe('Unable to check');
+    expect(triggerDot().hidden).toBe(false);
+    expect(triggerDot().dataset.tone).toBe('warning');
+    await openSettings();
+    // The modal's own raw read answered; the panel warns about the failed /config.
+    expect(modalStatus()).toBe('Valid');
+    expect(noticeTexts()).toEqual([
       'The configuration could not be checked: The local service stopped. It restarts on the next request.',
-    );
+    ]);
     expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
-    // Usage and quotas still paint; only the file state is unknown.
+    // Usage and quotas still paint; only the /config state is unknown.
     expect(root.querySelectorAll('.quo-card[data-key]').length).toBe(3);
-    expect((root.querySelector('.config-create') as HTMLElement).hidden).toBe(true);
+    expect(noticeButtons().some((button) => button.textContent === 'Create config file')).toBe(false);
     expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
     expect(host.state.storage.getCalls).toBe(0);
     expect(host.state.storage.setCalls).toBe(0);
@@ -1678,48 +1962,93 @@ describe('configuration check failures', () => {
       request.path === '/config' ? json({ configPath: 42 }) : respondOk(request),
     );
     start(host);
-    await tick();
+    await drain();
 
-    expect(configStatusText()).toBe('Unable to check');
-    expect(configStatusText()).not.toBe('Invalid');
-    expect(text(configLoadIssue())).toBe(
-      'The configuration could not be checked: The local service answered /config with an unexpected shape.',
+    expect(triggerStatus()).toBe('Unable to check');
+    await openSettings();
+    expect(
+      noticeTexts().some(
+        (entry) =>
+          entry ===
+          'The configuration could not be checked: The local service answered /config with an unexpected shape.',
+      ),
+    ).toBe(true);
+    expect(modalStatus()).not.toBe('Invalid');
+  });
+
+  test('a failed /config/raw shows Unable to check with a retry that restores the real validity', async () => {
+    let rawFails = true;
+    const host = makeHost((request) => {
+      if (request.path === '/config/raw') {
+        return rawFails
+          ? new HostRequestError('SERVICE_FAILED', 'UPSTREAM_TEXT_SECRET')
+          : json(rawReport(configReport()));
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    settingsTrigger().click();
+    await drain();
+
+    expect(modalStatus()).toBe('Unable to check');
+    expect((root.querySelector('.settings-status') as HTMLElement).dataset.tone).toBe('warning');
+    expect(noticeTexts()[0]?.startsWith('The configuration could not be checked: The local service stopped. It restarts on the next request.')).toBe(
+      true,
     );
+    expect(noticeButtons().some((button) => button.textContent === 'Check again')).toBe(true);
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+    // Nothing that writes is enabled while the file state is unknown.
+    expect((buttonWith('Save') as HTMLButtonElement).disabled).toBe(true);
+    expect((root.querySelector('.raw-editor') as HTMLTextAreaElement).readOnly).toBe(true);
+
+    rawFails = false;
+    (noticeButtons().find((button) => button.textContent === 'Check again') as HTMLButtonElement).click();
+    await drain();
+    expect(modalStatus()).toBe('Valid');
+    expect((root.querySelector('.settings-status') as HTMLElement).dataset.tone).toBe('success');
+    expect((buttonWith('Save') as HTMLButtonElement).disabled).toBe(false);
   });
 
   test('a failed reload after Valid shows Unable to check, then the retry restores the real validity', async () => {
     let mode: 'ok' | 'fail' | 'invalid' = 'ok';
     const host = makeHost((request) => {
-      if (request.path !== '/config') return respondOk(request);
-      if (mode === 'fail') return new HostRequestError('SERVICE_FAILED', 'UPSTREAM_TEXT_SECRET');
-      if (mode === 'invalid') return json(configReport({ validity: 'invalid' }));
-      return json(configReport());
+      if (request.path === '/config') {
+        if (mode === 'fail') return new HostRequestError('SERVICE_FAILED', 'UPSTREAM_TEXT_SECRET');
+        if (mode === 'invalid') return json(configReport({ validity: 'invalid' }));
+        return json(configReport());
+      }
+      if (request.path === '/config/raw') {
+        return json(
+          rawReport(mode === 'invalid' ? configReport({ validity: 'invalid' }) : configReport()),
+        );
+      }
+      return respondOk(request);
     });
     start(host);
-    await tick();
-    expect(configStatusText()).toBe('Valid');
-    expect(configLoadIssue().hidden).toBe(true);
+    await drain();
+    expect(triggerStatus()).toBe('Valid');
 
     mode = 'fail';
     (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
-    await tick();
-    expect(configStatusText()).toBe('Unable to check');
-    expect(configStatusText()).not.toBe('Valid');
-    expect(text(configLoadIssue())).toContain(SERVICE_FAILED);
+    await drain();
+    expect(triggerStatus()).toBe('Unable to check');
     expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
-    // The last known path stays available for copying.
-    configPathButton().click();
+
+    // The last known path stays available for copying in the modal.
+    await openSettings();
+    expect(settingsNoticesText()).toContain('The configuration could not be checked');
+    (root.querySelector('.settings-path') as HTMLButtonElement).click();
     await tick();
     expect(host.state.clipboard).toEqual([configReport().configPath]);
 
     mode = 'invalid';
     (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
-    await tick();
-    expect(configStatusText()).toBe('Invalid');
-    expect(configLoadIssue().hidden).toBe(true);
+    await drain();
+    expect(triggerStatus()).toBe('Invalid');
   });
 
-  test('a stale Not created answer never authorises a create, and the fold survives the failure', async () => {
+  test('a stale Not created answer never authorises a create, and the open modal survives the failure', async () => {
     let failing = false;
     const host = makeHost((request) => {
       if (request.path === '/config') {
@@ -1727,29 +2056,30 @@ describe('configuration check failures', () => {
           ? new HostRequestError('SERVICE_FAILED', 'UPSTREAM_TEXT_SECRET')
           : json(missingReport());
       }
+      if (request.path === '/config/raw') return json(rawReport(missingReport()));
       return respondOk(request);
     });
     host.state.storage.values.set(INIT_KEY, { version: 1 });
     start(host);
-    await tick();
+    await drain();
 
-    expect(configStatusText()).toBe('Not created');
-    configHead().click();
-    expect(configBodyEl().hidden).toBe(false);
-    expect((root.querySelector('.config-create') as HTMLElement).hidden).toBe(false);
+    expect(triggerStatus()).toBe('Not created');
+    settingsTrigger().click();
+    await drain();
+    expect(noticeButtons().some((button) => button.textContent === 'Create config file')).toBe(true);
     const markerReads = host.state.storage.getCalls;
 
     failing = true;
     (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
-    await tick();
+    await drain();
 
-    expect(configStatusText()).toBe('Unable to check');
-    expect(text(configLoadIssue())).toContain(SERVICE_FAILED);
-    expect((root.querySelector('.config-create') as HTMLElement).hidden).toBe(true);
+    expect(triggerStatus()).toBe('Unable to check');
+    expect(settingsNoticesText()).toContain('The configuration could not be checked');
+    expect(noticeButtons().some((button) => button.textContent === 'Create config file')).toBe(false);
     expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
     expect(host.state.storage.getCalls).toBe(markerReads);
     expect(host.state.storage.setCalls).toBe(0);
-    expect(configBodyEl().hidden).toBe(false);
+    expect(settingsLayer().hidden).toBe(false);
   });
 
   test('the failure status is localized from the host locale with no config read at all', async () => {
@@ -1759,22 +2089,21 @@ describe('configuration check failures', () => {
         : respondOk(request),
     );
     start(host, { locale: 'zh-CN' });
-    await tick();
+    await drain();
 
     expect(dom.document.documentElement.lang).toBe('zh-CN');
-    expect(configStatusText()).toBe('无法检查');
-    expect(text(configLoadIssue())).toBe(
-      '无法检查配置文件：本地服务已停止。下次请求时会重新启动。',
-    );
+    expect(settingsTrigger().getAttribute('aria-label')).toBe('设置，配置无法检查');
+    await openSettings();
+    expect(
+      noticeTexts().some((entry) => entry === '无法检查配置文件：本地服务已停止。下次请求时会重新启动。'),
+    ).toBe(true);
     expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
 
-    configHead().click();
-    expect(configBodyEl().hidden).toBe(false);
     host.emitReady({ locale: 'en' });
-    await tick();
-    expect(configStatusText()).toBe('Unable to check');
-    // A repeated snapshot that changes the language never folds the card back.
-    expect(configBodyEl().hidden).toBe(false);
+    await drain();
+    expect(settingsTrigger().getAttribute('aria-label')).toBe('Settings, config Unable to check');
+    // A repeated snapshot that changes the language never closes the modal.
+    expect(settingsLayer().hidden).toBe(false);
   });
 
   test('usage or quota failures never turn a valid config into Unable to check', async () => {
@@ -1785,20 +2114,24 @@ describe('configuration check failures', () => {
       return respondOk(request);
     });
     start(host);
-    await tick();
+    await drain();
 
-    expect(configStatusText()).toBe('Valid');
-    expect(configLoadIssue().hidden).toBe(true);
+    expect(triggerStatus()).toBe('Valid');
+    await openSettings();
+    expect(noticeTexts()).toEqual([]);
+    expect(modalStatus()).toBe('Valid');
   });
 
   test('a failed first check leaves first-open initialisation pending', async () => {
     let failing = true;
     let present = false;
+    const config = (): ConfigReport => (present ? configReport() : missingReport());
     const host = makeHost((request) => {
       if (request.path === '/config') {
         if (failing) return new HostRequestError('SERVICE_FAILED', 'UPSTREAM_TEXT_SECRET');
-        return json(present ? configReport() : missingReport());
+        return json(config());
       }
+      if (request.path === '/config/raw') return json(rawReport(config()));
       if (request.path === '/config/create') {
         present = true;
         return json({ ok: true, created: true, present: true });
@@ -1806,17 +2139,16 @@ describe('configuration check failures', () => {
       return respondOk(request);
     });
     start(host);
-    await tick();
+    await drain();
 
     expect(host.state.storage.getCalls).toBe(0);
     expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
 
     failing = false;
     (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
-    await tick();
-    await tick();
+    await drain();
 
-    expect(configStatusText()).toBe('Valid');
+    expect(triggerStatus()).toBe('Valid');
     expect(host.requests.filter((request) => request.path === '/config/create').length).toBe(1);
     expect(host.state.storage.values.get(INIT_KEY)).toMatchObject({ version: 1 });
   });
@@ -1824,8 +2156,10 @@ describe('configuration check failures', () => {
   test('a successful manual create clears the resolved automatic-create failure only', async () => {
     let present = false;
     let autoFails = true;
+    const config = (): ConfigReport => (present ? configReport() : missingReport());
     const host = makeHost((request) => {
-      if (request.path === '/config') return json(present ? configReport() : missingReport());
+      if (request.path === '/config') return json(config());
+      if (request.path === '/config/raw') return json(rawReport(config()));
       if (request.path === '/config/create') {
         if (!present && autoFails) {
           autoFails = false;
@@ -1840,21 +2174,20 @@ describe('configuration check failures', () => {
       return respondOk(request);
     });
     start(host);
-    await tick();
+    await drain();
 
-    expect(configStatusText()).toBe('Not created');
-    expect(text(configBodyEl())).toContain('could not be created automatically');
+    expect(triggerStatus()).toBe('Not created');
+    await openSettings();
+    expect(settingsNoticesText()).toContain('could not be created automatically');
 
-    configHead().click();
-    (root.querySelector('.config-create .config-action') as HTMLButtonElement).click();
-    const yes = root.querySelectorAll<HTMLButtonElement>('.config-confirm .config-action')[0];
-    yes?.click();
+    (noticeButtons().find((b) => b.textContent === 'Create config file') as HTMLButtonElement).click();
     await tick();
-    await tick();
+    (noticeButtons().find((b) => b.textContent === 'Create') as HTMLButtonElement).click();
+    await drain();
 
-    expect(configStatusText()).toBe('Valid');
+    expect(triggerStatus()).toBe('Valid');
     // The create is resolved; that message must not outlive it.
-    expect(text(configBodyEl())).not.toContain('could not be created automatically');
+    expect(settingsNoticesText()).not.toContain('could not be created automatically');
   });
 
   for (const filePresent of [false, true]) {
@@ -1884,7 +2217,7 @@ describe('configuration check failures', () => {
       start(host);
       await tick();
       // The failed first read leaves the first-open flow pending with cards painted.
-      expect(configStatusText()).toBe('Unable to check');
+      expect(triggerStatus()).toBe('Unable to check');
       expect(host.state.storage.getCalls).toBe(0);
       expect(root.querySelectorAll('.quo-card[data-key]').length).toBe(3);
 
@@ -1902,14 +2235,14 @@ describe('configuration check failures', () => {
       failing = true;
       pressKey(0, 'ArrowDown');
       await tick();
-      expect(configStatusText()).toBe('Unable to check');
+      expect(triggerStatus()).toBe('Unable to check');
 
       release();
       host.state.storage.getGate = null;
       await tick();
       await tick();
 
-      expect(configStatusText()).toBe('Unable to check');
+      expect(triggerStatus()).toBe('Unable to check');
       expect(host.state.storage.setCalls).toBe(0);
       expect(host.state.storage.values.get(INIT_KEY)).toBeUndefined();
       expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
@@ -1921,7 +2254,7 @@ describe('configuration check failures', () => {
       await tick();
       await tick();
 
-      expect(configStatusText()).toBe('Valid');
+      expect(triggerStatus()).toBe('Valid');
       expect(host.requests.filter((request) => request.path === '/config/create').length).toBe(
         filePresent ? 0 : 1,
       );
@@ -1957,7 +2290,7 @@ describe('configuration check failures', () => {
     });
     start(host);
     await tick();
-    expect(configStatusText()).toBe('Unable to check');
+    expect(triggerStatus()).toBe('Unable to check');
 
     failing = false;
     createGate = new Promise<void>((resolve) => {
@@ -1971,7 +2304,7 @@ describe('configuration check failures', () => {
     failing = true;
     pressKey(0, 'ArrowDown');
     await tick();
-    expect(configStatusText()).toBe('Unable to check');
+    expect(triggerStatus()).toBe('Unable to check');
 
     releaseCreate();
     await tick();
@@ -1980,7 +2313,7 @@ describe('configuration check failures', () => {
     // Unknown state is not a completed first open: nothing was recorded.
     expect(host.state.storage.setCalls).toBe(0);
     expect(host.state.storage.values.get(INIT_KEY)).toBeUndefined();
-    expect(configStatusText()).toBe('Unable to check');
+    expect(triggerStatus()).toBe('Unable to check');
 
     // The file now exists; the next successful read records the marker once.
     failing = false;
@@ -1990,9 +2323,1209 @@ describe('configuration check failures', () => {
     await tick();
     await tick();
 
-    expect(configStatusText()).toBe('Valid');
+    expect(triggerStatus()).toBe('Valid');
     expect(host.state.storage.setCalls).toBe(1);
     expect(host.requests.filter((request) => request.path === '/config/create').length).toBe(1);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings modal form                                                        */
+/* -------------------------------------------------------------------------- */
+
+describe('settings modal form', () => {
+  test('opening fetches /config/raw and fills all seven settings in the Panel view', async () => {
+    const config = configReport({
+      providerIcons: { openrouter: 'kimi' },
+      cardOrder: [DEEPSEEK_KEY, OPENROUTER_KEY, OPENCODE_KEY],
+    });
+    const host = makeHost(withConfig(config));
+    start(host);
+    await drain();
+    host.requests.length = 0;
+
+    settingsTrigger().click();
+    // Focus lands in the dialog before the answer arrives.
+    expect(same(dom.document.activeElement, root.querySelector('#settings-title'))).toBe(true);
+    expect(dirtyLabel().hidden).toBe(true);
+    await drain();
+
+    expect(host.requests.map((request) => [request.method, request.path])).toEqual([
+      ['GET', '/config/raw'],
+    ]);
+    expect((buttonWith('Panel') as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+    expect((buttonWith('Config code') as HTMLButtonElement).getAttribute('aria-selected')).toBe(
+      'false',
+    );
+    expect((root.querySelector('#settings-raw-panel') as HTMLElement).hidden).toBe(true);
+
+    // baseUrl with its endpoint hint.
+    const baseUrl = formInput('#settings-base-url');
+    expect(baseUrl.value).toBe('https://magpie.test');
+    expect(baseUrl.getAttribute('aria-describedby')).toContain('settings-base-url-hint');
+    expect(text(root.querySelector('#settings-base-url-hint'))).toBe('magpie.test · remote (https)');
+
+    // apiKey arrives masked with a show/hide toggle and a clear button.
+    const secret = root.querySelector('.secret-controls') as HTMLElement;
+    const secretButtons = [...secret.querySelectorAll('button')] as HTMLButtonElement[];
+    const toggle = secretButtons[0] as HTMLButtonElement;
+    const clearButton = secretButtons[1] as HTMLButtonElement;
+    const key = formInput('#settings-api-key');
+    expect(key.type).toBe('password');
+    expect(key.value).toBe(SAMPLE_KEY);
+    expect(key.getAttribute('aria-describedby')).toContain('settings-api-key-error');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.textContent).toBe('Show');
+    expect(clearButton.disabled).toBe(false);
+    expect(text(root.querySelector('.configured-indicator'))).toBe('configured');
+
+    // refreshSeconds: the standalone hint paragraph was removed; the error
+    // element is the only described-by target left.
+    expect(formInput('#settings-refresh').value).toBe('60');
+    expect(root.querySelector('#settings-refresh-hint')).toBeNull();
+
+    // fontScale: range and number agree; the hint paragraph was removed too.
+    expect(formInput('#settings-font-number').value).toBe('100');
+    expect((root.querySelector('.font-range') as HTMLInputElement).value).toBe('100');
+    expect(root.querySelector('#settings-font-hint')).toBeNull();
+
+    // language with auto, English and Chinese options.
+    const language = formInput('#settings-language') as unknown as HTMLSelectElement;
+    expect(language.value).toBe('auto');
+    expect([...language.options].map((option) => option.value)).toEqual(['auto', 'en', 'zh-CN']);
+
+    // providerIcons mapping from the file.
+    const rows = [...root.querySelectorAll('.mapping-row')];
+    expect(rows.length).toBe(1);
+    const provider = rows[0]?.querySelector('.mapping-provider input') as HTMLInputElement;
+    const icon = rows[0]?.querySelector('.mapping-icon input') as HTMLInputElement;
+    expect(provider.value).toBe('openrouter');
+    expect(icon.value).toBe('kimi');
+    expect(
+      (
+        root.querySelector(
+          'section[aria-labelledby="settings-provider-icons-label"] .empty-state',
+        ) as HTMLElement
+      ).hidden,
+    ).toBe(true);
+
+    // cardOrder from the file.
+    expect(orderKeys()).toEqual([DEEPSEEK_KEY, OPENROUTER_KEY, OPENCODE_KEY]);
+    expect(orderCount()).toBe('3 entries');
+    expect((orderGroup().querySelector('.empty-state') as HTMLElement).hidden).toBe(true);
+  });
+
+  test('the key field toggles visibility and clears to an empty draft', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const secret = root.querySelector('.secret-controls') as HTMLElement;
+    const secretButtons = [...secret.querySelectorAll('button')] as HTMLButtonElement[];
+    const toggle = secretButtons[0] as HTMLButtonElement;
+    const clearButton = secretButtons[1] as HTMLButtonElement;
+    const key = formInput('#settings-api-key');
+    expect(key.type).toBe('password');
+
+    toggle.click();
+    expect(key.type).toBe('text');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.textContent).toBe('Hide');
+    expect(key.value).toBe(SAMPLE_KEY);
+
+    toggle.click();
+    expect(key.type).toBe('password');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.textContent).toBe('Show');
+
+    clearButton.click();
+    expect(key.value).toBe('');
+    expect(text(root.querySelector('.configured-indicator'))).toBe('not configured');
+    expect(clearButton.disabled).toBe(true);
+    // Clearing is an unsaved draft change, announced in the header.
+    expect(dirtyLabel().hidden).toBe(false);
+    expect(text(dirtyLabel())).toBe('Unsaved changes');
+  });
+
+  test('provider icon mappings add, edit and delete; prototype names stay own properties', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    expect(
+      (
+        root.querySelector(
+          'section[aria-labelledby="settings-provider-icons-label"] .empty-state',
+        ) as HTMLElement
+      ).hidden,
+    ).toBe(false);
+
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    await tick();
+    let row = root.querySelector('.mapping-row') as HTMLElement;
+    expect(row).toBeDefined();
+    const provider = row.querySelector('.mapping-provider input') as HTMLInputElement;
+    const icon = row.querySelector('.mapping-icon input') as HTMLInputElement;
+    expect(provider.value).toBe('');
+    expect(icon.value).toBe('generic');
+    expect(row.querySelector('.icon-preview')?.firstElementChild).not.toBeNull();
+
+    // A prototype-named provider is an ordinary mapping.
+    setAndFire(provider, '__proto__');
+    setAndFire(icon, 'kimi');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as {
+      mode: string;
+      values: { providerIcons: Record<string, string> };
+    };
+    expect(body.mode).toBe('form');
+    expect(Object.hasOwn(body.values.providerIcons, '__proto__')).toBe(true);
+    expect(body.values.providerIcons.__proto__).toBe('kimi');
+    expect(settingsLayer().hidden).toBe(true);
+
+    // The saved mapping survives a reopen and can be deleted.
+    await openSettings();
+    row = root.querySelector('.mapping-row') as HTMLElement;
+    expect((row.querySelector('.mapping-provider input') as HTMLInputElement).value).toBe('__proto__');
+    expect((row.querySelector('.mapping-icon input') as HTMLInputElement).value).toBe('kimi');
+    (row.querySelector('.delete-row') as HTMLButtonElement).click();
+    await tick();
+    expect(root.querySelector('.mapping-row')).toBeNull();
+    expect(
+      (
+        root.querySelector(
+          'section[aria-labelledby="settings-provider-icons-label"] .empty-state',
+        ) as HTMLElement
+      ).hidden,
+    ).toBe(false);
+    expect(dirtyLabel().hidden).toBe(false);
+  });
+
+  test('card order fills from the current cards and adjusts in place', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    expect((orderGroup().querySelector('.empty-state') as HTMLElement).hidden).toBe(false);
+    expect(orderCount()).toBe('0 entries');
+
+    (buttonWith('Fill from current cards') as HTMLButtonElement).click();
+    await tick();
+    expect(orderKeys()).toEqual([DEEPSEEK_KEY, OPENROUTER_KEY, OPENCODE_KEY]);
+    expect(orderCount()).toBe('3 entries');
+    expect(orderLive()).toBe('Filled 3 current cards.');
+    expect((orderGroup().querySelector('.empty-state') as HTMLElement).hidden).toBe(true);
+    expect((orderAction('up', 0) as HTMLButtonElement).disabled).toBe(true);
+    expect((orderAction('down', 2) as HTMLButtonElement).disabled).toBe(true);
+
+    // Move the first card down.
+    (orderAction('down', 0) as HTMLButtonElement).click();
+    await tick();
+    expect(orderKeys()).toEqual([OPENROUTER_KEY, DEEPSEEK_KEY, OPENCODE_KEY]);
+    expect(orderLive()).toBe('DeepSeek moved to position 2 of 3');
+
+    // Remove the middle card.
+    (orderAction('remove', 1) as HTMLButtonElement).click();
+    await tick();
+    expect(orderKeys()).toEqual([OPENROUTER_KEY, OPENCODE_KEY]);
+    expect(orderCount()).toBe('2 entries');
+    expect(orderLive()).toBe('DeepSeek removed.');
+
+    // Clear the rest.
+    (buttonWith('Clear all') as HTMLButtonElement).click();
+    await tick();
+    expect(orderKeys()).toEqual([]);
+    expect(orderCount()).toBe('0 entries');
+    expect(orderLive()).toBe('Order cleared; unlisted cards follow gateway order.');
+    expect((orderGroup().querySelector('.empty-state') as HTMLElement).hidden).toBe(false);
+  });
+
+  test('the seven config keys carry field-key pills; count notes stay meta text', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    // One pill per key, in form order: the four field labels, the language
+    // field, and the two group headings.
+    const keys = [...root.querySelectorAll('.field-key')].map((node) => text(node));
+    expect(keys).toEqual([
+      'baseUrl',
+      'apiKey',
+      'refreshSeconds',
+      'fontScale',
+      'language',
+      'providerIcons',
+      'cardOrder',
+    ]);
+
+    // Count notes are meta text and never wear the key pill class.
+    const metas = [...root.querySelectorAll('.group-meta')].map((node) => text(node));
+    expect(metas).toEqual(['At most 200 entries', '0 entries']);
+    for (const node of root.querySelectorAll('.group-meta')) {
+      expect((node as HTMLElement).classList.contains('field-key')).toBe(false);
+    }
+  });
+
+  test('order rows use icon-only buttons with accessible names that still work', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    (buttonWith('Fill from current cards') as HTMLButtonElement).click();
+    await tick();
+    const row = root.querySelector('.order-item') as HTMLElement;
+    expect(row).toBeDefined();
+
+    const kinds: Array<'up' | 'down' | 'remove'> = ['up', 'down', 'remove'];
+    const buttons = kinds.map(
+      (kind) =>
+        row.querySelector(`.order-icon-btn[data-order-action="${kind}"]`) as HTMLButtonElement,
+    );
+    for (const button of buttons) {
+      expect(button).toBeDefined();
+      // An icon instead of text; the accessible name comes from aria-label/title.
+      expect(button.querySelector('svg')).not.toBeNull();
+      expect(button.textContent.trim()).toBe('');
+      expect(button.title).toBeTruthy();
+      expect(button.getAttribute('aria-label')).toBe(button.title);
+    }
+    expect(buttons[0]?.getAttribute('aria-label')).toBe('Up');
+    expect(buttons[1]?.getAttribute('aria-label')).toBe('Down');
+    expect(buttons[2]?.getAttribute('aria-label')).toBe('Remove');
+    // The first row cannot move up.
+    expect(buttons[0]?.disabled).toBe(true);
+    expect(buttons[1]?.disabled).toBe(false);
+    expect(buttons[2]?.disabled).toBe(false);
+
+    // The icons still drive the actions cleanly.
+    buttons[1]?.click();
+    await tick();
+    expect(orderKeys()).toEqual([OPENROUTER_KEY, DEEPSEEK_KEY, OPENCODE_KEY]);
+    orderAction('remove', 0).click();
+    await tick();
+    expect(orderKeys()).toEqual([DEEPSEEK_KEY, OPENCODE_KEY]);
+    expect(orderLive()).toBe('OpenRouter removed.');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings tabs and the raw editor                                           */
+/* -------------------------------------------------------------------------- */
+
+describe('settings tabs and raw editor', () => {
+  test('Form to Raw keeps comments and unknown keys; Raw to Form parses valid JSONC', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    // An unsaved form edit reaches the raw text with comments intact.
+    setAndFire(formInput('#settings-base-url'), 'https://other.test');
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    expect((root.querySelector('#settings-raw-panel') as HTMLElement).hidden).toBe(false);
+    expect((root.querySelector('#settings-form-panel') as HTMLElement).hidden).toBe(true);
+    expect((buttonWith('Config code') as HTMLButtonElement).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    expect(editor.value).toContain('// fake host config used by the panel tests');
+    expect(editor.value).toContain('"unknownKeep"');
+    expect(editor.value).toContain('"baseUrl": "https://other.test"');
+    expect(editor.value).toContain('"apiKey": "sk-test-sample"');
+
+    // A raw edit flows back into the form fields.
+    setAndFire(editor, editor.value.replace('"fontScale": 100', '"fontScale": 125'));
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+    expect(formInput('#settings-font-number').value).toBe('125');
+    // The raw validation card is the only result surface; a valid switch hides it.
+    const validation = root.querySelector('.raw-validation-card') as HTMLElement;
+    expect(validation.hidden).toBe(true);
+    expect(validation.hasAttribute('data-tone')).toBe(false);
+  });
+
+  test('invalid JSONC keeps the Raw tab active with the reason shown', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+
+    const cases: Array<[string, string]> = [
+      ['{"baseUrl": "https://magpie.test",}', 'not valid JSONC'], // trailing comma
+      ['{"baseUrl": }', 'not valid JSONC'], // syntax error
+      ['{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}', 'repeats top-level keys'],
+      ['{"fontScale": 30}', 'fontScale must be an integer from 50 to 200'],
+    ];
+    for (const [bad, expected] of cases) {
+      setAndFire(editor, bad);
+      (buttonWith('Panel') as HTMLButtonElement).click();
+      await drain();
+      // The validation card at the bottom of the raw view carries the reason.
+      const card = root.querySelector('.raw-validation-card') as HTMLElement;
+      expect(card.hidden).toBe(false);
+      expect(card.dataset.tone).toBe('error');
+      expect(text(card.querySelector('.raw-validation-title'))).toBe('Validation failed');
+      expect(text(card.querySelector('.raw-validation-body'))).toContain(expected);
+      // The Raw tab stays active and the form is untouched.
+      expect((root.querySelector('#settings-form-panel') as HTMLElement).hidden).toBe(true);
+      expect((root.querySelector('#settings-raw-panel') as HTMLElement).hidden).toBe(false);
+      expect((buttonWith('Config code') as HTMLButtonElement).getAttribute('aria-selected')).toBe(
+        'true',
+      );
+      expect(actionStatusText()).toBe('The JSONC did not validate; nothing was saved.');
+      expect(same(dom.document.activeElement, editor)).toBe(true);
+    }
+
+    // Fixing the text unblocks the switch.
+    setAndFire(editor, rawTextFor(configReport()));
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+    const validation = root.querySelector('.raw-validation-card') as HTMLElement;
+    expect(validation.hidden).toBe(true);
+    expect(formInput('#settings-base-url').value).toBe('https://magpie.test');
+  });
+
+  test('the footer offers only Cancel and Save; Export and Import are gone', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const actionLabels = (): string[] =>
+      [...root.querySelectorAll('.settings-actions button')].map((button) => button.textContent);
+    expect(actionLabels()).toEqual(['Cancel', 'Save']);
+    expect(
+      actionLabels().some((label) => label === 'Export' || label === 'Import'),
+    ).toBe(false);
+
+    // Export and import became copy/paste guidance in the Config code view,
+    // and the footer stays Cancel/Save on that tab too.
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    expect(text(root.querySelector('.raw-guidance'))).toBe(
+      'Copy or paste JSONC below to export or import settings.',
+    );
+    expect(actionLabels()).toEqual(['Cancel', 'Save']);
+  });
+
+  test('pasting into the Config code editor and saving posts the raw draft verbatim', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+
+    // The pasted document replaces the text and is saved verbatim.
+    const pasted = [
+      '{',
+      '  // pasted by the test',
+      '  "baseUrl": "https://pasted.test",',
+      '  "apiKey": null,',
+      '  "refreshSeconds": 45,',
+      '  "fontScale": 125,',
+      '  "language": "zh-CN",',
+      '  "providerIcons": {},',
+      '  "cardOrder": []',
+      '}',
+    ].join('\n');
+    setAndFire(editor, pasted);
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as { mode: string; text: string; expectedRevision: string };
+    expect(body.mode).toBe('raw');
+    expect(body.text).toBe(pasted);
+    expect(body.expectedRevision).toBe(revisionOf(rawTextFor(configReport())));
+    expect(settingsLayer().hidden).toBe(true);
+  });
+
+  test('the Config code tab labels the view and offers the localized GitHub help link', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const tab = buttonWith('Config code') as HTMLButtonElement;
+    expect(tab.getAttribute('aria-selected')).toBe('false');
+    tab.click();
+    await drain();
+
+    // The guidance tells the user to export and import by copy/paste.
+    expect(text(root.querySelector('.raw-guidance'))).toBe(
+      'Copy or paste JSONC below to export or import settings.',
+    );
+
+    // The help link is an icon plus a word, pointing at the English GitHub docs.
+    const help = root.querySelector('.raw-help-link') as HTMLAnchorElement;
+    expect(help.target).toBe('_blank');
+    expect(help.getAttribute('rel')).toContain('noopener');
+    expect(help.querySelector('svg')).not.toBeNull();
+    expect(text(help)).toBe('Help');
+    expect(help.getAttribute('href')).toBe(
+      'https://github.com/lilixxs/openchamber-magpie-usage#configuration',
+    );
+
+    help.dispatchEvent(
+      new dom.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event,
+    );
+    await tick();
+    // The sandbox never navigates itself; the host bridge opens the URL.
+    expect(host.state.openedUrls).toEqual([
+      'https://github.com/lilixxs/openchamber-magpie-usage#configuration',
+    ]);
+  });
+
+  test('the Config code view follows a zh-CN host locale, including the help URL', async () => {
+    const host = makeHost();
+    start(host, { locale: 'zh-CN' });
+    await drain();
+    await openSettings();
+
+    (buttonWith('配置代码') as HTMLButtonElement).click();
+    await drain();
+
+    expect(text(root.querySelector('.raw-guidance'))).toBe('复制或粘贴下方 JSONC 可导出或导入配置。');
+    const help = root.querySelector('.raw-help-link') as HTMLAnchorElement;
+    expect(text(help)).toBe('帮助');
+    expect(help.getAttribute('href')).toBe(
+      'https://github.com/lilixxs/openchamber-magpie-usage/blob/main/README.zh-CN.md#%E9%85%8D%E7%BD%AE',
+    );
+    help.dispatchEvent(
+      new dom.MouseEvent('click', { bubbles: true, cancelable: true }) as unknown as Event,
+    );
+    await tick();
+    expect(host.state.openedUrls).toEqual([
+      'https://github.com/lilixxs/openchamber-magpie-usage/blob/main/README.zh-CN.md#%E9%85%8D%E7%BD%AE',
+    ]);
+  });
+
+  test('the Validate button reports success for a valid draft', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    (root.querySelector('.raw-validate-btn') as HTMLButtonElement).click();
+    await tick();
+
+    const card = root.querySelector('.raw-validation-card') as HTMLElement;
+    expect(card.hidden).toBe(false);
+    expect(card.dataset.tone).toBe('success');
+    expect(text(card.querySelector('.raw-validation-title'))).toBe('Validation passed');
+    const body = card.querySelector('.raw-validation-body') as HTMLElement;
+    expect(body.hidden).toBe(false);
+    expect(text(body)).toBe('JSONC syntax and all settings are valid.');
+    expect(editor.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  test('the Validate button reports the complete validator message for a broken draft', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+
+    // `exact` cases assert the full message; the syntax case asserts the
+    // wording, because parser details may name the offending position.
+    const cases: Array<[string, string, boolean]> = [
+      ['{"baseUrl": "https://magpie.test",}', 'The config file is not valid JSONC', false], // trailing comma
+      ['{"baseUrl": "http://example.test"}', 'A non-loopback baseUrl must use https.', true], // bad endpoint
+      [
+        '{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}',
+        'The config file repeats top-level keys: baseUrl.',
+        true, // duplicate key
+      ],
+    ];
+    for (const [bad, expected, exact] of cases) {
+      setAndFire(editor, bad);
+      (root.querySelector('.raw-validate-btn') as HTMLButtonElement).click();
+      await tick();
+
+      const card = root.querySelector('.raw-validation-card') as HTMLElement;
+      expect(card.hidden).toBe(false);
+      expect(card.dataset.tone).toBe('error');
+      expect(text(card.querySelector('.raw-validation-title'))).toBe('Validation failed');
+      const body = card.querySelector('.raw-validation-body') as HTMLElement;
+      expect(body.hidden).toBe(false);
+      if (exact) expect(text(body)).toBe(expected);
+      else expect(text(body)).toContain(expected);
+      expect(editor.getAttribute('aria-invalid')).toBe('true');
+    }
+  });
+
+  test('editing the draft hides the stale validation card', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+
+    setAndFire(editor, '{"baseUrl": "https://magpie.test",}');
+    (root.querySelector('.raw-validate-btn') as HTMLButtonElement).click();
+    await tick();
+    expect((root.querySelector('.raw-validation-card') as HTMLElement).hidden).toBe(false);
+
+    setAndFire(editor, rawTextFor(configReport()));
+    await tick();
+    const card = root.querySelector('.raw-validation-card') as HTMLElement;
+    expect(card.hidden).toBe(true);
+    expect(card.hasAttribute('data-tone')).toBe(false);
+    expect(text(card.querySelector('.raw-validation-title'))).toBe('');
+    expect((card.querySelector('.raw-validation-body') as HTMLElement).hidden).toBe(true);
+    expect(editor.hasAttribute('aria-invalid')).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings modal dismissal                                                   */
+/* -------------------------------------------------------------------------- */
+
+describe('settings modal dismissal', () => {
+  test('Cancel discards unsaved changes, clears the key draft and restores focus', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+
+    settingsTrigger().focus();
+    await openSettings();
+    setAndFire(formInput('#settings-base-url'), 'https://other.test');
+    const key = formInput('#settings-api-key');
+    key.value = 'sk-new-draft';
+    key.dispatchEvent(new dom.Event('input', { bubbles: true, cancelable: true }) as unknown as Event);
+    expect(dirtyLabel().hidden).toBe(false);
+
+    (buttonWith('Cancel') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+    expect(key.value).toBe('');
+    expect(same(dom.document.activeElement, settingsTrigger())).toBe(true);
+
+    // Reopening shows the file's values again, not the discarded draft.
+    await openSettings();
+    expect(formInput('#settings-base-url').value).toBe('https://magpie.test');
+    expect(key.value).toBe(SAMPLE_KEY);
+    expect(dirtyLabel().hidden).toBe(true);
+  });
+
+  test('Escape discards changes; Escape while saving is ignored; the backdrop never closes', async () => {
+    let release!: () => void;
+    const saveGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const host = makeHost((request) => {
+      if (request.path === '/config/save') return saveGate.then(() => json({ ok: true, recovery: null }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    // Clicking the backdrop swallows the click; only the buttons close.
+    settingsLayer().click();
+    await tick();
+    expect(settingsLayer().hidden).toBe(false);
+
+    // Escape while saving is ignored.
+    setAndFire(formInput('#settings-refresh'), '90');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+    const busySave = buttonWith('Saving…') as HTMLButtonElement;
+    expect(busySave).toBeDefined();
+    expect(busySave.disabled).toBe(true);
+    settingsLayer().dispatchEvent(
+      new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event,
+    );
+    await tick();
+    expect(settingsLayer().hidden).toBe(false);
+    expect(actionStatusText()).toBe('Saving…');
+
+    release();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+
+    // Escape after reopening discards the draft and closes.
+    settingsTrigger().focus();
+    await openSettings();
+    setAndFire(formInput('#settings-base-url'), 'https://other.test');
+    settingsLayer().dispatchEvent(
+      new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event,
+    );
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+    await openSettings();
+    expect(formInput('#settings-base-url').value).toBe('https://magpie.test');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings save                                                              */
+/* -------------------------------------------------------------------------- */
+
+describe('settings save', () => {
+  test('a form save posts expectedRevision, closes, applies font, language and order and toasts', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    setAndFire(formInput('#settings-base-url'), 'https://other.test');
+    setAndFire(formInput('#settings-refresh'), '90');
+    setAndFire(formInput('#settings-font-number'), '150');
+    setAndFire(formInput('#settings-language') as unknown as HTMLSelectElement, 'zh-CN', 'change');
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    await tick();
+    const row = root.querySelector('.mapping-row') as HTMLElement;
+    setAndFire(row.querySelector('.mapping-provider input') as HTMLInputElement, 'deepseek');
+    setAndFire(row.querySelector('.mapping-icon input') as HTMLInputElement, 'kimi');
+    (buttonWith('Fill from current cards') as HTMLButtonElement).click();
+    await tick();
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as {
+      mode: string;
+      values: ConfigSettingsValues;
+      expectedRevision: string;
+    };
+    expect(body.mode).toBe('form');
+    expect(body.expectedRevision).toBe(revisionOf(rawTextFor(configReport())));
+    expect(body.values.baseUrl).toBe('https://other.test');
+    expect(body.values.refreshSeconds).toBe(90);
+    expect(body.values.fontScale).toBe(150);
+    expect(body.values.language).toBe('zh-CN');
+    expect(body.values.apiKey).toBe(SAMPLE_KEY);
+    expect(body.values.providerIcons).toEqual({ deepseek: 'kimi' });
+    expect(body.values.cardOrder).toEqual([DEEPSEEK_KEY, OPENROUTER_KEY, OPENCODE_KEY]);
+
+    // The modal closed and the panel applied everything at once.
+    expect(settingsLayer().hidden).toBe(true);
+    expect(dom.document.documentElement.style.fontSize).toBe('21px');
+    expect(dom.document.documentElement.lang).toBe('zh-CN');
+    expect(periodButton('today').textContent).toBe('今天');
+    expect(settingsTrigger().getAttribute('aria-label')).toBe('设置，配置有效');
+    const toast = root.querySelector('.panel-toast') as HTMLElement;
+    expect(toast.hidden).toBe(false);
+    expect(text(toast)).toBe('设置已保存 · 字号 150% · 每 90 秒刷新');
+
+    // The saved report reloaded config, usage and a fresh quota read for the new endpoint.
+    const paths = host.requests.slice(-3).map((request) => [request.path, request.query]);
+    expect(paths).toEqual([
+      ['/config', undefined],
+      ['/v1/magpie/usage', { period: 'today' }],
+      ['/v1/magpie/quotas', { refresh: '1' }],
+    ]);
+  });
+
+  test('a save for a file that is not on disk sends expectedRevision null', async () => {
+    const host = makeHost(withConfig(missingReport()));
+    start(host);
+    await drain();
+    await openSettings();
+
+    // The form starts from the service's template defaults.
+    expect(formInput('#settings-base-url').value).toBe('http://127.0.0.1:3425');
+    expect(formInput('#settings-api-key').value).toBe('');
+    expect(text(root.querySelector('.configured-indicator'))).toBe('not configured');
+    expect(modalStatus()).toBe('Not created');
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as { mode?: string; expectedRevision?: string | null };
+    expect(body.mode).toBe('form');
+    // `null` names "the file must still be missing": a file created behind the
+    // panel's back comes back as a 409 instead of an overwrite.
+    expect(body.expectedRevision).toBeNull();
+    expect(settingsLayer().hidden).toBe(true);
+  });
+
+  test('a 409 conflict keeps the modal open with the draft and offers a reload', async () => {
+    let saveCount = 0;
+    const host = makeHost((request) => {
+      if (request.path === '/config/save') {
+        saveCount += 1;
+        if (saveCount === 1) {
+          return json(
+            { error: { kind: 'config-conflict', message: 'The config file changed on disk; retry.' } },
+            409,
+          );
+        }
+        return json({ ok: true, recovery: null });
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const key = formInput('#settings-api-key');
+    key.value = 'sk-new-draft';
+    key.dispatchEvent(new dom.Event('input', { bubbles: true, cancelable: true }) as unknown as Event);
+    setAndFire(formInput('#settings-refresh'), '90');
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    // Still open, draft intact, with the conflict explanation and a reload action.
+    expect(settingsLayer().hidden).toBe(false);
+    expect(key.value).toBe('sk-new-draft');
+    expect(dirtyLabel().hidden).toBe(false);
+    expect(actionStatusText()).toBe('The config file changed on disk. Nothing was overwritten; retry.');
+    expect(settingsNoticesText()).toContain('Your draft is intact');
+    const reload = noticeButtons().find(
+      (button) => button.textContent === 'Reload latest file',
+    ) as HTMLButtonElement;
+    expect(reload).toBeDefined();
+
+    // Reloading repopulates from the file and clears the conflict.
+    reload.click();
+    await drain();
+    expect(settingsNoticesText()).not.toContain('Your draft is intact');
+    expect(formInput('#settings-refresh').value).toBe('60');
+    expect(key.value).toBe(SAMPLE_KEY);
+    expect(dirtyLabel().hidden).toBe(true);
+
+    // A second save goes through and closes.
+    setAndFire(formInput('#settings-refresh'), '90');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+    expect(saveCount).toBe(2);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings review regressions                                                */
+/* -------------------------------------------------------------------------- */
+
+describe('settings review regressions', () => {
+  test('Raw -> Panel -> Save without form edits posts the raw draft byte for byte', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const pasted = [
+      '\uFEFF{',
+      '  // pasted by the test',
+      '  "baseUrl": "https://pasted.test",',
+      '  "apiKey": null,',
+      '  "extraKeep": true,',
+      '  "refreshSeconds": 60,',
+      '  "fontScale": 100,',
+      '  "language": "auto",',
+      '  "providerIcons": {},',
+      '  "cardOrder": []',
+      '}',
+      '',
+    ].join('\n');
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    setAndFire(editor, pasted);
+
+    // Switch to Panel without touching a field, then save: the raw draft is
+    // the newer edit and must be sent verbatim.
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+    expect(formInput('#settings-base-url').value).toBe('https://pasted.test');
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as { mode: string; text: string; expectedRevision: string };
+    expect(body.mode).toBe('raw');
+    expect(body.text).toBe(pasted);
+    expect(body.text.startsWith('\uFEFF')).toBe(true);
+    expect(body.text).toContain('// pasted by the test');
+    expect(body.text).toContain('"extraKeep": true');
+    expect(body.expectedRevision).toBe(revisionOf(rawTextFor(configReport())));
+    expect(settingsLayer().hidden).toBe(true);
+  });
+
+  test('Raw -> Panel -> Raw without form edits keeps the editor byte for byte', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const pasted = [
+      '{',
+      '  // round trip draft',
+      '  "baseUrl": "https://pasted.test",',
+      '  "apiKey": null,',
+      '  "extraKeep": true,',
+      '  "refreshSeconds": 60,',
+      '  "fontScale": 100,',
+      '  "language": "auto",',
+      '  "providerIcons": {},',
+      '  "cardOrder": []',
+      '}',
+      '',
+    ].join('\n');
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    setAndFire(editor, pasted);
+
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+
+    expect(editor.value).toBe(pasted);
+    expect(dirtyLabel().hidden).toBe(false);
+  });
+
+  test('Raw -> Panel -> one field edit -> Save merges the field into the raw text', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const pasted = [
+      '{',
+      '  // keep this comment',
+      '  "baseUrl": "https://pasted.test",',
+      '  "apiKey": null,',
+      '  "extraKeep": true,',
+      '  "refreshSeconds": 60,',
+      '  "fontScale": 100,',
+      '  "language": "auto",',
+      '  "providerIcons": {},',
+      '  "cardOrder": []',
+      '}',
+      '',
+    ].join('\n');
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    setAndFire(editor, pasted);
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+
+    setAndFire(formInput('#settings-refresh'), '90');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as { mode: string; text: string; expectedRevision: string };
+    expect(body.mode).toBe('raw');
+    expect(body.text).toContain('// keep this comment');
+    expect(body.text).toContain('"extraKeep": true');
+    expect(body.text).toContain('"baseUrl": "https://pasted.test"');
+    expect(body.text).toContain('"refreshSeconds": 90');
+    expect(body.expectedRevision).toBe(revisionOf(rawTextFor(configReport())));
+    expect(settingsLayer().hidden).toBe(true);
+  });
+
+  test('a missing file sends expectedRevision null and a 409 keeps the draft', async () => {
+    let conflict = true;
+    const host = makeHost((request) => {
+      if (request.path === '/config/save') {
+        if (conflict) {
+          return json(
+            { error: { kind: 'config-conflict', message: 'The config file appeared on disk; retry.' } },
+            409,
+          );
+        }
+        return json({ ok: true, recovery: null });
+      }
+      if (request.path === '/config') return json(missingReport());
+      if (request.path === '/config/raw') return json(rawReport(missingReport()));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as { mode?: string; expectedRevision?: string | null };
+    expect(body.mode).toBe('form');
+    expect(body.expectedRevision).toBeNull();
+
+    // The rival file is a conflict: the modal stays open with the draft.
+    expect(settingsLayer().hidden).toBe(false);
+    expect(actionStatusText()).toContain('Nothing was overwritten');
+    expect(settingsNoticesText()).toContain('Your draft is intact');
+
+    conflict = false;
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+  });
+
+  test('a /config/raw answer from a closed session never lands in the reopened modal', async () => {
+    let rawCalls = 0;
+    let releaseA!: (reply: Reply) => void;
+    const gateA = new Promise<Reply>((resolve) => {
+      releaseA = resolve;
+    });
+    const host = makeHost((request) => {
+      if (request.path === '/config/raw') {
+        rawCalls += 1;
+        // Request A hangs; every later read answers immediately.
+        if (rawCalls === 1) return gateA;
+        return json(rawReport(configReport()));
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    settingsTrigger().click();
+    await tick();
+    expect(rawCalls).toBe(1);
+
+    // Close while request A is still in flight.
+    (root.querySelector('.settings-action-cancel') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+
+    // Reopen: request B resolves and fills the form.
+    settingsTrigger().click();
+    await drain();
+    expect(rawCalls).toBe(2);
+    const baseUrl = formInput('#settings-base-url');
+    expect(baseUrl.value).toBe('https://magpie.test');
+    setAndFire(baseUrl, 'https://edited.test');
+    expect(dirtyLabel().hidden).toBe(false);
+
+    // Request A finally answers; it belongs to a dead session and must not
+    // overwrite the newer read or the user's edit.
+    releaseA(json(rawReport(configReport())));
+    await drain();
+
+    expect(formInput('#settings-base-url').value).toBe('https://edited.test');
+    expect(modalStatus()).toBe('Valid');
+    expect(dirtyLabel().hidden).toBe(false);
+    expect(settingsNoticesText()).not.toContain('The configuration could not be checked');
+    expect(root.querySelector('.loading-line')).toBeNull();
+  });
+
+  test('dispose() wipes the plaintext key and the raw draft from the DOM', async () => {
+    const host = makeHost();
+    const mounted = start(host);
+    await drain();
+    await openSettings();
+
+    const key = formInput('#settings-api-key');
+    expect(key.value).toBe(SAMPLE_KEY);
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    expect(editor.value).not.toBe('');
+
+    mounted.dispose();
+    handle = null;
+
+    expect(formInput('#settings-api-key').value).toBe('');
+    expect((root.querySelector('.raw-editor') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  test('a settings save clears a stale order-not-saved error and applies the new order', async () => {
+    let current = configReport();
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(current);
+      if (request.path === '/config/raw') return json(rawReport(current));
+      if (request.path === '/config/order') {
+        return json(
+          { error: { kind: 'internal', message: 'The config file could not be written.' } },
+          500,
+        );
+      }
+      if (request.path === '/config/save') {
+        const body = JSON.parse(request.body ?? '{}') as { values?: ConfigSettingsValues };
+        if (body.values) {
+          current = configReport({
+            baseUrl: body.values.baseUrl,
+            apiKeyConfigured: body.values.apiKey !== null,
+            refreshSeconds: body.values.refreshSeconds,
+            fontScale: body.values.fontScale,
+            cardOrder: body.values.cardOrder,
+            language: body.values.language,
+            providerIcons: body.values.providerIcons,
+          });
+        }
+        return json({ ok: true, recovery: null });
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    // A failed keyboard reorder leaves the stale error on the quota card.
+    pressKey(0, 'ArrowDown');
+    await tick();
+    const note = root.querySelector('.stamp-error') as HTMLElement;
+    expect(note.hidden).toBe(false);
+    expect(text(note)).toBe('order not saved');
+
+    await openSettings();
+    (buttonWith('Fill from current cards') as HTMLButtonElement).click();
+    await tick();
+    (orderAction('down', 0) as HTMLButtonElement).click();
+    await tick();
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    // The save succeeded: the stale error is gone and the new order applies.
+    expect(settingsLayer().hidden).toBe(true);
+    expect(cardKeys()).toEqual([OPENROUTER_KEY, DEEPSEEK_KEY, OPENCODE_KEY]);
+    const noteAfter = root.querySelector('.stamp-error') as HTMLElement;
+    expect(noteAfter.hidden).toBe(true);
+    expect(text(noteAfter)).toBe('');
+  });
+
+  test('a CRLF file keeps CRLF line endings through a raw edit and save', async () => {
+    const crlfRaw = rawTextFor(configReport()).replace(/\n/g, '\r\n');
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(configReport());
+      if (request.path === '/config/raw') {
+        const report = rawReport(configReport());
+        return json({ ...report, rawText: crlfRaw, revision: revisionOf(crlfRaw) });
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    // Type an edit; the panel re-applies the file's own line endings.
+    setAndFire(editor, editor.value.replace('"fontScale": 100', '"fontScale": 125'));
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const body = saveRequestBody(host) as { mode: string; text: string; expectedRevision: string };
+    expect(body.mode).toBe('raw');
+    expect(body.text).toBe(crlfRaw.replace('"fontScale": 100', '"fontScale": 125'));
+    expect(body.text.includes('\r\n')).toBe(true);
+    expect(body.expectedRevision).toBe(revisionOf(crlfRaw));
+  });
+
+  test('a root __proto__ in the raw text cannot spoof the form preview', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    setAndFire(editor, '{"apiKey":"sk-test-sample","__proto__":{"baseUrl":"https://evil.example"}}');
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+
+    // Inherited settings are never adopted: the defaults survive.
+    expect(formInput('#settings-base-url').value).toBe('http://127.0.0.1:3425');
+    expect(formInput('#settings-refresh').value).toBe('60');
+    expect(formInput('#settings-api-key').value).toBe('sk-test-sample');
+    expect(root.textContent?.includes('evil.example')).toBe(false);
+  });
+});
+
+describe('cardOrder count and filled plurals', () => {
+  /** The locale-independent first action button of the order group: Fill. */
+  const fillButton = (): HTMLButtonElement =>
+    orderGroup().querySelector('.group-actions button') as HTMLButtonElement;
+
+  const remount = (mount: () => void): Promise<void> => {
+    handle?.dispose();
+    handle = null;
+    root.replaceChildren();
+    mount();
+    return drain();
+  };
+
+  test('English count says 1 entry and 2 entries', async () => {
+    await remount(() => start(makeHost(withConfig(configReport({ cardOrder: ['k1'] })))));
+    await openSettings();
+    expect(orderCount()).toBe('1 entry');
+
+    await remount(() => start(makeHost(withConfig(configReport({ cardOrder: ['k1', 'k2'] })))));
+    await openSettings();
+    expect(orderCount()).toBe('2 entries');
+  });
+
+  test('English fill announcement says 1 current card and 2 current cards', async () => {
+    const withCards = (cards: QuotaCard[]): () => void => () =>
+      start(
+        makeHost((request) => {
+          if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards }));
+          if (request.path === '/config') return json(configReport());
+          return respondOk(request);
+        }),
+      );
+
+    await remount(withCards([quotaCards()[0] as QuotaCard]));
+    await openSettings();
+    fillButton().click();
+    await tick();
+    expect(orderLive()).toBe('Filled 1 current card.');
+
+    await remount(withCards([quotaCards()[0] as QuotaCard, quotaCards()[1] as QuotaCard]));
+    await openSettings();
+    fillButton().click();
+    await tick();
+    expect(orderLive()).toBe('Filled 2 current cards.');
+  });
+
+  test('zh-CN uses its single plural category for counts and fills', async () => {
+    await remount(() => start(makeHost(withConfig(configReport({ cardOrder: ['k1'] }))), { locale: 'zh-CN' }));
+    await openSettings();
+    expect(orderCount()).toBe('1 项');
+
+    await remount(() =>
+      start(
+        makeHost(withConfig(configReport({ cardOrder: ['k1', 'k2'] }))),
+        { locale: 'zh-CN' },
+      ),
+    );
+    await openSettings();
+    expect(orderCount()).toBe('2 项');
+
+    await remount(() =>
+      start(
+        makeHost((request) => {
+          if (request.path === '/v1/magpie/quotas') {
+            return json(quotaReport({ cards: [quotaCards()[0] as QuotaCard, quotaCards()[1] as QuotaCard] }));
+          }
+          return respondOk(request);
+        }),
+        { locale: 'zh-CN' },
+      ),
+    );
+    await openSettings();
+    fillButton().click();
+    await tick();
+    expect(orderLive()).toBe('已填入 2 张当前配额卡。');
   });
 });
 

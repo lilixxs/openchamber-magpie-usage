@@ -1,5 +1,9 @@
 // The key may live in one place only: the service process, read from the
-// config file. These tests try to catch it anywhere else.
+// config file. These tests try to catch it anywhere else: the `GET /config`
+// answer, the `/v1/magpie/*` answers, captured console output, and the built
+// bundles. The authorized Settings endpoints (`/config/raw`, `/config/save`)
+// do carry the key by design — the panel's own Settings modal needs it — so
+// their omission is asserted by the service tests, not here.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -51,7 +55,10 @@ const walk = (dir: string): string[] => {
   return found;
 };
 
-describe('the API key stays inside the service process', () => {
+describe('the API key stays inside the service process, out of /config, /v1/magpie/*, logs and bundles', () => {
+  // `/config/raw` and `/config/save` are the authorized Settings endpoints and
+  // do carry the key to the panel on purpose; this suite covers every other
+  // surface.
   test('never appears in the /config answer, in logs, or in the built bundles', async () => {
     const gateway = await startGateway(() => ({ status: 200, body: JSON.stringify(usagePayload) }));
     const configPath = writeConfig(tempDir(), { baseUrl: gateway.url, apiKey: SENTINEL });

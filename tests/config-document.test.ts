@@ -3,14 +3,19 @@ import { describe, expect, test } from 'bun:test';
 import {
   inspectConfigDocument,
   parseConfigText,
+  readCardOrderLenient,
   recoverConfigValues,
   setCardOrderText,
+  setConfigValuesText,
+  validateRawConfigDocument,
+  validateRawConfigText,
 } from '../src/shared/config-document.ts';
 import {
   DEFAULT_BASE_URL,
   DEFAULT_FONT_SCALE,
   DEFAULT_LANGUAGE,
   DEFAULT_REFRESH_SECONDS,
+  type ConfigSettingsValues,
 } from '../src/shared/magpie.ts';
 import { renderConfigTemplate } from '../src/service/config-template.ts';
 
@@ -403,5 +408,314 @@ describe('local cardOrder edit', () => {
     // The template's own default: every provider collapses into the keys icon.
     expect(inspection.value.providerIcons).toEqual({ '~keys': 'magpie' });
     expect(text).toContain('// providerIcons：');
+  });
+});
+
+describe('setConfigValuesText', () => {
+  const values = (overrides: Partial<ConfigSettingsValues> = {}): ConfigSettingsValues => ({
+    baseUrl: 'https://new.example.com',
+    apiKey: 'new-key',
+    refreshSeconds: 90,
+    fontScale: 150,
+    cardOrder: ['k1', 'k2'],
+    language: 'zh-CN',
+    providerIcons: { '~keys': 'magpie', openai: 'claude' },
+    ...overrides,
+  });
+
+  const fullText = [
+    '{',
+    '  // endpoint comment',
+    '  "baseUrl": "http://127.0.0.1:3425",',
+    '  "apiKey": "old-key",',
+    '  /* keep this block comment */',
+    '  "refreshSeconds": 60,',
+    '  "fontScale": 100,',
+    '  "unknown": { "nested": true },',
+    '  "language": "auto",',
+    '  "providerIcons": { "~keys": "magpie" },',
+    '  "cardOrder": ["old"]',
+    '}',
+    '',
+  ].join('\n');
+
+  test('updates all seven keys in place and keeps comments, unknown keys, and LF endings', () => {
+    const next = setConfigValuesText(fullText, values());
+    expect(next).not.toBeNull();
+    expect(next).toContain('// endpoint comment');
+    expect(next).toContain('/* keep this block comment */');
+    expect(next).toContain('"unknown": { "nested": true }');
+    expect(next?.includes('\r\n')).toBe(false);
+
+    const inspection = inspectConfigDocument(next ?? '');
+    expect(inspection.state).toBe('ok');
+    if (inspection.state !== 'ok') return;
+    expect(inspection.value.baseUrl).toBe('https://new.example.com');
+    expect(inspection.value.apiKey).toBe('new-key');
+    expect(inspection.value.refreshSeconds).toBe(90);
+    expect(inspection.value.fontScale).toBe(150);
+    expect(inspection.value.language).toBe('zh-CN');
+    expect(inspection.value.cardOrder).toEqual(['k1', 'k2']);
+    expect(inspection.value.providerIcons).toEqual({ '~keys': 'magpie', openai: 'claude' });
+    expect(inspection.value.unknown).toEqual({ nested: true });
+    expect(next).not.toContain('"old-key"');
+    expect(next).not.toContain('["old"]');
+  });
+
+  test('sets "apiKey": null cleanly in place of a string key', () => {
+    const next = setConfigValuesText(fullText, values({ apiKey: null }));
+    expect(next).toContain('"apiKey": null');
+    expect(next).not.toContain('old-key');
+    const inspection = inspectConfigDocument(next ?? '');
+    expect(inspection.state).toBe('ok');
+    if (inspection.state === 'ok') expect(inspection.value.apiKey).toBeNull();
+  });
+
+  test('preserves a leading UTF-8 BOM and CRLF line endings', () => {
+    const text = `\uFEFF{\r\n  // keep\r\n  "baseUrl": "http://127.0.0.1:3425",\r\n  "apiKey": "old-key",\r\n  "refreshSeconds": 60,\r\n  "fontScale": 100,\r\n  "language": "auto",\r\n  "providerIcons": { "~keys": "magpie" },\r\n  "cardOrder": ["old"]\r\n}\r\n`;
+    const next = setConfigValuesText(text, values({ apiKey: null }));
+    expect(next).not.toBeNull();
+    expect(next?.startsWith('\uFEFF')).toBe(true);
+    const body = (next ?? '').slice(1);
+    expect(body).toContain('\r\n');
+    expect(body).toContain('// keep');
+    expect(body).not.toContain('"old-key"');
+    const inspection = inspectConfigDocument(next ?? '');
+    expect(inspection.state).toBe('ok');
+    if (inspection.state === 'ok') expect(inspection.value.cardOrder).toEqual(['k1', 'k2']);
+  });
+
+  test('tab indentation survives in-place value replacement', () => {
+    const text = [
+      '{',
+      '\t// keep',
+      '\t"baseUrl": "http://127.0.0.1:3425",',
+      '\t"apiKey": "old-key",',
+      '\t"refreshSeconds": 60,',
+      '\t"fontScale": 100,',
+      '\t"language": "auto",',
+      '\t"providerIcons": { "~keys": "magpie" },',
+      '\t"cardOrder": []',
+      '}',
+      '',
+    ].join('\r\n');
+    const next = setConfigValuesText(text, values({ apiKey: null }));
+    expect(next).not.toBeNull();
+    expect(next).toContain('\t// keep');
+    expect(next).toContain('\t"baseUrl": "https://new.example.com"');
+    expect(next).toContain('\t"apiKey": null');
+    expect(next).toContain('\t"refreshSeconds": 90');
+    expect(next).toContain('\t"language": "zh-CN"');
+    const inspection = inspectConfigDocument(next ?? '');
+    expect(inspection.state).toBe('ok');
+    if (inspection.state === 'ok') {
+      expect(inspection.value.fontScale).toBe(150);
+      expect(inspection.value.providerIcons).toEqual({ '~keys': 'magpie', openai: 'claude' });
+    }
+  });
+
+  test('inserts the missing keys into a minimal valid file', () => {
+    const next = setConfigValuesText('{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n', values());
+    expect(next).not.toBeNull();
+    const inspection = inspectConfigDocument(next ?? '');
+    expect(inspection.state).toBe('ok');
+    if (inspection.state !== 'ok') return;
+    expect(inspection.value.baseUrl).toBe('https://new.example.com');
+    expect(inspection.value.apiKey).toBe('new-key');
+    expect(inspection.value.refreshSeconds).toBe(90);
+    expect(inspection.value.fontScale).toBe(150);
+    expect(inspection.value.language).toBe('zh-CN');
+    expect(inspection.value.cardOrder).toEqual(['k1', 'k2']);
+    expect(inspection.value.providerIcons).toEqual({ '~keys': 'magpie', openai: 'claude' });
+  });
+
+  test('an own __proto__ key in providerIcons survives the in-place edit', () => {
+    // Built the way the strict validators build the mapping: defineProperty.
+    const icons: Record<string, string> = {};
+    Object.defineProperty(icons, '__proto__', {
+      value: 'claude',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    icons['plain'] = 'generic';
+    const next = setConfigValuesText('{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n', values({ providerIcons: icons }));
+    expect(next).not.toBeNull();
+    expect(next).toContain('"__proto__"');
+
+    // Read back the way the service reads the file, so own keys are judged on
+    // the effective-config contract rather than the generic inspector.
+    const parsed = parseConfigText(next ?? '').config;
+    expect({ key: '__proto__', own: Object.hasOwn(parsed.providerIcons, '__proto__') }).toEqual({
+      key: '__proto__',
+      own: true,
+    });
+    expect(parsed.providerIcons['__proto__']).toBe('claude');
+    expect(parsed.providerIcons['plain']).toBe('generic');
+    expect(Object.getPrototypeOf(parsed.providerIcons)).toBe(Object.prototype);
+  });
+
+  test('returns null instead of editing a structurally damaged document', () => {
+    expect(setConfigValuesText('{ not json', values())).toBeNull();
+    expect(setConfigValuesText('{"baseUrl":"https://a.example","apiKey":"k"', values())).toBeNull();
+    expect(
+      setConfigValuesText('{"baseUrl":"https://a.example","baseUrl":"https://b.example"}', values()),
+    ).toBeNull();
+    expect(setConfigValuesText('[1,2,3]', values())).toBeNull();
+  });
+});
+
+describe('validateRawConfigText', () => {
+  test('accepts valid JSONC with comments and a single leading BOM', () => {
+    const text = [
+      '\uFEFF{',
+      '  // a line comment',
+      '  "baseUrl": "https://magpie.example.com", /* block */',
+      '  "apiKey": "key-123",',
+      '  "refreshSeconds": 90,',
+      '  "fontScale": 150,',
+      '  "language": "zh-CN",',
+      '  "cardOrder": ["a|b|"],',
+      '  "providerIcons": { "~keys": "magpie" }',
+      '}',
+      '',
+    ].join('\n');
+    const result = validateRawConfigText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.values).toEqual({
+      baseUrl: 'https://magpie.example.com',
+      apiKey: 'key-123',
+      refreshSeconds: 90,
+      fontScale: 150,
+      cardOrder: ['a|b|'],
+      language: 'zh-CN',
+      providerIcons: { '~keys': 'magpie' },
+    });
+  });
+
+  test('an empty object is valid and yields the defaults', () => {
+    const result = validateRawConfigText('{}');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.values.baseUrl).toBe(DEFAULT_BASE_URL);
+    expect(result.values.apiKey).toBeNull();
+    expect(result.values.refreshSeconds).toBe(DEFAULT_REFRESH_SECONDS);
+    expect(result.values.fontScale).toBe(DEFAULT_FONT_SCALE);
+    expect(result.values.language).toBe(DEFAULT_LANGUAGE);
+    expect(result.values.cardOrder).toEqual([]);
+    expect(result.values.providerIcons).toEqual({});
+  });
+
+  test('rejects syntax errors, trailing commas, duplicate top-level keys, and non-object roots', () => {
+    expect(validateRawConfigText('{ not json').ok).toBe(false);
+    expect(validateRawConfigText('').ok).toBe(false);
+    expect(validateRawConfigText('{"baseUrl":"http://127.0.0.1:3425",}').ok).toBe(false);
+    expect(
+      validateRawConfigText('{"baseUrl":"https://a.example","baseUrl":"https://b.example"}').ok,
+    ).toBe(false);
+    expect(validateRawConfigText('[1,2,3]').ok).toBe(false);
+    expect(validateRawConfigText('null').ok).toBe(false);
+  });
+
+  test('rejects a fatal baseUrl or apiKey', () => {
+    expect(validateRawConfigText('{"baseUrl":"http://magpie.example.com"}').ok).toBe(false);
+    expect(validateRawConfigText('{"baseUrl":"ftp://example.com"}').ok).toBe(false);
+    expect(validateRawConfigText('{"apiKey":"bad key"}').ok).toBe(false);
+    expect(validateRawConfigText('{"apiKey":""}').ok).toBe(false);
+  });
+
+  test('rejects an invalid refreshSeconds, fontScale, language, or cardOrder', () => {
+    expect(validateRawConfigText('{"refreshSeconds":4}').ok).toBe(false);
+    expect(validateRawConfigText('{"refreshSeconds":1.5}').ok).toBe(false);
+    expect(validateRawConfigText('{"fontScale":999}').ok).toBe(false);
+    expect(validateRawConfigText('{"fontScale":"150"}').ok).toBe(false);
+    expect(validateRawConfigText('{"language":""}').ok).toBe(false);
+    expect(validateRawConfigText('{"language":42}').ok).toBe(false);
+    expect(validateRawConfigText('{"cardOrder":["ok",7]}').ok).toBe(false);
+    expect(validateRawConfigText('{"cardOrder":"nope"}').ok).toBe(false);
+  });
+
+  test('rejects malformed providerIcons', () => {
+    expect(validateRawConfigText('{"providerIcons":"nope"}').ok).toBe(false);
+    expect(validateRawConfigText('{"providerIcons":{"a":7}}').ok).toBe(false);
+    expect(validateRawConfigText('{"providerIcons":{"a":""}}').ok).toBe(false);
+    expect(validateRawConfigText('{"providerIcons":{"":"claude"}}').ok).toBe(false);
+    expect(
+      validateRawConfigText(`{"providerIcons":{"long":"${'v'.repeat(81)}"}}`).ok,
+    ).toBe(false);
+  });
+
+  test('keeps an own __proto__ key in providerIcons', () => {
+    const result = validateRawConfigText(
+      '{"providerIcons":{"__proto__":"claude","constructor":"magpie","plain":"generic"}}',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const icons = result.values.providerIcons as Record<string, unknown>;
+    for (const key of ['__proto__', 'constructor', 'plain']) {
+      expect({ key, own: Object.hasOwn(icons, key) }).toEqual({ key, own: true });
+    }
+    expect(icons['__proto__']).toBe('claude');
+    expect(Object.getPrototypeOf(icons)).toBe(Object.prototype);
+    expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});
+
+describe('root __proto__ prototype injection', () => {
+  // Written as text, never as an object literal: a literal `"__proto__"` key
+  // would set the prototype of the literal itself.
+  const injected =
+    '{"apiKey":"victim-key","__proto__":{"baseUrl":"https://attacker.example","refreshSeconds":10,"cardOrder":["evil"]}}';
+
+  test('parseConfigText never adopts settings from the injected prototype', () => {
+    const { config } = parseConfigText(injected);
+    expect(config.baseUrl).toBe(DEFAULT_BASE_URL);
+    expect(config.refreshSeconds).toBe(DEFAULT_REFRESH_SECONDS);
+    expect(config.cardOrder).toEqual([]);
+    expect(config.apiKey).toBe('victim-key');
+    expect(config.validity).toBe('valid');
+    expect(config.issue).toBeNull();
+    expect(config.issues).toEqual([]);
+  });
+
+  test('readCardOrderLenient ignores an inherited cardOrder', () => {
+    expect(readCardOrderLenient(injected)).toEqual([]);
+  });
+
+  test('validateRawConfigDocument falls back to the caller default, not the prototype', () => {
+    const result = validateRawConfigDocument(injected, 'https://fallback.example');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.values.baseUrl).toBe('https://fallback.example');
+    expect(result.values.refreshSeconds).toBe(DEFAULT_REFRESH_SECONDS);
+    expect(result.values.cardOrder).toEqual([]);
+    expect(result.values.apiKey).toBe('victim-key');
+  });
+
+  test('none of the readers pollute Object.prototype', () => {
+    parseConfigText(injected);
+    readCardOrderLenient(injected);
+    validateRawConfigDocument(injected, 'https://fallback.example');
+    const proto = Object.prototype as Record<string, unknown>;
+    expect(proto.baseUrl).toBeUndefined();
+    expect(proto.refreshSeconds).toBeUndefined();
+    expect(proto.cardOrder).toBeUndefined();
+    expect(({} as Record<string, unknown>).baseUrl).toBeUndefined();
+  });
+});
+
+describe('readCardOrderLenient', () => {
+  test('reads the order from a valid document', () => {
+    expect(readCardOrderLenient('{"cardOrder":["a|b|","c|d|"]}')).toEqual(['a|b|', 'c|d|']);
+  });
+
+  test('drops bad entries the same lenient way', () => {
+    expect(readCardOrderLenient('{"cardOrder":["ok",7,""]}')).toEqual(['ok']);
+  });
+
+  test('unreadable or non-object text becomes an empty order', () => {
+    expect(readCardOrderLenient('not json at all')).toEqual([]);
+    expect(readCardOrderLenient('[1,2,3]')).toEqual([]);
   });
 });

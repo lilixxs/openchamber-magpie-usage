@@ -165,6 +165,45 @@ export type ConfigReport = {
   issues: ConfigFieldIssue[];
 };
 
+/**
+ * The seven editable settings as the Settings modal submits them in form mode.
+ * Unlike {@link ConfigReport}, this carries the key itself and only exists on
+ * the service-to-panel `/config/raw`/`/config/save` paths; it is never part of
+ * `GET /config`.
+ */
+export type ConfigSettingsValues = {
+  baseUrl: string;
+  apiKey: string | null;
+  refreshSeconds: number;
+  fontScale: number;
+  cardOrder: string[];
+  language: string;
+  providerIcons: Record<string, string>;
+};
+
+/**
+ * `GET /config/raw`: the current file text plus the same seven values in a
+ * shape the Settings modal can populate a form with. `fromFile` is false when
+ * the file is missing or unreadable, so the panel can warn before a raw save.
+ */
+export type ConfigRawReport = {
+  configPath: string;
+  present: boolean;
+  validity: ConfigValidity;
+  issue: ConfigIssue | null;
+  issues: ConfigFieldIssue[];
+  recovery: ConfigRecovery | null;
+  rawText: string;
+  fromFile: boolean;
+  /**
+   * SHA-256 hex digest of `rawText` when it came from the file; `null` when the
+   * file is missing or unreadable, so a save can name the exact snapshot it
+   * read without shipping the text itself as a precondition.
+   */
+  revision: string | null;
+  values: ConfigSettingsValues;
+};
+
 export const fallbackConfig = (): ServiceConfig => ({
   baseUrl: DEFAULT_BASE_URL,
   host: '127.0.0.1:3425',
@@ -373,6 +412,101 @@ export const parseCardOrderDetailed = (value: unknown): CardOrderParse => {
 
 export const parseCardOrder = (value: unknown): string[] => parseCardOrderDetailed(value).order;
 
+/**
+ * Strict validation for a form-mode save. Unlike the lenient file readers,
+ * every rejected value aborts the save with a message the Settings modal can
+ * show; nothing is silently dropped and the caller never guesses a default.
+ *
+ * `providerIcons` is rebuilt on a fresh `{}` with `defineProperty`, so own
+ * `__proto__`, `constructor`, and `prototype` names stay ordinary mappings
+ * instead of reaching the prototype chain.
+ */
+export const validateConfigSettingsValues = (
+  raw: unknown,
+): { ok: true; value: ConfigSettingsValues } | { ok: false; message: string } => {
+  if (!isRecord(raw)) return { ok: false, message: 'The settings must be a JSON object.' };
+
+  if (typeof raw.baseUrl !== 'string') return { ok: false, message: 'baseUrl must be a string.' };
+  const baseUrl = normaliseBaseUrl(raw.baseUrl);
+  if (!baseUrl.ok) return { ok: false, message: baseUrl.message };
+
+  const apiKey = parseApiKeyValue(raw.apiKey);
+  if (!apiKey.ok) return { ok: false, message: apiKey.message };
+
+  const refreshSeconds = parseRefreshSecondsValue(raw.refreshSeconds);
+  if (!refreshSeconds.ok) return { ok: false, message: refreshSeconds.message };
+
+  const fontScale = parseFontScaleValue(raw.fontScale);
+  if (!fontScale.ok) return { ok: false, message: fontScale.message };
+
+  const language = parseLanguageValue(raw.language);
+  if (!language.ok) return { ok: false, message: language.message };
+
+  let cardOrder: string[] = [];
+  if (raw.cardOrder !== undefined) {
+    if (!Array.isArray(raw.cardOrder)) {
+      return { ok: false, message: 'cardOrder must be an array of strings.' };
+    }
+    if (raw.cardOrder.length > MAX_CARD_ORDER) {
+      return { ok: false, message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.` };
+    }
+    for (const entry of raw.cardOrder) {
+      if (typeof entry !== 'string' || entry.length === 0 || entry.length > MAX_CARD_ORDER_KEY) {
+        return {
+          ok: false,
+          message: `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters.`,
+        };
+      }
+      cardOrder.push(entry);
+    }
+  }
+
+  const providerIcons: Record<string, string> = {};
+  if (raw.providerIcons !== undefined) {
+    if (!isRecord(raw.providerIcons)) {
+      return { ok: false, message: 'providerIcons must be a JSON object.' };
+    }
+    const names = Object.keys(raw.providerIcons);
+    if (names.length > MAX_PROVIDER_ICONS) {
+      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
+    }
+    for (const name of names) {
+      if (name.length === 0 || name.length > MAX_PROVIDER_ICON_LENGTH) {
+        return {
+          ok: false,
+          message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+        };
+      }
+      const value = raw.providerIcons[name];
+      if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PROVIDER_ICON_LENGTH) {
+        return {
+          ok: false,
+          message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+        };
+      }
+      Object.defineProperty(providerIcons, name, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    value: {
+      baseUrl: baseUrl.baseUrl,
+      apiKey: apiKey.value,
+      refreshSeconds: refreshSeconds.value,
+      fontScale: fontScale.value,
+      language: language.value,
+      cardOrder,
+      providerIcons,
+    },
+  };
+};
+
 export type ConfigObjectParse =
   | { ok: true; config: ServiceConfig; issues: ConfigFieldIssue[] }
   | { ok: false; field: ConfigField; message: string };
@@ -382,27 +516,36 @@ export type ConfigObjectParse =
  * interval errors fall back to the whole default config; `fontScale`,
  * `language`, `cardOrder`, and `providerIcons` are lenient and never degrade
  * the endpoint.
+ *
+ * Every field is read through `Object.hasOwn`. jsonc-parser materialises an
+ * object with `obj[key] = value`, so a root-level `"__proto__"` property
+ * replaces the object's prototype; an inherited `baseUrl` or `apiKey` must
+ * never be mistaken for a configured one.
  */
 export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectParse => {
+  const own = (key: string): unknown => (Object.hasOwn(value, key) ? value[key] : undefined);
+
   let baseUrl = DEFAULT_BASE_URL;
   let host = '127.0.0.1:3425';
   let loopback = true;
 
-  if (value.baseUrl !== undefined) {
-    if (typeof value.baseUrl !== 'string') return { ok: false, field: 'baseUrl', message: 'baseUrl must be a string.' };
-    const parsed = normaliseBaseUrl(value.baseUrl);
+  const rawBaseUrl = own('baseUrl');
+  if (rawBaseUrl !== undefined) {
+    if (typeof rawBaseUrl !== 'string') return { ok: false, field: 'baseUrl', message: 'baseUrl must be a string.' };
+    const parsed = normaliseBaseUrl(rawBaseUrl);
     if (!parsed.ok) return { ok: false, field: 'baseUrl', message: parsed.message };
     baseUrl = parsed.baseUrl;
     host = parsed.host;
     loopback = parsed.loopback;
   }
 
-  const apiKeyResult = parseApiKeyValue(value.apiKey);
+  const apiKeyResult = parseApiKeyValue(own('apiKey'));
   if (!apiKeyResult.ok) return { ok: false, field: 'apiKey', message: apiKeyResult.message };
 
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
-  if (value.refreshSeconds !== undefined) {
-    const parsed = parseRefreshSecondsValue(value.refreshSeconds);
+  const rawRefreshSeconds = own('refreshSeconds');
+  if (rawRefreshSeconds !== undefined) {
+    const parsed = parseRefreshSecondsValue(rawRefreshSeconds);
     if (!parsed.ok) return { ok: false, field: 'refreshSeconds', message: parsed.message };
     refreshSeconds = parsed.value;
   }
@@ -412,8 +555,9 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
   // A bad type scale is cosmetic: keep the endpoint and key and fall back to 100.
   let fontScale = DEFAULT_FONT_SCALE;
   let fontScaleInvalid = false;
-  if (value.fontScale !== undefined) {
-    const parsed = parseFontScaleValue(value.fontScale);
+  const rawFontScale = own('fontScale');
+  if (rawFontScale !== undefined) {
+    const parsed = parseFontScaleValue(rawFontScale);
     if (parsed.ok) {
       fontScale = parsed.value;
     } else {
@@ -427,8 +571,9 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
   // exists; the panel checks it against the locale registry.
   let language = DEFAULT_LANGUAGE;
   let languageInvalid = false;
-  if (value.language !== undefined) {
-    const parsed = parseLanguageValue(value.language);
+  const rawLanguage = own('language');
+  if (rawLanguage !== undefined) {
+    const parsed = parseLanguageValue(rawLanguage);
     if (parsed.ok) language = parsed.value;
     else {
       languageInvalid = true;
@@ -436,14 +581,14 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
     }
   }
 
-  const cardOrder = parseCardOrderDetailed(value.cardOrder);
+  const cardOrder = parseCardOrderDetailed(own('cardOrder'));
   if (cardOrder.invalid) {
     issues.push({ field: 'cardOrder', kind: 'invalid', message: cardOrder.message ?? 'cardOrder is invalid.' });
   }
 
   // Cosmetic and panel-filtered: bad entries are dropped, unknown icon names
   // are ignored by the panel, and this never changes `validity`.
-  const providerIcons = parseProviderIcons(value.providerIcons);
+  const providerIcons = parseProviderIcons(own('providerIcons'));
 
   return {
     ok: true,
