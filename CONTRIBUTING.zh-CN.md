@@ -68,7 +68,7 @@ bun run icons:sync     # 从 yetone/magpie main 强制同步图标（--force）
 }
 ```
 
-它是面板对 OpenChamber 界面字号设置的手动等价物。宿主不会把该百分比传给 guest 帧：SDK 2.5.1 的 `HostReadyContext` 只带 font、mono 与 radius，`applyHostReady` 给 guest 根写 `0.875rem`，面板随后在每次 `onReady` 后按缩放值覆盖。因此设置弹窗会显示当前 `fontScale` 百分比，并提示用户把 `fontScale` 设成与 OpenChamber 相同的百分比。
+它是面板对 OpenChamber 界面字号设置的手动等价物：SDK 2.5.1 的 `HostReadyContext` 只传 font、mono 与 radius，`applyHostReady` 给 guest 根写 `0.875rem`，面板随后在每次 `onReady` 后按缩放值覆盖；设置弹窗直接通过滑块与数字输入框调整 `fontScale` 百分比。
 
 契约：
 
@@ -177,37 +177,33 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 - 2026-11-09 图标轮（主控提供）：`bun install --frozen-lockfile` 与 `bun run build` 均 exit 0（锁文件未变、两份产物已构建）；Node 22.23.4 把磁盘服务产物复制到无 `node_modules` 的隔离目录，用临时新配置（不读真实用户文件、不用真实密钥）验证创建、`/config` 与配额均为 200、15 张卡：生成映射自动命中 9 卡 + 新模板 `~keys` 1 卡，5 个自定义渠道（ai-studio、gemini-web、our-free-model、openai-mm、corecode）回退 `generic`。这不是真实宿主外观验证。同轮把该隔离服务经真实 HTTP 桥接到 happy-dom 挂载的当前 `mountPanel`（fake `host.serviceRequest`）：15 个 DOM 卡与 `data-logo` 均与解析结果一致、没有外链 `img`，exit 0；两份产物重复构建哈希一致。这仍不是 Electron/OpenChamber 真实宿主，也不是像素验证，截图未动。正式 `bun run check`（未绕过 preload）exit 0：394 通过、0 失败、4312 断言、15 个文件，顺序 typecheck → build → test（日志：主控 `temp/check-full.txt`）；随后 `bun run build` exit 0，`panel/main.js` 537,505 字节、SHA-256 `FC0EA237A246FC084E5500B7751B4B6EAC40F2C3DA2D4A4B8361C8372156D22F`，`service/main.js` 80,202 字节、SHA-256 `B2EED0ED29E0BDD20304D576D7732D80080E9EC6AE13566D82FC3B2A029CCA62`，与前一次构建字节相同；`git diff --check` exit 0；生成物 source sha 仍为 `4436b7d98f7abd0ca1b54d76ef1c7afc87367531`（以生成物为准）。另有正式单文件 `bun test tests/config.test.ts` 49 通过 0 失败，以及隔离副本断网 + git 不可用下 preload 1 通过 1 警告、两生成物与 `panel/main.js` 字节不变的回退证据。
 
 - 设置弹窗与 `/config/raw`、`/config/save` 早期轮次（历史记录）：`bun run check`（typecheck → build → test）全绿，16 个文件共 490 个测试通过、0 失败；`panel/main.js` 为 903,024 字节（在 `tests/panel-bundle.test.ts` 断言的 `900 * 1024` = 921,600 字节上限内），`service/main.js` 为 111,908 字节。
-- 设置弹窗精简与 `1.0.0` 发布检查（**配置代码** 标签页、GitHub **帮助** 链接、**校验** 按钮与底部校验结果卡片、7 项键名气泡、`cardOrder` 图标按钮、底部仅保留 **保存** / **取消**，以及 `fontScale` 数字输入框内边距/列宽修复）：`bun run check`（typecheck → build → test）全绿，16 个文件共 497 个测试通过、0 失败（6,405 次断言）；`src/shared/provider-icons.generated.ts` 的 `SOURCE_SHA` 为 `7b380b6340f5ca85e9ea520bac405b145ecf7ef1`（精确值以生成物头部为准），`panel/main.js` 为 901,508 字节（在 `900 * 1024` = 921,600 字节上限内），`service/main.js` 为 111,908 字节。
+- 设置弹窗精简与 `1.0.0` 文档/图标同步检查：**配置代码** 标签页、GitHub **帮助** 链接、**校验** 按钮与底部校验结果卡片、7 项键名气泡、`cardOrder` 图标按钮、底部仅保留 **保存** / **取消**，以及精简后中英文文档检查；`bun run check`（typecheck → build → test）全绿，16 个文件共 497 个测试通过、0 失败（6,398 次断言）；`src/shared/provider-icons.generated.ts` 的 `SOURCE_SHA` 为 `003ea565e1e3097cc60c3c581a3c295c1b640778`（精确值以生成物头部为准），`panel/main.js` 为 899,221 字节（在 `900 * 1024` = 921,600 字节上限内），`service/main.js` 为 111,908 字节。
+- 配置与设置截图更新（`docs/images/` 现共 28 张，覆盖全部 8 组）：`config-openchamber.png`、`settings-panel-openchamber.png`、`settings-order-openchamber.png`、`settings-code-valid-openchamber.png`、`settings-code-error-openchamber.png` 与 `config-english-openchamber.png` 均基于已构建的 `panel/main.js` 与 `service/main.js` 在本地 Playwright + Edge 夹具（假宿主桥接与假网关）中渲染截取，`configPath` 已用不可逆实心黑条遮盖。
 
 未验证：
 
-- `docs/images/` 里的大部分截图拍摄于 `fontScale`（旧 12px 设计尺寸）与 0.3.1 之前。Command Code 额度卡对、排序对与折叠列表已在 0.4.0 上重拍；其余功能组仍需重拍。
-- Electron 右侧栏外壳与权限批准对话框：截图使用真实安装的扩展在 OpenChamber 界面中运行，但宿主窗口外壳被裁掉。
-- 完整 `--oc-*` 主题矩阵：截图中的面板是浅色主题；深色宿主主题未逐一对比。
-- 其他 magpie 版本的窗口命名与 `pool` 字段：折叠规则只认 `(High|Low|Medium)`，且只作用于有 pool 的窗口。
-- 上游 `kept=1` 在其他 magpie 版本下的语义；本机返回空列表。
-- 没有针对当前构建做过真实宿主安装：JSONC 文件、顶部设置齿轮与设置弹窗、首开自动创建、复制路径按钮、409 `config-conflict` 路径与原地重建，都只由自动化测试（`tests/config-document.test.ts`、`tests/service.test.ts`、`tests/panel-host.test.ts`，配合 fake host、happy-dom 与本地真实 HTTP）覆盖。当前构建没有做过真实 Electron 宿主安装与右侧栏像素检查。
-- 配置读取失败时的 `Unable to check`/「无法检查」状态、`config.loadFailed` 提示与成功重试恢复，只由 `tests/panel-host.test.ts` 的 fake host 覆盖；真实 Electron 宿主下尚未验证。
-- `docs/images/` 里的配置/语言截图仍拍摄于旧版底部折叠配置卡时期，早于本次设置弹窗改动，待重截。
-- 跨进程写入竞态：写入在单个服务进程内串行，发布前会重读文件，但另一个进程在这次读取与 `rename` 之间写入的情况无法由测试套件排除。
-- 图标同步契约与 `providerIcons` 尚未在真实宿主下验证：Node 22 隔离验证只覆盖服务产物层，右侧栏像素外观与真实宿主交互仍未做；本轮没有重截 `docs/images/`，截图仍早于本次改动。
-- Windows 上真实构建的超时行为，以及服务跨进程写入在 crash 时的原子性：未知，未验证。
-- 图标同步的未解决风险：锁崩溃后 PID 被无关活进程复用可能让 `.cache/magpie-icons/` 锁持续 locked，需要确认无同步进程后人工清理被忽略的缓存锁；stale 锁的跨进程抢占存在极窄竞态，未绝对证明；codeload 快照没有压缩/解压体积硬上限（可能内存压力），pax 头 sha 依赖格式，格式无法证明时安全保留旧生成物。
+- `docs/images/` 中其余早期截图（用量、趋势、DeepSeek/自定义余额、错误卡等）仍早于 `fontScale` 与 `0.3.1` 拍摄；配置与设置组 6 张截图已基于 `1.0.0` 构建在本地 Playwright 浏览器夹具（假宿主桥接与假网关）中重截。
+- 真实 Electron 右侧栏外壳、权限批准弹窗、`--oc-*` 深色主题矩阵与 `1.0.0` 实机交互未做全量实机检查。
+- 其他 magpie 版本的窗口命名与 `kept=1` 语义、Windows 超时行为、以及跨进程同时写入（读取与 `rename` 之间）的竞态未验证。
+- 图标同步的未解决风险：锁崩溃后 PID 被无关活进程复用可能让 `.cache/magpie-icons/` 锁持续 locked（确认无同步进程后手动清理）；codeload 快照无压缩/解压硬上限，pax 头 sha 格式不可证时安全保留旧生成物。
 
 ## 调试
 
-没有开发服务器。实际循环是：构建，把目录作为本地扩展安装，打开面板，打开顶部设置弹窗并查看服务状态徽章。设置弹窗显示配置路径、文件有效性、7 项设置的当前值与原文件 JSONC、配置问题，以及重建后的恢复详情（哪些字段被恢复、哪些回退默认）。错误卡显示服务给出的类别、状态码与端点。
+没有开发服务器，调试循环为：构建 → 作为本地扩展安装目录 → 打开面板与设置弹窗查看状态。
 
-常用检查：
+常用命令与接口：
 
-- `bun test tests/service.test.ts` 检查服务契约。
-- `bun test tests/service-bundle.test.ts` 检查磁盘上的 `service/main.js` 能被真实 Node 启动（需要 `PATH` 中有 Node）。
-- `bun test tests/panel-host.test.ts` 检查面板到宿主的桥接。
-- `GET /health` 返回 `{ ok, name, apiVersion }`。服务只绑 `127.0.0.1`，要求 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`。如果必须探测运行中的服务，使用环境里的宿主 token；不要把 token 粘进 issue、日志或提交。
-- `GET /config` 回报 `configPath`、`baseUrl`、`host`、`loopback`、`language`、`languageInvalid`、`providerIcons`、`cardOrder`、`cardOrderInvalid`、`fontScale`、`fontScaleInvalid`、`refreshSeconds`、`recovery`、`source`、`present`、`validity`、`issue`、`issues`，以及 `apiKeyConfigured`（布尔值，绝不是密钥）。`GET /config/raw` 为授权设置接口，返回 `rawText`、`revision` 与含 `apiKey` 的 `values`。写路由是 `POST /config/create`、`POST /config/order` 与 `POST /config/save`（256 KiB 上限）；其他方法/路径组合一律 405 或 404。
-- 上游网关是环回地址时可直接探测：`GET http://127.0.0.1:3425/v1/magpie/usage?period=today` 与 `GET http://127.0.0.1:3425/v1/magpie/quotas`。
+- `bun test tests/service.test.ts`：检查服务契约。
+- `bun test tests/service-bundle.test.ts`：检查磁盘 `service/main.js` 可由真实 Node 启动。
+- `bun test tests/panel-host.test.ts`：检查面板与宿主桥接及设置弹窗行为。
+- 服务端点（仅绑 `127.0.0.1`，需 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`）：
+  - `GET /health`：返回 `{ ok, name, apiVersion }`。
+  - `GET /config`：返回当前配置、`validity`、`issues`、`recovery` 与 `apiKeyConfigured`（绝不返回密钥）。
+  - `GET /config/raw`：返回 `rawText`、`revision` 与含 `apiKey` 的 `values`。
+  - `POST /config/create`、`POST /config/order`、`POST /config/save`（`256 KiB` 上限）；其余组合返回 `404` / `405`。
+- 环回上游可直接探测：`GET http://127.0.0.1:3425/v1/magpie/usage?period=today` 与 `/v1/magpie/quotas`。
 
-服务每个请求都重读 `config.jsonc`，改好文件即可生效，不用重启。语言改动在下一轮面板刷新（默认 60 秒）生效。服务不记录 token；不要破坏这一点。
+服务每个请求重读 `config.jsonc`；勿在日志、issue 或提交中粘贴 token 或密钥。
 
 ## 安装、版本、CI
 
@@ -237,7 +233,7 @@ git diff --exit-code -- panel/main.js service/main.js
 规则：
 
 - 只用本机的真实截图。不要用示意图、mockup、旧图或无关截图。
-- 覆盖 8 组：安装入口、用量汇总、趋势、额度卡（套餐卡与折叠列表）、余额卡、错误卡、排序、配置与语言。
+- 覆盖 8 组（共 28 张）：安装入口、用量汇总、趋势、额度卡（套餐卡与折叠列表）、余额卡、错误卡、排序、配置与语言（含右上角设置入口、面板配置页、配置代码校验通过/失败、保存后英文生效态及桌面端对比）。
 - Magpie 桌面端有同一界面时，必须两应用并排：同一功能，尽量同一周期/供应商。确实没有对应界面时，只截 OpenChamber，并在图注说明。
 - 裁到相关面板、卡片或设置页。不要带无关项目、会话、终端或桌面。
 - 邮箱、账户 ID、API key 片段、本机绝对路径等个人信息用不可逆的实心色块或像素化去掉。不要用可逆效果或假占位。

@@ -54,7 +54,7 @@ The panel uses the host font stack: `--oc-font` and `--oc-mono` come from OpenCh
 }
 ```
 
-It is the panel's manual equivalent of OpenChamber's interface font-size setting. The host does not pass that percentage to guest frames: SDK 2.5.1's `HostReadyContext` carries font, mono, and radius only, and `applyHostReady` writes `0.875rem` on the guest root, which the panel then overrides with the scaled size after every `onReady`. The Settings dialog therefore shows the active `fontScale` percentage and a note telling the user to set `fontScale` to the same percentage as OpenChamber.
+It is the panel's manual equivalent of OpenChamber's interface font-size setting: SDK 2.5.1's `HostReadyContext` carries font, mono, and radius only, and `applyHostReady` writes `0.875rem` on the guest root, which the panel overrides with the scaled size after every `onReady`. The Settings dialog adjusts `fontScale` directly via a slider and numeric input.
 
 Contract:
 
@@ -162,36 +162,32 @@ The record behind the README's behaviour and screenshot claims. Verified on 2026
 - The same fix was also checked against the real loopback Magpie gateway (`127.0.0.1:3425`) using the built service under Node 22.23.4 in a disposable directory: `/config`, usage, and quotas returned 200; quotas returned 14 cards. This probe used neither the user's config nor a real key. It does not verify installation in OpenChamber or sidebar appearance.
 
 - Earlier Settings modal and `/config/raw` / `/config/save` round (historical): `bun run check` (typecheck → build → test) passed with 490 pass / 0 fail across 16 files; `panel/main.js` was 903,024 bytes (within the `900 * 1024` = 921,600-byte cap asserted by `tests/panel-bundle.test.ts`), and `service/main.js` was 111,908 bytes.
-- Settings modal and `1.0.0` release check (`Config code` tab, `Help` GitHub link, `Validate` button with bottom validation card, pill key badges, `cardOrder` icon buttons, Save/Cancel footer only, and `fontScale` numeric input width/padding fix): `bun run check` (typecheck → build → test) passed with 497 pass / 0 fail across 16 files (`6,405` expectations); `SOURCE_SHA` in `src/shared/provider-icons.generated.ts` is `7b380b6340f5ca85e9ea520bac405b145ecf7ef1` (the generated file header remains the source of truth), `panel/main.js` is 901,508 bytes (within the `900 * 1024` = 921,600-byte cap), and `service/main.js` is 111,908 bytes.
+- Settings modal and `1.0.0` docs/icon-sync check (`Config code` tab, `Help` GitHub link, `Validate` button with bottom validation card, pill key badges, `cardOrder` icon buttons, Save/Cancel footer only, and streamlined docs): `bun run check` (typecheck → build → test) passed with 497 pass / 0 fail across 16 files (`6,398` expectations); `SOURCE_SHA` in `src/shared/provider-icons.generated.ts` is `003ea565e1e3097cc60c3c581a3c295c1b640778` (the generated file header remains the source of truth), `panel/main.js` is 899,221 bytes (within the `900 * 1024` = 921,600-byte cap), and `service/main.js` is 111,908 bytes.
+- Settings/configuration screenshots (`docs/images/` now contains 28 images across 8 groups): `config-openchamber.png`, `settings-panel-openchamber.png`, `settings-order-openchamber.png`, `settings-code-valid-openchamber.png`, `settings-code-error-openchamber.png`, and `config-english-openchamber.png` were captured against the built `panel/main.js` and `service/main.js` in a local Playwright + Edge harness with a fake host bridge and fake gateway, with `configPath` irreversibly blacked out by solid fills.
 
 Not verified:
 
-- Most screenshots in `docs/images/` were captured before `fontScale` (at the old 12px design size) and before 0.3.1. The Command Code quota pair, the ordering pair, and the collapsed list were re-captured on 0.4.0; the remaining groups still need re-capturing.
-- The Electron right-sidebar chrome and the permission-approval dialog: the screenshots use the real installed extension in OpenChamber's UI, but the host window chrome is cropped away.
-- The full `--oc-*` theme matrix: the captured panel is in the light theme; the dark host theme was not exhaustively compared.
-- Other Magpie versions' window names and `pool` fields: the folding rule only recognises `(High|Low|Medium)` and only applies inside a pool.
-- The semantics of upstream `kept=1` on other Magpie versions; on this machine it returns an empty list.
-- No real-host install of the current build: the JSONC file, the top-right Settings gear and modal, the first-open auto-create, the copy-path button, the 409 `config-conflict` path, and the in-place rebuild were exercised only by automated tests (`tests/config-document.test.ts`, `tests/service.test.ts`, `tests/panel-host.test.ts`) with a fake host, happy-dom, and real local HTTP. No real Electron host install or right-sidebar pixel check was made for the current build.
-- The `Unable to check` status on a failed config read, the `config.loadFailed` notice, and recovery on a successful retry are covered only by `tests/panel-host.test.ts` with a fake host; they have not been verified in a real Electron host.
-- The configuration/language screenshots in `docs/images/` predate `config.jsonc` and the new Settings modal (they still show the old bottom Configuration card) and need to be re-captured.
-- Cross-process write races: writes are serialised inside one service process and the file is re-read just before publishing, but a write from another process between that read and the `rename` cannot be excluded by the suite.
+- Remaining legacy captures in `docs/images/` (usage, trend, balances, error cards) predate `fontScale` and `0.3.1`; the six configuration/language captures were re-rendered on `1.0.0` in a local Playwright browser harness with a fake host bridge and fake gateway.
+- Live Electron right-sidebar chrome, the permission-approval dialog, the full `--oc-*` dark-theme matrix, and `1.0.0` interactive host behaviour in Electron remain unverified.
+- Other Magpie versions' window names and `kept=1` semantics, Windows build timeout behaviour, and cross-process write races (between pre-publish re-read and `rename`) remain unverified.
 
 ## Debugging
 
-There is no development server. Build, then add this folder as a local extension in OpenChamber's **Settings → Extensions** and open the panel. The Settings dialog and the `serviceStatus` badge are the first debugging surfaces.
+There is no development server. The loop is: build → install the checkout directory as a local extension → open the panel and Settings modal.
 
-Common checks: `bun test tests/service.test.ts` for the service contract; `bun test tests/service-bundle.test.ts` for the on-disk `service/main.js` starting under a real Node (Node must be on `PATH`); `bun test tests/panel-host.test.ts` for the panel-to-host bridge.
+Common checks and endpoints:
 
-The service needs both variables from the host:
+- `bun test tests/service.test.ts`: service HTTP and config contract.
+- `bun test tests/service-bundle.test.ts`: starts on-disk `service/main.js` under real Node (`PATH`).
+- `bun test tests/panel-host.test.ts`: panel-to-host bridge and Settings modal behaviour.
+- Service endpoints (binds `127.0.0.1`, requires `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`):
+  - `GET /health`: returns `{ ok, name, apiVersion }`.
+  - `GET /config`: returns effective config, `validity`, `issues`, `recovery`, and boolean `apiKeyConfigured` (never returns the key).
+  - `GET /config/raw`: returns `rawText`, `revision`, and `values` (including `apiKey`).
+  - `POST /config/create`, `POST /config/order`, `POST /config/save` (`256 KiB` cap); other method/path pairs return `404` / `405`.
+- Loopback upstream probe: `GET http://127.0.0.1:3425/v1/magpie/usage?period=today` and `/v1/magpie/quotas`.
 
-```text
-OPENCHAMBER_SERVICE_PORT
-OPENCHAMBER_SERVICE_TOKEN
-```
-
-It binds only to `127.0.0.1`, requires `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN` on every request, and never logs the token. `GET /health` returns `{ ok, name, apiVersion }`. `GET /config` reports `configPath`, the effective endpoint, `apiKeyConfigured` (a boolean, never the key), `refreshSeconds`, `fontScale`, `fontScaleInvalid`, `cardOrder`, `cardOrderInvalid`, `language`, `languageInvalid`, `providerIcons`, `recovery`, `source`, `present`, `validity` (`missing` / `valid` / `invalid` / `unreadable`), `issue`, and `issues`. `GET /config/raw` is the authorized Settings endpoint returning `rawText`, `revision`, and `values` (including `apiKey`). The write routes are `POST /config/create`, `POST /config/order`, and `POST /config/save` (256 KiB cap); any other method/path pair is 405 or 404.
-
-The service re-reads `config.jsonc` on every request, so a corrected file applies without a restart. Language changes apply on the next panel refresh (default 60 seconds). Never put a token, API key, or upstream response body in a log, issue, or commit.
+The service re-reads `config.jsonc` on every request; never place tokens, API keys, or upstream bodies in logs, issues, or commits.
 
 ## Install, version, CI
 
@@ -226,7 +222,7 @@ Screenshots live in `docs/images/` and are referenced by relative path from both
 - Every image needs descriptive alt text naming the app, screen, period, and state.
 - Check every image at 100% after redaction; a single visible character from a secret is a failure.
 
-The README uses 24 images across 8 groups: install, usage (today/7d/30d), trend, quota cards (plan and balance, plus the collapsed list), balance cards (DeepSeek and a custom OpenAI-compatible endpoint), error cards, ordering, and configuration/language.
+The README uses 28 images across 8 groups: install, usage (today/7d/30d), trend, quota cards (plan and balance, plus the collapsed list), balance cards (DeepSeek and a custom OpenAI-compatible endpoint), error cards, ordering, and configuration/language (top-right Settings trigger, Panel view, Config code validation pass/error views, post-save English view, and the desktop comparison).
 
 ## Translations
 
