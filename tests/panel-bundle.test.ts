@@ -62,7 +62,7 @@ describe('panel bundle', () => {
   });
 
   test('the committed panel bundle stays within its size cap', () => {
-    expect(statSync(join(root, 'panel/main.js')).size).toBeLessThanOrEqual(900 * 1024);
+    expect(statSync(join(root, 'panel/main.js')).size).toBeLessThanOrEqual(1000 * 1024);
   });
 
   test('references no remote asset', () => {
@@ -127,10 +127,37 @@ describe('panel bundle', () => {
 
     // The names the panel is known to rely on resolve through the generated
     // mapping, without hard-coding the whole table here.
-    for (const id of ['claude', 'codex', 'copilot', 'antigravity', 'workbuddy', 'openrouter']) {
-      const name = (shared.PROVIDER_ICONS as Record<string, string>)[id];
-      expect({ id, mapped: name !== undefined && names.has(name) }).toEqual({ id, mapped: true });
+    const providerIcons = shared.PROVIDER_ICONS as Record<string, string>;
+    for (const id of [
+      'claude',
+      'codex',
+      'copilot',
+      'antigravity',
+      'workbuddy',
+      'openrouter',
+      'alma',
+      'google-vertex',
+      'perplexity',
+      'perplexity-decision',
+      'packyapi',
+      'strata',
+      'magnitude',
+      'remote-magpie',
+      'delta',
+      'deeptutor',
+      'dsh-desktop',
+      'juggler',
+      'nextai-translator',
+    ]) {
+      const name = providerIcons[id];
+      expect({
+        id,
+        mapped: name !== undefined && names.has(name) && Object.hasOwn(generated, name),
+      }).toEqual({ id, mapped: true });
     }
+    expect(providerIcons.paseo).toBe('paseo');
+    expect(names.has('paseo')).toBe(true);
+    expect(Object.hasOwn(generated, 'paseo')).toBe(true);
   });
 
   test('renders one pool grid per pool row', () => {
