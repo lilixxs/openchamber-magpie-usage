@@ -538,6 +538,225 @@ const generatedLogoKeys = (assets: readonly Asset[]): string[] => {
   return [...keys].sort(compareStrings);
 };
 
+const POSITIVE_PX_LENGTH = /^\s*(\d+(?:\.\d+)?|\.\d+)\s*(?:px)?\s*$/i;
+
+const parsePositivePxLength = (raw: string | undefined): string | null => {
+  if (!raw) return null;
+  const match = POSITIVE_PX_LENGTH.exec(raw);
+  if (!match) return null;
+  const numeric = Number(match[1]);
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  return match[1]!;
+};
+
+/**
+ * Ensure the root `<svg>` element carries a `viewBox` attribute. When `viewBox`
+ * is missing and both numeric `width` and `height` attributes exist, synthesizes
+ * `viewBox="0 0 <width> <height>"` so the artwork scales instead of cropping.
+ */
+export const normalizeSvgViewBox = (svg: string): string => {
+  const tagRe = /<!--[\s\S]*?-->|<svg\b[^>]*>/gi;
+  let openMatch: RegExpExecArray | null = null;
+  for (;;) {
+    const match = tagRe.exec(svg);
+    if (!match) return svg;
+    if (!match[0].startsWith('<!--')) {
+      openMatch = match;
+      break;
+    }
+  }
+
+  const openTag = openMatch[0];
+  if (/(?:^|\s)viewBox\s*=/i.test(openTag)) return svg;
+
+  const widthMatch = /(?:^|\s)width\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(openTag);
+  const heightMatch = /(?:^|\s)height\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(openTag);
+  const width = parsePositivePxLength(widthMatch?.[1] ?? widthMatch?.[2]);
+  const height = parsePositivePxLength(heightMatch?.[1] ?? heightMatch?.[2]);
+  if (!width || !height) return svg;
+
+  const normalizedTag = openTag.replace(/(\s*\/?>)$/, ` viewBox="0 0 ${width} ${height}"$1`);
+  return (
+    svg.slice(0, openMatch.index) +
+    normalizedTag +
+    svg.slice(openMatch.index + openTag.length)
+  );
+};
+
+const NEUTRAL_COLOR_KEYWORDS = new Set([
+  '',
+  'none',
+  'transparent',
+  'currentcolor',
+  'inherit',
+  'initial',
+  'unset',
+  'context-fill',
+  'context-stroke',
+  'black',
+  'white',
+  'gray',
+  'grey',
+  'darkgray',
+  'darkgrey',
+  'dimgray',
+  'dimgrey',
+  'lightgray',
+  'lightgrey',
+  'silver',
+  'gainsboro',
+  'whitesmoke',
+]);
+
+/** Max channel spread (on a 0–255 scale) still considered achromatic neutral gray. */
+const ACHROMATIC_CHANNEL_TOLERANCE = 8;
+
+const isAchromaticRgb = (r: number, g: number, b: number): boolean =>
+  Math.max(r, g, b) - Math.min(r, g, b) <= ACHROMATIC_CHANNEL_TOLERANCE;
+
+const parseAlpha = (raw: string | undefined): number | null => {
+  if (raw === undefined) return 1;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? pct / 100 : null;
+  }
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+};
+
+const parseRgbChannel = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? (pct / 100) * 255 : null;
+  }
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+};
+
+const parseUnitChannel = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? (pct / 100) * 255 : null;
+  }
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value * 255 : null;
+};
+
+/**
+ * Returns true when a CSS/SVG color value is neutral (transparent, `none`,
+ * `currentColor`, black, white, or an achromatic gray) and false when it
+ * represents a non-neutral brand color.
+ */
+export const isNeutralSvgColor = (raw: string): boolean => {
+  let value = raw.trim().replace(/\s*!important$/i, '').trim().toLowerCase();
+  // Strip paint-server references like `url(#grad)` while still checking any
+  // fallback color that follows (e.g. `url(#grad) #ff9d4d`).
+  value = value.replace(/^url\([^)]*\)\s*/i, '').trim();
+  if (NEUTRAL_COLOR_KEYWORDS.has(value) || value.startsWith('var(')) return true;
+
+  if (value.startsWith('#')) {
+    const hex = value.slice(1);
+    if (/^[0-9a-f]{3}$/.test(hex) || /^[0-9a-f]{4}$/.test(hex)) {
+      if (hex.length === 4 && Number.parseInt(hex[3]!, 16) === 0) return true;
+      const r = Number.parseInt(hex[0]! + hex[0]!, 16);
+      const g = Number.parseInt(hex[1]! + hex[1]!, 16);
+      const b = Number.parseInt(hex[2]! + hex[2]!, 16);
+      return isAchromaticRgb(r, g, b);
+    }
+    if (/^[0-9a-f]{6}$/.test(hex) || /^[0-9a-f]{8}$/.test(hex)) {
+      if (hex.length === 8 && Number.parseInt(hex.slice(6, 8), 16) === 0) return true;
+      const r = Number.parseInt(hex.slice(0, 2), 16);
+      const g = Number.parseInt(hex.slice(2, 4), 16);
+      const b = Number.parseInt(hex.slice(4, 6), 16);
+      return isAchromaticRgb(r, g, b);
+    }
+    return true;
+  }
+
+  const rgbMatch = /^rgba?\(\s*([^)]+)\s*\)$/.exec(value);
+  if (rgbMatch) {
+    const [channelsPart, slashAlpha] = rgbMatch[1]!.split('/');
+    const parts = channelsPart!.trim().split(/[\s,]+/).filter(Boolean);
+    if (parts.length < 3) return true;
+    const alpha = parseAlpha(slashAlpha ?? parts[3]);
+    if (alpha !== null && alpha <= 0) return true;
+    const r = parseRgbChannel(parts[0]!);
+    const g = parseRgbChannel(parts[1]!);
+    const b = parseRgbChannel(parts[2]!);
+    if (r === null || g === null || b === null) return true;
+    return isAchromaticRgb(r, g, b);
+  }
+
+  const hslMatch = /^hsla?\(\s*([^)]+)\s*\)$/.exec(value);
+  if (hslMatch) {
+    const [channelsPart, slashAlpha] = hslMatch[1]!.split('/');
+    const parts = channelsPart!.trim().split(/[\s,]+/).filter(Boolean);
+    if (parts.length < 3) return true;
+    const alpha = parseAlpha(slashAlpha ?? parts[3]);
+    if (alpha !== null && alpha <= 0) return true;
+    const sat = Number(parts[1]!.replace(/%$/, ''));
+    const light = Number(parts[2]!.replace(/%$/, ''));
+    if (!Number.isFinite(sat) || !Number.isFinite(light)) return true;
+    return sat <= 5 || light <= 2 || light >= 98;
+  }
+
+  const colorFnMatch = /^color\(\s*(?:srgb|srgb-linear|display-p3|a98-rgb|prophoto-rgb|rec2020)\s+([^)]+)\s*\)$/.exec(value);
+  if (colorFnMatch) {
+    const [channelsPart, slashAlpha] = colorFnMatch[1]!.split('/');
+    const parts = channelsPart!.trim().split(/\s+/).filter(Boolean);
+    if (parts.length < 3) return true;
+    const alpha = parseAlpha(slashAlpha);
+    if (alpha !== null && alpha <= 0) return true;
+    const r = parseUnitChannel(parts[0]!);
+    const g = parseUnitChannel(parts[1]!);
+    const b = parseUnitChannel(parts[2]!);
+    if (r === null || g === null || b === null) return true;
+    return isAchromaticRgb(r, g, b);
+  }
+
+  // Non-neutral CSS named colors (e.g. `red`, `orange`, `dodgerblue`).
+  if (/^[a-z]+$/.test(value)) return false;
+
+  return true;
+};
+
+const styleBlockHasBrandColor = (cssText: string): boolean => {
+  const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const propRe = /(?:^|[{;\s])(?:fill|stroke|stop-color)\s*:\s*([^;{}]+)/gi;
+  for (const match of cleaned.matchAll(propRe)) {
+    if (!isNeutralSvgColor(match[1] ?? '')) return true;
+  }
+  return false;
+};
+
+/**
+ * Inspects SVG presentation attributes, inline styles, and `<style>` blocks for
+ * any non-neutral brand color in `fill`, `stroke`, or `stop-color`.
+ */
+export const svgHasBrandColor = (svg: string): boolean => {
+  const withoutComments = svg.replace(/<!--[\s\S]*?-->/g, '');
+
+  const attrRe = /(?:^|\s)(?:fill|stroke|stop-color)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  for (const match of withoutComments.matchAll(attrRe)) {
+    if (!isNeutralSvgColor(match[1] ?? match[2] ?? '')) return true;
+  }
+
+  const inlineStyleRe = /(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  for (const match of withoutComments.matchAll(inlineStyleRe)) {
+    if (styleBlockHasBrandColor(match[1] ?? match[2] ?? '')) return true;
+  }
+
+  const styleTagRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+  for (const match of withoutComments.matchAll(styleTagRe)) {
+    if (styleBlockHasBrandColor(match[1] ?? '')) return true;
+  }
+
+  return false;
+};
+
 const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
   const sorted = [...assets].sort((left, right) => compareStrings(left.name, right.name));
   const declarations: string[] = [];
@@ -546,7 +765,6 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
   sorted.forEach((asset, index) => {
     const variable = `LOGO_${index}`;
     variables.set(asset.name, variable);
-    const color = asset.kind === 'png' || asset.name.endsWith('-color');
     if (asset.kind === 'png') {
       const base64 = Buffer.from(asset.bytes).toString('base64');
       declarations.push(
@@ -555,9 +773,11 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
         )} };`,
       );
     } else {
+      const svg = normalizeSvgViewBox(decode(asset.bytes));
+      const color = asset.name.endsWith('-color') || svgHasBrandColor(svg);
       declarations.push(
         `const ${variable}: GeneratedLogo = { color: ${color}, svg: ${escapeForSingleLine(
-          decode(asset.bytes),
+          svg,
         )} };`,
       );
     }

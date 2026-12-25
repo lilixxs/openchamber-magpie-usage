@@ -113,7 +113,22 @@ describe('panel bundle', () => {
       expect([name, carriers.filter(Boolean).length]).toEqual([name, 1]);
       // A mark labelled `-color` carries its brand colours; never a mask.
       if (name.endsWith('-color')) expect({ name, color: entry.color }).toEqual({ name, color: true });
+      // Every bundled SVG root carries a viewBox so it scales without cropping.
+      if (entry.svg !== undefined) {
+        const root = /<svg\b[^>]*>/i.exec(entry.svg)?.[0] ?? '';
+        expect({ name, hasViewBox: /(?:^|\s)viewBox\s*=/i.test(root) }).toEqual({
+          name,
+          hasViewBox: true,
+        });
+      }
     }
+
+    // Specific regression checks from the bundled icon rendering audit.
+    expect(generated['workbuddy-color']?.svg).toContain('viewBox="0 0 64.0003 64"');
+    expect(generated.qwenpaw?.color).toBe(true);
+    expect(generated.astrbot?.color).toBe(true);
+    expect(generated.air?.color).toBe(false);
+    expect(generated.openai?.color).toBe(false);
 
     // Raster marks arrive as inline PNG data URLs; both carrier kinds exist.
     expect(entries.some(([, entry]) => entry.dataUrl?.startsWith('data:image/png;base64,') === true)).toBe(true);
@@ -171,6 +186,27 @@ describe('panel bundle', () => {
     for (const name of vars) {
       expect({ name, host: name?.startsWith('--oc-') }).toEqual({ name, host: true });
     }
+  });
+
+  test('icon rules contain raster marks and scale with rem units', () => {
+    const quoLogo = /\.quo-logo\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const quoMark = /\.quo-mark\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const quoMask = /\.quo-mask\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const iconPreview = /\.icon-preview\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const iconPreviewMarks =
+      /\.icon-preview\s+\.quo-mark\s*,\s*\.icon-preview\s+\.quo-mask\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+
+    expect(quoLogo).toMatch(/\bwidth:\s*1\.5rem;/);
+    expect(quoLogo).toMatch(/\bheight:\s*1\.5rem;/);
+    expect(quoMark).toMatch(/\bwidth:\s*1\.2143rem;/);
+    expect(quoMark).toMatch(/\bheight:\s*1\.2143rem;/);
+    expect(quoMark).toMatch(/\bobject-fit:\s*contain;/);
+    expect(quoMask).toMatch(/\bwidth:\s*1\.2143rem;/);
+    expect(quoMask).toMatch(/\bheight:\s*1\.2143rem;/);
+    expect(iconPreview).toMatch(/\bwidth:\s*2\.1429rem;/);
+    expect(iconPreview).toMatch(/\bheight:\s*2\.2857rem;/);
+    expect(iconPreviewMarks).toMatch(/\bwidth:\s*1\.2857rem;/);
+    expect(iconPreviewMarks).toMatch(/\bheight:\s*1\.2857rem;/);
   });
 
   test('mounts its host controls outside onReady', () => {

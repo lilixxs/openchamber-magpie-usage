@@ -48,7 +48,14 @@ import {
   isLockStale,
   runPreloadSync,
 } from '../tools/icons/preload.ts';
-import { runIconSync, bundleFromArchive, type SyncOptions } from '../tools/icons/sync.ts';
+import {
+  runIconSync,
+  bundleFromArchive,
+  normalizeSvgViewBox,
+  isNeutralSvgColor,
+  svgHasBrandColor,
+  type SyncOptions,
+} from '../tools/icons/sync.ts';
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -2052,5 +2059,174 @@ describe('runPreloadSync (injectable, offline)', () => {
     // The published pair is complete and pinned to the changed sha.
     expect(readGenerated(runtime, SHARED)).toContain(`SOURCE_SHA = "${changed.upstream.sha}"`);
     expect(readGenerated(runtime, PANEL)).toContain(`Upstream: yetone/magpie@${changed.upstream.sha}`);
+  });
+});
+
+/* ------------------------------------------- SVG normalization & colour rules */
+
+describe('SVG viewBox normalization', () => {
+  test('synthesizes viewBox from numeric width and height when viewBox is absent', () => {
+    const input =
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64.0003" height="64"><path d="M0 0h64v64H0z"/></svg>';
+    expect(normalizeSvgViewBox(input)).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64.0003" height="64" viewBox="0 0 64.0003 64"><path d="M0 0h64v64H0z"/></svg>',
+    );
+  });
+
+  test('supports px units, single quotes, XML prolog/comments, and self-closing roots', () => {
+    const withPx =
+      '<?xml version="1.0"?><!-- <svg width="99" height="99"> --><svg width=\'24px\' height=\'32px\'><rect/></svg>';
+    expect(normalizeSvgViewBox(withPx)).toBe(
+      '<?xml version="1.0"?><!-- <svg width="99" height="99"> --><svg width=\'24px\' height=\'32px\' viewBox="0 0 24 32"><rect/></svg>',
+    );
+
+    const selfClosing = '<svg width="48" height="48"/>';
+    expect(normalizeSvgViewBox(selfClosing)).toBe('<svg width="48" height="48" viewBox="0 0 48 48"/>');
+  });
+
+  test('preserves existing viewBox and skips non-numeric or missing dimensions', () => {
+    const alreadyHasViewBox = '<svg width="64" height="64" viewBox="0 0 24 24"><path/></svg>';
+    expect(normalizeSvgViewBox(alreadyHasViewBox)).toBe(alreadyHasViewBox);
+
+    const relativeUnits = '<svg width="1em" height="1em"><path/></svg>';
+    expect(normalizeSvgViewBox(relativeUnits)).toBe(relativeUnits);
+
+    const percentUnits = '<svg width="100%" height="100%"><path/></svg>';
+    expect(normalizeSvgViewBox(percentUnits)).toBe(percentUnits);
+
+    const missingHeight = '<svg width="64"><path/></svg>';
+    expect(normalizeSvgViewBox(missingHeight)).toBe(missingHeight);
+
+    const strokeWidthNotRootWidth = '<svg stroke-width="2" height="24"><path/></svg>';
+    expect(normalizeSvgViewBox(strokeWidthNotRootWidth)).toBe(strokeWidthNotRootWidth);
+
+    const zeroDimension = '<svg width="0" height="24"><path/></svg>';
+    expect(normalizeSvgViewBox(zeroDimension)).toBe(zeroDimension);
+  });
+});
+
+describe('SVG brand color detection', () => {
+  test('treats none, transparent, currentColor, black, white, and achromatic grays as neutral', () => {
+    for (const neutral of [
+      '',
+      'none',
+      'transparent',
+      'currentColor',
+      'currentcolor',
+      'inherit',
+      'url(#grad-1)',
+      'var(--oc-fg)',
+      'black',
+      'white',
+      'gray',
+      'grey',
+      'silver',
+      '#000',
+      '#000000',
+      '#fff',
+      '#ffffff',
+      '#888',
+      '#7f7f7f',
+      '#19191C',
+      '#ff9d4d00',
+      'rgb(0, 0, 0)',
+      'rgb(128, 128, 128)',
+      'rgba(255, 100, 0, 0)',
+      'rgb(25 25 28 / 1)',
+      'hsl(0, 0%, 50%)',
+      'hsl(210, 100%, 0%)',
+      'hsl(210, 100%, 100%)',
+      'hsla(210, 80%, 50%, 0)',
+      'color(display-p3 0.0980 0.0980 0.1098)',
+      'color(srgb 0.5 0.5 0.5)',
+    ]) {
+      expect({ neutral, isNeutral: isNeutralSvgColor(neutral) }).toEqual({
+        neutral,
+        isNeutral: true,
+      });
+    }
+  });
+
+  test('detects non-neutral brand colors across hex, rgb, hsl, color(), and named formats', () => {
+    for (const brand of [
+      '#FF9D4D',
+      '#2f86bd',
+      '#f60',
+      '#ff9d4dff',
+      'rgb(255, 157, 77)',
+      'rgba(47, 134, 189, 0.8)',
+      'hsl(203, 60%, 46%)',
+      'color(display-p3 0.9 0.2 0.1)',
+      'orange',
+      'dodgerblue',
+      'url(#grad) #ff9d4d',
+    ]) {
+      expect({ brand, isNeutral: isNeutralSvgColor(brand) }).toEqual({
+        brand,
+        isNeutral: false,
+      });
+    }
+  });
+
+  test('detects brand colors in fill, stroke, stop-color attributes, inline styles, and style blocks', () => {
+    expect(
+      svgHasBrandColor('<svg viewBox="0 0 24 24"><path fill="#000"/><path fill="#FF9D4D"/></svg>'),
+    ).toBe(true);
+    expect(
+      svgHasBrandColor('<svg viewBox="0 0 24 24"><g fill="#2f86bd"><path d="M0 0"/></g></svg>'),
+    ).toBe(true);
+    expect(
+      svgHasBrandColor('<svg viewBox="0 0 24 24"><path fill="none" stroke="#10b981"/></svg>'),
+    ).toBe(true);
+    expect(
+      svgHasBrandColor(
+        '<svg viewBox="0 0 24 24"><defs><linearGradient id="g"><stop stop-color="#3b82f6"/></linearGradient></defs><rect fill="url(#g)"/></svg>',
+      ),
+    ).toBe(true);
+    expect(
+      svgHasBrandColor('<svg viewBox="0 0 24 24"><path style="fill: #ff5500; opacity: 1"/></svg>'),
+    ).toBe(true);
+    expect(
+      svgHasBrandColor('<svg viewBox="0 0 24 24"><style>.a{stroke:rgb(0,120,255)}</style><path class="a"/></svg>'),
+    ).toBe(true);
+  });
+
+  test('excludes monochrome, grayscale, and commented-out colors', () => {
+    expect(
+      svgHasBrandColor(
+        '<svg viewBox="0 0 24 24"><!-- fill="#ff0000" --><path fill="#000" style="fill:#19191C;fill:color(display-p3 0.0980 0.0980 0.1098);fill-opacity:1;"/></svg>',
+      ),
+    ).toBe(false);
+    expect(
+      svgHasBrandColor(
+        '<svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none"/><circle fill="#777" stroke="white"/></svg>',
+      ),
+    ).toBe(false);
+    expect(
+      svgHasBrandColor(
+        '<svg viewBox="0 0 24 24"><defs><linearGradient id="g"><stop stop-color="#111"/><stop stop-color="#eee"/></linearGradient></defs><rect fill="url(#g)"/></svg>',
+      ),
+    ).toBe(false);
+  });
+
+  test('runIconSync normalizes missing viewBox and classifies brand-colored SVGs as color: true', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 55 });
+    fixture.upstream.icons['icon-0.svg'] = bytesOf(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64"><path fill="#FF9D4D" d="M0 0h64v64H0z"/></svg>',
+    );
+    fixture.upstream.icons['icon-1.svg'] = bytesOf(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" style="fill:#19191C"/></svg>',
+    );
+    const runtime = makeRuntime(base);
+    const { transport } = makeTransport(fixture.upstream, { kind: 'ok' });
+
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(result.status).toBe('updated');
+    const panelSource = readGenerated(runtime, PANEL);
+    expect(panelSource).toContain('viewBox=\\"0 0 64.0003 64\\"');
+    // icon-0 has brand orange fill without `-color` suffix -> color: true
+    expect(panelSource).toMatch(/color: true, svg: "[^\n]*viewBox=\\"0 0 64\.0003 64\\"[^\n]*#FF9D4D/);
+    // icon-1 has only neutral charcoal gray -> color: false
+    expect(panelSource).toMatch(/color: false, svg: "[^\n]*#19191C/);
   });
 });
