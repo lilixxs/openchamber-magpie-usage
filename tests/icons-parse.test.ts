@@ -48,7 +48,13 @@ import {
   isLockStale,
   runPreloadSync,
 } from '../tools/icons/preload.ts';
-import { runIconSync, bundleFromArchive, type SyncOptions } from '../tools/icons/sync.ts';
+import {
+  runIconSync,
+  bundleFromArchive,
+  optimizeSvg,
+  stripPngMetadata,
+  type SyncOptions,
+} from '../tools/icons/sync.ts';
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -985,6 +991,79 @@ describe('synthetic upstream: shapes and merge rule', () => {
     expect(iconFileCandidates('mark')).toEqual(['mark.svg', 'mark.png']);
     expect(iconFileCandidates('mark.svg')).toEqual(['mark.svg']);
     expect(iconFileCandidates('mark.png')).toEqual(['mark.png']);
+  });
+
+  test('parseAgentIcons resolves struct-parameter selector IDs (alma/vscode shape) without leaking', () => {
+    const source = [
+      'package agent',
+      '',
+      'type almaSide struct { id string }',
+      'var almaHere = &almaSide{id: "alma"}',
+      '',
+      'func almaAgent(s *almaSide, dir string) *Agent {',
+      '\ta := &Agent{',
+      '\t\tID: s.id, Name: "Alma", Icon: "alma",',
+      '\t}',
+      '\treturn a',
+      '}',
+      '',
+      'type vscodeKind struct { id string }',
+      'var vscodeStable = vscodeKind{id: "vscode"}',
+      'var vscodeInsiders = vscodeKind{id: "vscode-insiders"}',
+      'func vscodeKindAt(k vscodeKind) *Agent {',
+      '\treturn &Agent{ID: k.id, Icon: "vscode"}',
+      '}',
+      '',
+      '// Unbound selector outside any matching func scope must not resolve.',
+      'func unknown(other unknownType) *Agent {',
+      '\treturn &Agent{ID: other.id, Icon: "ghost"}',
+      '}',
+    ].join('\n');
+    expect(parseAgentIcons(source)).toEqual([
+      { id: 'alma', icon: 'alma' },
+      { id: 'vscode', icon: 'vscode' },
+      { id: 'vscode-insiders', icon: 'vscode' },
+    ]);
+  });
+
+  test('optimizeSvg trims bloat and coordinate precision while preserving data URIs and compact paths', () => {
+    const uri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+    const raw = `<?xml version="1.0"?>\n<!-- comment -->\n<svg viewBox="0 0 100 100">\n  <metadata>author</metadata>\n  <path d="M12.345678 0.00012345 L100.500000 0.5 c-7.0003.05 1.0001.782"/>\n  <image href="${uri}"/>\n</svg>\n`;
+    const compact = optimizeSvg(raw);
+    expect(compact).not.toContain('<?xml');
+    expect(compact).not.toContain('comment');
+    expect(compact).not.toContain('<metadata');
+    expect(compact).toContain('M12.35 0.0001 L100.5 0.5 c-7.0003.05 1.0001.782');
+    expect(compact).toContain(`href="${uri}"`);
+    expect(optimizeSvg(svgBody('unchanged'))).toBe(svgBody('unchanged'));
+  });
+
+  test('stripPngMetadata drops non-rendering ancillary chunks and keeps minimal fixtures intact', () => {
+    const chunk = (type: string, data: Uint8Array): Uint8Array => {
+      const buf = new Uint8Array(12 + data.length);
+      const view = new DataView(buf.buffer);
+      view.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i += 1) buf[4 + i] = type.charCodeAt(i);
+      buf.set(data, 8);
+      return buf;
+    };
+    const ihdr = chunk('IHDR', new Uint8Array(13));
+    const text = chunk('tEXt', bytesOf('Software\0Photoshop'));
+    const idat = chunk('IDAT', new Uint8Array([1, 2, 3]));
+    const iend = chunk('IEND', new Uint8Array(0));
+    const full = new Uint8Array(
+      PNG_SIGNATURE.length + ihdr.length + text.length + idat.length + iend.length,
+    );
+    let off = 0;
+    for (const part of [new Uint8Array(PNG_SIGNATURE), ihdr, text, idat, iend]) {
+      full.set(part, off);
+      off += part.length;
+    }
+    const stripped = stripPngMetadata(full);
+    expect(stripped.length).toBe(full.length - text.length);
+    // Minimal synthetic fixture without chunk headers is returned untouched.
+    const mini = pngBytes();
+    expect(stripPngMetadata(mini)).toBe(mini);
   });
 });
 

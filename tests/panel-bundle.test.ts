@@ -84,6 +84,8 @@ describe('panel bundle', () => {
 
     expect(typeof shared.SOURCE_SHA).toBe('string');
     expect((shared.SOURCE_SHA as string).length).toBeGreaterThan(0);
+    const panelSource = readFileSync(join(root, 'src/panel/logos.generated.ts'), 'utf8');
+    expect(panelSource).toContain(`Upstream: yetone/magpie@${shared.SOURCE_SHA as string}`);
 
     // Every configured override name is either a packaged name or the generic
     // glyph the generated mapping itself uses.
