@@ -220,6 +220,9 @@ const listDirectory = async (
     throw new Error(`contents ${path} is not JSON`);
   }
   if (!Array.isArray(data)) throw new Error(`contents ${path} is not a directory listing`);
+  if (data.length >= 1000) {
+    throw new Error(`contents ${path} truncated at ${data.length} entries`);
+  }
   const files: string[] = [];
   for (const entry of data) {
     if (typeof entry !== 'object' || entry === null) continue;
