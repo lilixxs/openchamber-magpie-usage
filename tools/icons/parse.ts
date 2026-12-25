@@ -241,9 +241,9 @@ type FieldValue =
       kind: 'string' | 'ident' | 'number';
     }
   | {
-      value: string;
-      field: string;
       kind: 'selector';
+      object: string;
+      field: string;
     };
 
 const readObject = (
@@ -273,14 +273,26 @@ const readObject = (
         value?.kind === 'ident' &&
         tokens[i + 3]?.kind === 'punct' &&
         tokens[i + 3]?.value === '.' &&
-        tokens[i + 4]?.kind === 'ident' &&
-        tokens[i + 5]?.value !== '(' &&
-        tokens[i + 5]?.value !== '.'
+        tokens[i + 4]?.kind === 'ident'
       ) {
-        if (!fields.has(key)) {
-          fields.set(key, { value: value.value, field: tokens[i + 4]!.value, kind: 'selector' });
+        const after = tokens[i + 5];
+        if (after?.kind === 'punct' && (after.value === ',' || after.value === '}')) {
+          if (!fields.has(key)) {
+            fields.set(key, {
+              kind: 'selector',
+              object: value.value,
+              field: tokens[i + 4]!.value,
+            });
+          }
+          i += 5;
+        } else {
+          // A method call or compound expression like `d.id("alma")`: skip the
+          // field key/colon and let the loop balance any nested delimiters.
+          i += 2;
         }
-        i += 5;
+      } else if (value?.kind === 'ident' && tokens[i + 3]?.kind === 'punct' && tokens[i + 3]?.value === '(') {
+        // Function call like `agentKey("alma")`: not a constant reference.
+        i += 2;
       } else if (value && (value.kind === 'string' || value.kind === 'ident' || value.kind === 'number')) {
         if (!fields.has(key)) fields.set(key, { value: value.value, kind: value.kind });
         i += 3;
@@ -297,6 +309,17 @@ const readObject = (
   return { fields, end: i };
 };
 
+const resolveFieldString = (
+  field: FieldValue | undefined,
+  constants: ReadonlyMap<string, string>,
+): string | undefined => {
+  if (!field) return undefined;
+  if (field.kind === 'string') return field.value;
+  if (field.kind === 'ident') return constants.get(field.value);
+  if (field.kind === 'selector') return constants.get(`${field.object}.${field.field}`);
+  return undefined;
+};
+
 /**
  * Read a pair whose icon must be a string literal. An id may be a literal or a
  * package constant; an unresolved identifier (`id`, `live.ID`) is not an icon
@@ -311,150 +334,72 @@ const pairFrom = (
   const id = fields.get(idKey);
   const icon = fields.get(iconKey);
   if (!id || !icon || icon.kind !== 'string') return null;
-  if (id.kind === 'selector') return null;
-  const idValue = id.kind === 'string' ? id.value : constants.get(id.value);
+  const idValue = resolveFieldString(id, constants);
   if (!idValue) return null;
   return { id: idValue, icon: icon.value };
 };
 
-const GO_KEYWORDS = new Set([
-  'break', 'case', 'chan', 'const', 'continue', 'default', 'defer', 'else',
-  'fallthrough', 'for', 'func', 'go', 'goto', 'if', 'import', 'interface',
-  'map', 'package', 'range', 'return', 'select', 'struct', 'switch', 'type', 'var',
-]);
+const isExportedGoIdent = (name: string): boolean => /^[A-Z]/.test(name);
 
-/**
- * Collect string-valued fields of typed struct composite literals in a file,
- * keyed by `<TypeName>.<fieldName>`. Used to resolve indirect agent IDs like
- * `ID: s.id` where `s` has type `*almaSide` and `almaSide{id: "alma"}` appears
- * in the same file.
- */
-const collectStructStringFields = (
-  tokens: readonly Token[],
-  constants: ReadonlyMap<string, string>,
-): Map<string, string[]> => {
-  const values = new Map<string, string[]>();
+const findPackageName = (tokens: readonly Token[]): string | undefined => {
   for (let i = 0; i < tokens.length - 1; i += 1) {
-    const typeTok = tokens[i]!;
-    if (typeTok.kind !== 'ident' || tokens[i + 1]?.kind !== 'punct' || tokens[i + 1]?.value !== '{') {
-      continue;
-    }
-    if (GO_KEYWORDS.has(typeTok.value) || typeTok.value === 'Agent') continue;
-    // Skip qualified types (`pkg.Type{...}`) and struct/interface definitions.
-    if (tokens[i - 1]?.kind === 'punct' && tokens[i - 1]?.value === '.') continue;
-    const { fields } = readObject(tokens, i + 1);
-    for (const [fieldName, fieldVal] of fields) {
-      let resolved: string | undefined;
-      if (fieldVal.kind === 'string') resolved = fieldVal.value;
-      else if (fieldVal.kind === 'ident') resolved = constants.get(fieldVal.value);
-      if (!resolved) continue;
-      const key = `${typeTok.value}.${fieldName}`;
-      const list = values.get(key) ?? [];
-      if (!list.includes(resolved)) list.push(resolved);
-      values.set(key, list);
+    if (tokens[i]?.kind === 'ident' && tokens[i]?.value === 'package' && tokens[i + 1]?.kind === 'ident') {
+      return tokens[i + 1]!.value;
     }
   }
-  return values;
+  return undefined;
 };
 
 /**
- * Parse a Go parameter list `(...)` starting at `open` into a map of parameter
- * name -> unqualified struct type name (stripping leading `*`).
+ * String constants in a package: `const X = "..."`, entries of `const (...)`
+ * blocks, and constant aliases (`const X = Y` / `const X = pkg.Y`). Exported
+ * constants are also indexed under `pkg.Name` so cross-package references such
+ * as `gateway.ScienceID` resolve without leaking unexported names across
+ * packages.
  */
-const parseParamTypes = (
-  tokens: readonly Token[],
-  open: number,
-  target: Map<string, string>,
-): number => {
-  let depth = 0;
-  let i = open + 1;
-  let groupStart = i;
-  const recordGroup = (start: number, end: number): void => {
-    if (end <= start) return;
-    // Scan from the end of the parameter group to find a simple `[ * ] Ident` type.
-    const last = tokens[end - 1];
-    if (last?.kind !== 'ident') return;
-    let typeStart = end - 1;
-    if (typeStart > start && tokens[typeStart - 1]?.kind === 'punct' && tokens[typeStart - 1]?.value === '*') {
-      typeStart -= 1;
-    }
-    // Reject qualified types (`pkg.T`), slices (`[]T`), maps, or func types.
-    if (typeStart > start) {
-      const before = tokens[typeStart - 1];
-      if (before?.kind !== 'ident') return;
-    } else {
-      return; // Unnamed parameter.
-    }
-    for (let k = start; k < typeStart; k += 1) {
-      const tok = tokens[k]!;
-      if (tok.kind === 'ident') {
-        target.set(tok.value, last.value);
-      } else if (tok.kind !== 'punct' || tok.value !== ',') {
-        return;
-      }
-    }
-  };
-  while (i < tokens.length) {
-    const tok = tokens[i]!;
-    if (isOpen(tok)) {
-      depth += 1;
-    } else if (isClose(tok)) {
-      if (depth === 0 && tok.value === ')') {
-        recordGroup(groupStart, i);
-        return i;
-      }
-      depth -= 1;
-    } else if (depth === 0 && tok.kind === 'punct' && tok.value === ',') {
-      // A comma separates either `a, b T` or `a T1, b T2`. Only split a group
-      // when the token immediately before the comma is a type (i.e. preceded by
-      // a name or `*` or non-ident); if `start..i` is all `ident, ...`, keep going.
-      const slice = tokens.slice(groupStart, i);
-      const allNames = slice.every(
-        (t, idx) => (idx % 2 === 0 ? t.kind === 'ident' : t.kind === 'punct' && t.value === ','),
-      );
-      if (!allNames) {
-        recordGroup(groupStart, i);
-        groupStart = i + 1;
-      }
-    }
-    i += 1;
-  }
-  return i;
-};
-
-/**
- * Read one or more pairs from an object literal, resolving indirect struct-field
- * IDs (`ID: s.id`) through the enclosing function's parameter types and the
- * file's typed struct literals.
- */
-const pairsFrom = (
-  fields: Map<string, FieldValue>,
-  idKey: string,
-  iconKey: string,
-  constants: ReadonlyMap<string, string>,
-  paramTypes: ReadonlyMap<string, string>,
-  structFields: ReadonlyMap<string, readonly string[]>,
-): IconPair[] => {
-  const direct = pairFrom(fields, idKey, iconKey, constants);
-  if (direct) return [direct];
-  const id = fields.get(idKey);
-  const icon = fields.get(iconKey);
-  if (!id || id.kind !== 'selector' || !icon || icon.kind !== 'string') return [];
-  const typeName = paramTypes.get(id.value);
-  if (!typeName) return [];
-  const resolved = structFields.get(`${typeName}.${id.field}`);
-  if (!resolved || resolved.length === 0) return [];
-  return resolved.map((idValue) => ({ id: idValue, icon: icon.value }));
-};
-
-/**
- * String constants in a package: `const X = "..."` and entries of `const (...)`
- * blocks. Presets use a handful of these for ids (`VertexPreset`).
- */
-export const parseStringConstants = (sources: readonly string[]): Map<string, string> => {
+export const parseStringConstants = (
+  sources: readonly string[],
+  externalConstants: ReadonlyMap<string, string> = new Map(),
+): Map<string, string> => {
   const constants = new Map<string, string>();
+  const aliases: { name: string; pkg?: string; target: string }[] = [];
+
+  for (const [key, value] of externalConstants) {
+    if (key.includes('.')) constants.set(key, value);
+  }
+
+  const recordConst = (
+    tokens: readonly Token[],
+    name: string,
+    eqIndex: number,
+    pkg: string | undefined,
+  ): number => {
+    const rhs = tokens[eqIndex + 1];
+    if (rhs?.kind === 'string') {
+      constants.set(name, rhs.value);
+      if (pkg && isExportedGoIdent(name)) constants.set(`${pkg}.${name}`, rhs.value);
+      return eqIndex + 2;
+    }
+    if (rhs?.kind === 'ident') {
+      if (
+        tokens[eqIndex + 2]?.kind === 'punct' &&
+        tokens[eqIndex + 2]?.value === '.' &&
+        tokens[eqIndex + 3]?.kind === 'ident'
+      ) {
+        aliases.push({ name, pkg, target: `${rhs.value}.${tokens[eqIndex + 3]!.value}` });
+        return eqIndex + 4;
+      }
+      if (tokens[eqIndex + 2]?.kind !== 'punct' || tokens[eqIndex + 2]?.value !== '(') {
+        aliases.push({ name, pkg, target: rhs.value });
+        return eqIndex + 2;
+      }
+    }
+    return eqIndex + 1;
+  };
+
   for (const source of sources) {
     const tokens = tokenizeGo(source);
+    const pkg = findPackageName(tokens);
     for (let i = 0; i < tokens.length; i += 1) {
       if (tokens[i]?.kind !== 'ident' || tokens[i]?.value !== 'const') continue;
       const next = tokens[i + 1];
@@ -462,8 +407,8 @@ export const parseStringConstants = (sources: readonly string[]): Map<string, st
       if (next.kind === 'ident') {
         let j = i + 2;
         if (tokens[j]?.kind === 'ident') j += 1; // `const X string = "..."`.
-        if (tokens[j]?.value === '=' && tokens[j + 1]?.kind === 'string') {
-          constants.set(next.value, tokens[j + 1]!.value);
+        if (tokens[j]?.value === '=') {
+          recordConst(tokens, next.value, j, pkg);
         }
         continue;
       }
@@ -475,9 +420,8 @@ export const parseStringConstants = (sources: readonly string[]): Map<string, st
           if (name?.kind === 'ident') {
             let k = j + 1;
             if (tokens[k]?.kind === 'ident') k += 1;
-            if (tokens[k]?.value === '=' && tokens[k + 1]?.kind === 'string') {
-              constants.set(name.value, tokens[k + 1]!.value);
-              j = k + 2;
+            if (tokens[k]?.value === '=') {
+              j = recordConst(tokens, name.value, k, pkg);
               continue;
             }
           }
@@ -486,6 +430,23 @@ export const parseStringConstants = (sources: readonly string[]): Map<string, st
       }
     }
   }
+
+  for (let pass = 0; pass < aliases.length; pass += 1) {
+    let progressed = false;
+    for (const alias of aliases) {
+      if (constants.has(alias.name)) continue;
+      const resolved = constants.get(alias.target);
+      if (resolved !== undefined) {
+        constants.set(alias.name, resolved);
+        if (alias.pkg && isExportedGoIdent(alias.name)) {
+          constants.set(`${alias.pkg}.${alias.name}`, resolved);
+        }
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+
   return constants;
 };
 
@@ -533,60 +494,370 @@ export const parsePresetIcons = (
   return pairs;
 };
 
+const GO_KEYWORDS_AND_BUILTINS = new Set([
+  'any', 'bool', 'break', 'byte', 'case', 'chan', 'comparable', 'complex64',
+  'complex128', 'const', 'continue', 'default', 'defer', 'else', 'error',
+  'fallthrough', 'float32', 'float64', 'for', 'func', 'go', 'goto', 'if',
+  'import', 'int', 'int8', 'int16', 'int32', 'int64', 'interface', 'map',
+  'package', 'range', 'return', 'rune', 'select', 'string', 'struct', 'switch',
+  'type', 'uint', 'uint8', 'uint16', 'uint32', 'uint64', 'uintptr', 'var',
+]);
+
+const findMatchingClose = (tokens: readonly Token[], open: number): number => {
+  const openChar = tokens[open]?.value;
+  const closeChar = openChar === '(' ? ')' : openChar === '[' ? ']' : openChar === '{' ? '}' : '';
+  if (!closeChar) return -1;
+  let depth = 0;
+  for (let i = open; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (isOpen(token)) depth += 1;
+    else if (isClose(token)) {
+      depth -= 1;
+      if (depth === 0 && token.value === closeChar) return i;
+    }
+  }
+  return -1;
+};
+
+const extractStructTypeName = (typeTokens: readonly Token[]): string | undefined => {
+  let start = 0;
+  if (typeTokens[start]?.kind === 'punct' && typeTokens[start]?.value === '*') start += 1;
+  if (typeTokens.length - start !== 1) return undefined;
+  const ident = typeTokens[start];
+  if (ident?.kind !== 'ident') return undefined;
+  if (ident.value === 'Agent' || GO_KEYWORDS_AND_BUILTINS.has(ident.value)) return undefined;
+  return ident.value;
+};
+
+const parseParamStructTypes = (
+  tokens: readonly Token[],
+  openParen: number,
+  closeParen: number,
+): Map<string, string> => {
+  const params = new Map<string, string>();
+  const groups: Token[][] = [];
+  let current: Token[] = [];
+  let depth = 0;
+  for (let i = openParen + 1; i < closeParen; i += 1) {
+    const token = tokens[i]!;
+    if (isOpen(token)) {
+      depth += 1;
+      current.push(token);
+      continue;
+    }
+    if (isClose(token)) {
+      depth -= 1;
+      current.push(token);
+      continue;
+    }
+    if (depth === 0 && token.kind === 'punct' && token.value === ',') {
+      groups.push(current);
+      current = [];
+      continue;
+    }
+    current.push(token);
+  }
+  if (current.length > 0) groups.push(current);
+
+  const pending: string[] = [];
+  for (const group of groups) {
+    if (group.length === 1 && group[0]?.kind === 'ident') {
+      pending.push(group[0].value);
+      continue;
+    }
+    if (group.length >= 2 && group[0]?.kind === 'ident') {
+      const structType = extractStructTypeName(group.slice(1));
+      if (structType) {
+        for (const name of pending) params.set(name, structType);
+        params.set(group[0].value, structType);
+      }
+    }
+    pending.length = 0;
+  }
+  return params;
+};
+
+const skipGoType = (tokens: readonly Token[], start: number): number => {
+  let i = start;
+  while (i < tokens.length) {
+    const token = tokens[i]!;
+    if (token.kind === 'punct' && token.value === '*') {
+      i += 1;
+      continue;
+    }
+    if (token.kind === 'punct' && token.value === '[') {
+      const close = findMatchingClose(tokens, i);
+      if (close === -1) return -1;
+      i = close + 1;
+      continue;
+    }
+    if (token.kind === 'ident' && token.value === 'map' && tokens[i + 1]?.value === '[') {
+      const close = findMatchingClose(tokens, i + 1);
+      if (close === -1) return -1;
+      i = close + 1;
+      continue;
+    }
+    if (token.kind === 'ident' && token.value === 'chan') {
+      i += 1;
+      if (tokens[i]?.value === '<' && tokens[i + 1]?.value === '-') i += 2;
+      continue;
+    }
+    if (token.kind === 'punct' && token.value === '<' && tokens[i + 1]?.value === '-') {
+      i += 2;
+      continue;
+    }
+    if (token.kind === 'ident' && token.value === 'func' && tokens[i + 1]?.value === '(') {
+      const close = findMatchingClose(tokens, i + 1);
+      if (close === -1) return -1;
+      i = close + 1;
+      if (tokens[i]?.value === '(') {
+        const retClose = findMatchingClose(tokens, i);
+        return retClose === -1 ? -1 : retClose + 1;
+      }
+      if (tokens[i]?.value === '{' || tokens[i]?.value === ',' || tokens[i]?.value === ')') {
+        return i;
+      }
+      continue;
+    }
+    if (token.kind === 'ident') {
+      i += 1;
+      if (tokens[i]?.value === '.' && tokens[i + 1]?.kind === 'ident') i += 2;
+      if (tokens[i]?.value === '[') {
+        const close = findMatchingClose(tokens, i);
+        if (close === -1) return -1;
+        i = close + 1;
+      }
+      return i;
+    }
+    return -1;
+  }
+  return -1;
+};
+
+type FuncScope = {
+  start: number;
+  end: number;
+  params: Map<string, string>;
+};
+
+const parseFuncScopes = (tokens: readonly Token[]): FuncScope[] => {
+  const scopes: FuncScope[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i]?.kind !== 'ident' || tokens[i]?.value !== 'func') continue;
+    let cursor = i + 1;
+    const params = new Map<string, string>();
+
+    if (tokens[cursor]?.value === '(') {
+      const close = findMatchingClose(tokens, cursor);
+      if (close === -1) continue;
+      const firstParams = parseParamStructTypes(tokens, cursor, close);
+      for (const [k, v] of firstParams) params.set(k, v);
+      cursor = close + 1;
+
+      // Method receiver `func (s *almaSide) name(...)` vs closure `func(...)`.
+      if (
+        tokens[cursor]?.kind === 'ident' &&
+        (tokens[cursor + 1]?.value === '(' || tokens[cursor + 1]?.value === '[')
+      ) {
+        cursor += 1;
+        if (tokens[cursor]?.value === '[') {
+          const closeTypeParams = findMatchingClose(tokens, cursor);
+          if (closeTypeParams === -1) continue;
+          cursor = closeTypeParams + 1;
+        }
+        if (tokens[cursor]?.value === '(') {
+          const closeParams = findMatchingClose(tokens, cursor);
+          if (closeParams === -1) continue;
+          const methodParams = parseParamStructTypes(tokens, cursor, closeParams);
+          for (const [k, v] of methodParams) params.set(k, v);
+          cursor = closeParams + 1;
+        }
+      }
+    } else if (tokens[cursor]?.kind === 'ident') {
+      cursor += 1;
+      if (tokens[cursor]?.value === '[') {
+        const closeTypeParams = findMatchingClose(tokens, cursor);
+        if (closeTypeParams === -1) continue;
+        cursor = closeTypeParams + 1;
+      }
+      if (tokens[cursor]?.value !== '(') continue;
+      const closeParams = findMatchingClose(tokens, cursor);
+      if (closeParams === -1) continue;
+      const fnParams = parseParamStructTypes(tokens, cursor, closeParams);
+      for (const [k, v] of fnParams) params.set(k, v);
+      cursor = closeParams + 1;
+    } else {
+      continue;
+    }
+
+    // Locate the function body `{` after 0 or 1 return clause.
+    let bodyOpen = -1;
+    if (tokens[cursor]?.value === '{') {
+      bodyOpen = cursor;
+    } else if (tokens[cursor]?.value === '(') {
+      const closeRet = findMatchingClose(tokens, cursor);
+      if (closeRet !== -1 && tokens[closeRet + 1]?.value === '{') {
+        bodyOpen = closeRet + 1;
+      }
+    } else {
+      const afterRet = skipGoType(tokens, cursor);
+      if (afterRet !== -1 && tokens[afterRet]?.value === '{') {
+        bodyOpen = afterRet;
+      }
+    }
+    if (bodyOpen === -1) continue;
+    const bodyClose = findMatchingClose(tokens, bodyOpen);
+    if (bodyClose === -1) continue;
+    scopes.push({ start: bodyOpen, end: bodyClose, params });
+  }
+  return scopes;
+};
+
+const collectStructLiterals = (
+  tokens: readonly Token[],
+  funcBodies: ReadonlySet<number>,
+): Map<string, Map<string, FieldValue>[]> => {
+  const literals = new Map<string, Map<string, FieldValue>[]>();
+  const addLiteral = (typeName: string, fields: Map<string, FieldValue>): void => {
+    if (fields.size === 0) return;
+    let list = literals.get(typeName);
+    if (!list) {
+      list = [];
+      literals.set(typeName, list);
+    }
+    list.push(fields);
+  };
+
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    // Slice of struct literals: `[]vscodeKind{{...}, {...}}` or `[]*vscodeKind{{...}}`.
+    if (tokens[i]?.value === '[' && tokens[i + 1]?.value === ']') {
+      let j = i + 2;
+      if (tokens[j]?.value === '*') j += 1;
+      const typeToken = tokens[j];
+      if (
+        typeToken?.kind === 'ident' &&
+        typeToken.value !== 'Agent' &&
+        !GO_KEYWORDS_AND_BUILTINS.has(typeToken.value) &&
+        tokens[j + 1]?.value === '{'
+      ) {
+        let cursor = j + 2;
+        while (cursor < tokens.length) {
+          const token = tokens[cursor]!;
+          if (token.kind === 'punct' && token.value === '}') break;
+          if (token.kind === 'punct' && token.value === '{') {
+            const { fields, end } = readObject(tokens, cursor);
+            addLiteral(typeToken.value, fields);
+            cursor = end + 1;
+            continue;
+          }
+          cursor += 1;
+        }
+      }
+    }
+
+    // Direct typed struct literal: `almaSide{...}` / `&almaSide{...}`.
+    const token = tokens[i]!;
+    if (
+      token.kind === 'ident' &&
+      token.value !== 'Agent' &&
+      !GO_KEYWORDS_AND_BUILTINS.has(token.value) &&
+      tokens[i + 1]?.kind === 'punct' &&
+      tokens[i + 1]?.value === '{' &&
+      !funcBodies.has(i + 1)
+    ) {
+      const prev = tokens[i - 1];
+      if (
+        prev?.kind === 'ident' &&
+        (prev.value === 'type' || prev.value === 'struct' || prev.value === 'interface')
+      ) {
+        continue;
+      }
+      if (prev?.kind === 'punct' && prev.value === '.') continue;
+      const { fields } = readObject(tokens, i + 1);
+      addLiteral(token.value, fields);
+    }
+  }
+  return literals;
+};
+
+const resolveEnclosingParamType = (
+  scopes: readonly FuncScope[],
+  tokenIndex: number,
+  paramName: string,
+): string | undefined => {
+  let matchedType: string | undefined;
+  let smallestSpan = Number.POSITIVE_INFINITY;
+  for (const scope of scopes) {
+    if (scope.start < tokenIndex && tokenIndex < scope.end) {
+      const paramType = scope.params.get(paramName);
+      if (paramType !== undefined) {
+        const span = scope.end - scope.start;
+        if (span < smallestSpan) {
+          smallestSpan = span;
+          matchedType = paramType;
+        }
+      }
+    }
+  }
+  return matchedType;
+};
+
 /**
  * `Agent{ID, Icon}` entries in agent/*.go. Typed literals (`&Agent{...}`) and
  * elements of a `[]*Agent` slice take the same shape, so every immediate
- * object carrying both keys is accepted. Helper constructors that pass a typed
- * struct (`&Agent{ID: s.id, Icon: "alma"}`) resolve `s.id` from file-local
- * struct literals of `s`'s parameter/receiver type. Test files are excluded by
- * the caller.
+ * object carrying both keys is accepted. Helper-struct builders such as
+ * `func almaAgent(s *almaSide) *Agent { return &Agent{ID: s.id, Icon: "alma"} }`
+ * are also expanded against composite literals of the parameter's struct type.
+ * Test files are excluded by the caller.
  */
 export const parseAgentIcons = (
   source: string,
   constants: ReadonlyMap<string, string> = new Map(),
 ): IconPair[] => {
   const tokens = tokenizeGo(source);
-  const structFields = collectStructStringFields(tokens, constants);
   const pairs: IconPair[] = [];
-  let braceDepth = 0;
-  let activeParams = new Map<string, string>();
-  let pendingParams: Map<string, string> | null = null;
+  let funcScopes: FuncScope[] | undefined;
+  let structLiterals: Map<string, Map<string, FieldValue>[]> | undefined;
+
   for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i]!;
-    if (braceDepth === 0 && token.kind === 'ident' && token.value === 'func') {
-      const nextParams = new Map<string, string>();
-      let j = i + 1;
-      if (tokens[j]?.kind === 'punct' && tokens[j]?.value === '(') {
-        j = parseParamTypes(tokens, j, nextParams) + 1;
-      }
-      if (tokens[j]?.kind === 'ident') j += 1;
-      if (tokens[j]?.kind === 'punct' && tokens[j]?.value === '(') {
-        j = parseParamTypes(tokens, j, nextParams);
-      }
-      pendingParams = nextParams;
-      i = j;
+    if (tokens[i]?.kind !== 'punct' || tokens[i]?.value !== '{') continue;
+    const { fields } = readObject(tokens, i);
+    const pair = pairFrom(fields, 'ID', 'Icon', constants);
+    if (pair) {
+      pairs.push(pair);
       continue;
     }
-    if (token.kind === 'punct' && token.value === '{') {
-      if (
-        braceDepth === 0 &&
-        pendingParams &&
-        tokens[i - 1]?.value !== 'struct' &&
-        tokens[i - 1]?.value !== 'interface'
-      ) {
-        activeParams = pendingParams;
-        pendingParams = null;
-      }
-      braceDepth += 1;
-      const { fields } = readObject(tokens, i);
-      for (const pair of pairsFrom(fields, 'ID', 'Icon', constants, activeParams, structFields)) {
-        pairs.push(pair);
-      }
-      continue;
+
+    const idField = fields.get('ID');
+    const iconField = fields.get('Icon');
+    if (idField?.kind !== 'selector' || !iconField) continue;
+
+    if (!funcScopes) {
+      funcScopes = parseFuncScopes(tokens);
+      structLiterals = collectStructLiterals(
+        tokens,
+        new Set(funcScopes.map((scope) => scope.start)),
+      );
     }
-    if (token.kind === 'punct' && token.value === '}') {
-      braceDepth = Math.max(0, braceDepth - 1);
-      if (braceDepth === 0) activeParams = new Map();
+
+    const structType = resolveEnclosingParamType(funcScopes, i, idField.object);
+    if (!structType) continue;
+    const instances = structLiterals?.get(structType);
+    if (!instances || instances.length === 0) continue;
+
+    const fixedIcon = iconField.kind === 'string' ? iconField.value : undefined;
+    const iconFieldName =
+      iconField.kind === 'selector' && iconField.object === idField.object
+        ? iconField.field
+        : undefined;
+    if (!fixedIcon && !iconFieldName) continue;
+
+    for (const instance of instances) {
+      const idValue = resolveFieldString(instance.get(idField.field), constants);
+      const iconValue =
+        fixedIcon ??
+        (iconFieldName ? resolveFieldString(instance.get(iconFieldName), constants) : undefined);
+      if (idValue && iconValue) pairs.push({ id: idValue, icon: iconValue });
     }
   }
   return pairs;

@@ -214,6 +214,7 @@ export const PROVIDER_ICONS: Readonly<Record<string, string>> = {
   "claude": "claude-color",
   "claude-desktop": "claude-color",
   "claude-desktop#magpie": "claude-color",
+  "claude-science": "claude-color",
   "cline": "cline",
   "clinepass": "cline",
   "cloudflare-jev": "cloudflare-color",

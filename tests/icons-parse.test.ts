@@ -760,11 +760,139 @@ describe('parse: lexical layer', () => {
     expect(constants.get('Gamma')).toBe('g');
     expect(constants.get('Delta')).toBe('d');
   });
+
+  test('parseStringConstants resolves cross-package aliases without leaking unexported names', () => {
+    const gatewaySource = [
+      'package gateway',
+      'const ScienceID = "claude-science"',
+      'const internalSecret = "should-not-leak"',
+    ].join('\n');
+    const agentSource = [
+      'package agent',
+      'const ScienceID = gateway.ScienceID',
+      'const LocalAlias = ScienceID',
+    ].join('\n');
+
+    const gatewayConstants = parseStringConstants([gatewaySource]);
+    expect(gatewayConstants.get('ScienceID')).toBe('claude-science');
+    expect(gatewayConstants.get('gateway.ScienceID')).toBe('claude-science');
+    expect(gatewayConstants.get('gateway.internalSecret')).toBeUndefined();
+
+    const agentConstants = parseStringConstants([agentSource], gatewayConstants);
+    expect(agentConstants.get('ScienceID')).toBe('claude-science');
+    expect(agentConstants.get('LocalAlias')).toBe('claude-science');
+    expect(agentConstants.get('gateway.ScienceID')).toBe('claude-science');
+    expect(agentConstants.get('internalSecret')).toBeUndefined();
+  });
 });
 
 /* ---------------------------------------------------- synthetic upstream: pure */
 
 describe('synthetic upstream: shapes and merge rule', () => {
+  test('helper-struct agents resolve alma, claude-science, and vscode builds while ignoring dynamic wrappers', () => {
+    const gatewayScience = [
+      'package gateway',
+      'const ScienceID = "claude-science"',
+    ].join('\n');
+
+    const almaSource = [
+      'package agent',
+      'type almaSide struct {',
+      '\tid  string',
+      '\tapi func(bool) string',
+      '}',
+      'var almaHere = &almaSide{id: "alma", api: almaHereAPI}',
+      'func almaIn(d distro) *almaSide {',
+      '\treturn &almaSide{id: d.id("alma"), api: almaHereAPI}',
+      '}',
+      'func almaAgent(s *almaSide, dir string, there func() bool) *Agent {',
+      '\ta := &Agent{',
+      '\t\tID: s.id, Name: "Alma", Icon: "alma",',
+      '\t\tDir: dir,',
+      '\t}',
+      '\treturn a',
+      '}',
+    ].join('\n');
+
+    const claudeScienceSource = [
+      'package agent',
+      'const ScienceID = gateway.ScienceID',
+      'func scienceHere() *scienceHost {',
+      '\treturn &scienceHost{',
+      '\t\tid: ScienceID,',
+      '\t\tbin: func() string { return "" },',
+      '\t}',
+      '}',
+      'func scienceAgent(h *scienceHost) *Agent {',
+      '\treturn &Agent{',
+      '\t\tID: h.id, Name: "Claude Science", Icon: "claude-color",',
+      '\t}',
+      '}',
+    ].join('\n');
+
+    const vscodeSource = [
+      'package agent',
+      'type vscodeKind struct { id, name string }',
+      'var (',
+      '\tvscodeStable   = vscodeKind{id: "vscode", name: "VS Code"}',
+      '\tvscodeInsiders = vscodeKind{id: "vscode-insiders", name: "VS Code Insiders"}',
+      '\tvscodiumKind   = vscodeKind{id: "vscodium", name: "VSCodium"}',
+      ')',
+      'func vscodeOf(k vscodeKind, home, cfg string) *Agent {',
+      '\treturn atomic(&Agent{',
+      '\t\tID: k.id, Name: k.name, Icon: "vscode",',
+      '\t})',
+      '}',
+    ].join('\n');
+
+    const wslSource = [
+      'package agent',
+      'func asleep(live *Agent, k wslKind, d distro) *Agent {',
+      '\ta := &Agent{ID: live.ID, Name: live.Name, Icon: live.Icon, WSL: d.Name}',
+      '\treturn a',
+      '}',
+      'func wrapFixed(live *Agent) *Agent {',
+      '\treturn &Agent{ID: live.ID, Icon: "should-not-emit"}',
+      '}',
+    ].join('\n');
+
+    const gatewayConstants = parseStringConstants([gatewayScience]);
+    const agentConstants = parseStringConstants(
+      [almaSource, claudeScienceSource, vscodeSource, wslSource],
+      gatewayConstants,
+    );
+
+    expect(parseAgentIcons(almaSource, agentConstants)).toEqual([
+      { id: 'alma', icon: 'alma' },
+    ]);
+    expect(parseAgentIcons(claudeScienceSource, agentConstants)).toEqual([
+      { id: 'claude-science', icon: 'claude-color' },
+    ]);
+    expect(parseAgentIcons(vscodeSource, agentConstants)).toEqual([
+      { id: 'vscode', icon: 'vscode' },
+      { id: 'vscode-insiders', icon: 'vscode' },
+      { id: 'vscodium', icon: 'vscode' },
+    ]);
+    expect(parseAgentIcons(wslSource, agentConstants)).toEqual([]);
+  });
+
+  test('helper-struct agents support method receivers, slice tables, and per-struct icon fields', () => {
+    const source = [
+      'package agent',
+      'var kinds = []editorKind{',
+      '\t{id: "zed", icon: "zed-icon"},',
+      '\t{id: "helix", icon: "helix-icon"},',
+      '}',
+      'func (k *editorKind) agent() *Agent {',
+      '\treturn &Agent{ID: k.id, Icon: k.icon}',
+      '}',
+    ].join('\n');
+    expect(parseAgentIcons(source)).toEqual([
+      { id: 'zed', icon: 'zed-icon' },
+      { id: 'helix', icon: 'helix-icon' },
+    ]);
+  });
+
   test('presets parse top-level ID/Icon while Region inner IDs stay ignored', () => {
     const source = [
       'package provider',
@@ -1320,6 +1448,58 @@ describe('sync engine: generation', () => {
     expect(bunBuilds(runtime)).toBe(2);
     expect(readGenerated(runtime, SHARED)).toContain(`SOURCE_SHA = "${testSha(2)}"`);
     expect(readGenerated(runtime, SHARED)).toContain('"preset-0": "icon-0-renamed"');
+  });
+
+  test('sync resolves helper-struct agents and cross-package gateway constants via contents and archive', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 77 });
+    fixture.upstream.files['internal/gateway/science.go'] =
+      'package gateway\n\nconst ScienceID = "claude-science"\n';
+    fixture.upstream.files['internal/agent/alma.go'] = [
+      'package agent',
+      'var almaHere = &almaSide{id: "alma"}',
+      'func almaAgent(s *almaSide) *Agent { return &Agent{ID: s.id, Icon: "alma"} }',
+    ].join('\n');
+    fixture.upstream.files['internal/agent/claudescience.go'] = [
+      'package agent',
+      'const ScienceID = gateway.ScienceID',
+      'func scienceHere() *scienceHost { return &scienceHost{id: ScienceID} }',
+      'func scienceAgent(h *scienceHost) *Agent { return &Agent{ID: h.id, Icon: "claude-color"} }',
+    ].join('\n');
+    fixture.upstream.files['internal/agent/vscode.go'] = [
+      'package agent',
+      'var (',
+      '\tvscodeStable = vscodeKind{id: "vscode"}',
+      '\tvscodeInsiders = vscodeKind{id: "vscode-insiders"}',
+      '\tvscodiumKind = vscodeKind{id: "vscodium"}',
+      ')',
+      'func vscodeOf(k vscodeKind) *Agent { return &Agent{ID: k.id, Icon: "vscode"} }',
+    ].join('\n');
+    fixture.upstream.files['internal/gateway/science_test.go'] =
+      'package gateway\n\nconst TestOnlyID = "test-only"\n';
+    fixture.upstream.orders['internal/agent']!.push(
+      { type: 'file', name: 'alma.go', path: 'internal/agent/alma.go' },
+      { type: 'file', name: 'claudescience.go', path: 'internal/agent/claudescience.go' },
+      { type: 'file', name: 'vscode.go', path: 'internal/agent/vscode.go' },
+    );
+    fixture.upstream.icons['alma.svg'] = svgBytes('alma');
+    fixture.upstream.icons['vscode.svg'] = svgBytes('vscode');
+
+    // Verify bundleFromArchive picks up internal/gateway/*.go (excluding *_test.go).
+    const bundle = bundleFromArchive('yetone/magpie', makeArchive(fixture.upstream));
+    expect(bundle.gatewayFiles).toEqual(['internal/gateway/science.go']);
+
+    // Verify full sync resolves all five helper-struct/cross-package agents.
+    const { transport } = makeTransport(fixture.upstream, { kind: 'ok' });
+    const runtime = makeRuntime(base);
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(result.status).toBe('updated');
+    const byKey = new Map(sharedEntries(readGenerated(runtime, SHARED)));
+    expect(byKey.get('alma')).toBe('alma');
+    expect(byKey.get('claude-science')).toBe('claude-color');
+    expect(byKey.get('vscode')).toBe('vscode');
+    expect(byKey.get('vscode-insiders')).toBe('vscode');
+    expect(byKey.get('vscodium')).toBe('vscode');
+    expect(readGenerated(runtime, PANEL)).toContain(JSON.stringify(svgBody('vscode')));
   });
 });
 
