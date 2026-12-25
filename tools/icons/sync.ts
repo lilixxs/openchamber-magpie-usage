@@ -504,6 +504,39 @@ const generatedLogoKeys = (assets: readonly Asset[]): string[] => {
   return [...keys].sort(compareStrings);
 };
 
+/**
+ * Explicit allowlist of multi-color SVG assets whose upstream names omit the
+ * `-color` suffix. Assets listed here emit `color: true` in
+ * `src/panel/logos.generated.ts` so the panel renders them as `<img>` instead
+ * of a monochrome CSS mask.
+ *
+ * To opt in a future multi-color SVG that omits `-color`, add its extensionless
+ * icon name here and re-run `bun run icons:sync`.
+ */
+export const COLOR_ICON_ALLOWLIST: ReadonlySet<string> = new Set([
+  'astrbot',
+  'qwenpaw',
+]);
+
+/** True when a bundled icon should render in full color rather than a monochrome mask. */
+export const isColorIcon = (name: string, kind: 'svg' | 'png'): boolean =>
+  kind === 'png' || name.endsWith('-color') || COLOR_ICON_ALLOWLIST.has(name);
+
+const WORKBUDDY_VIEWBOX = '0 0 64.0003 64';
+
+/**
+ * Targeted SVG sanitizer for known upstream markup defects.
+ * `workbuddy-color` ships with `width="64.0003" height="64"` and no `viewBox`,
+ * causing top-left cropping inside `.quo-mark` unless `viewBox` is inserted.
+ */
+export const sanitizeSvg = (name: string, svg: string): string => {
+  if (name !== 'workbuddy-color') return svg;
+  return svg.replace(/<svg\b([^>]*?)(\/?)>/i, (match, attrs: string, selfClose: string) => {
+    if (/\bviewBox\s*=/i.test(attrs)) return match;
+    return `<svg${attrs} viewBox="${WORKBUDDY_VIEWBOX}"${selfClose}>`;
+  });
+};
+
 const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
   const sorted = [...assets].sort((left, right) => compareStrings(left.name, right.name));
   const declarations: string[] = [];
@@ -512,7 +545,7 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
   sorted.forEach((asset, index) => {
     const variable = `LOGO_${index}`;
     variables.set(asset.name, variable);
-    const color = asset.kind === 'png' || asset.name.endsWith('-color');
+    const color = isColorIcon(asset.name, asset.kind);
     if (asset.kind === 'png') {
       const base64 = Buffer.from(asset.bytes).toString('base64');
       declarations.push(
@@ -523,7 +556,7 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
     } else {
       declarations.push(
         `const ${variable}: GeneratedLogo = { color: ${color}, svg: ${escapeForSingleLine(
-          decode(asset.bytes),
+          sanitizeSvg(asset.name, decode(asset.bytes)),
         )} };`,
       );
     }

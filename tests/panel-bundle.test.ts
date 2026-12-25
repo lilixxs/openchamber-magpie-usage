@@ -115,6 +115,11 @@ describe('panel bundle', () => {
       if (name.endsWith('-color')) expect({ name, color: entry.color }).toEqual({ name, color: true });
     }
 
+    // Targeted sanitizer and explicit color allowlist invariants.
+    expect(generated['workbuddy-color']?.svg).toContain('viewBox="0 0 64.0003 64"');
+    expect(generated['qwenpaw']?.color).toBe(true);
+    expect(generated['astrbot']?.color).toBe(true);
+
     // Raster marks arrive as inline PNG data URLs; both carrier kinds exist.
     expect(entries.some(([, entry]) => entry.dataUrl?.startsWith('data:image/png;base64,') === true)).toBe(true);
     expect(entries.some(([, entry]) => entry.color)).toBe(true);
@@ -133,6 +138,18 @@ describe('panel bundle', () => {
     expect(css.includes('repeat(2, minmax(0, 1fr))')).toBe(true);
     expect(css.includes('container-type: inline-size')).toBe(true);
     expect(css.includes('@container (max-width: 260px)')).toBe(true);
+  });
+
+  test('icon styles use object-fit: contain and rem dimensions for fontScale', () => {
+    expect(css).toMatch(/\.quo-logo\s*\{[^}]*width:\s*1\.5rem;[^}]*height:\s*1\.5rem;/);
+    expect(css).toMatch(
+      /\.quo-mark\s*\{[^}]*width:\s*1\.2143rem;[^}]*height:\s*1\.2143rem;[^}]*object-fit:\s*contain;/,
+    );
+    expect(css).toMatch(/\.quo-mask\s*\{[^}]*width:\s*1\.2143rem;[^}]*height:\s*1\.2143rem;/);
+    expect(css).toMatch(/\.icon-preview\s*\{[^}]*width:\s*2\.1429rem;[^}]*height:\s*2\.2857rem;/);
+    expect(css).toMatch(
+      /\.icon-preview\s+\.quo-mark,\s*\.icon-preview\s+\.quo-mask\s*\{[^}]*width:\s*1\.2857rem;[^}]*height:\s*1\.2857rem;/,
+    );
   });
 
   test('styles use host colour tokens only', () => {

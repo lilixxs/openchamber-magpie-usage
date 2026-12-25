@@ -48,7 +48,14 @@ import {
   isLockStale,
   runPreloadSync,
 } from '../tools/icons/preload.ts';
-import { runIconSync, bundleFromArchive, type SyncOptions } from '../tools/icons/sync.ts';
+import {
+  COLOR_ICON_ALLOWLIST,
+  isColorIcon,
+  sanitizeSvg,
+  runIconSync,
+  bundleFromArchive,
+  type SyncOptions,
+} from '../tools/icons/sync.ts';
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -1819,5 +1826,93 @@ describe('runPreloadSync (injectable, offline)', () => {
     // The published pair is complete and pinned to the changed sha.
     expect(readGenerated(runtime, SHARED)).toContain(`SOURCE_SHA = "${changed.upstream.sha}"`);
     expect(readGenerated(runtime, PANEL)).toContain(`Upstream: yetone/magpie@${changed.upstream.sha}`);
+  });
+});
+
+/* ------------------------------------ SVG sanitizer & color icon allowlist */
+
+describe('SVG viewBox sanitizer and color icon allowlist', () => {
+  test('COLOR_ICON_ALLOWLIST includes astrbot and qwenpaw', () => {
+    expect(COLOR_ICON_ALLOWLIST.has('astrbot')).toBe(true);
+    expect(COLOR_ICON_ALLOWLIST.has('qwenpaw')).toBe(true);
+    expect(COLOR_ICON_ALLOWLIST.size).toBe(2);
+  });
+
+  test('isColorIcon marks PNGs, -color SVGs, and allowlisted SVGs as color', () => {
+    expect(isColorIcon('hindsight', 'png')).toBe(true);
+    expect(isColorIcon('claude-color', 'svg')).toBe(true);
+    expect(isColorIcon('workbuddy-color', 'svg')).toBe(true);
+    expect(isColorIcon('qwenpaw', 'svg')).toBe(true);
+    expect(isColorIcon('astrbot', 'svg')).toBe(true);
+    expect(isColorIcon('claude', 'svg')).toBe(false);
+    expect(isColorIcon('cursor', 'svg')).toBe(false);
+    expect(isColorIcon('magpie', 'svg')).toBe(false);
+  });
+
+  test('sanitizeSvg inserts viewBox on workbuddy-color when missing', () => {
+    const raw =
+      '<?xml version="1.0" encoding="utf-8" ?><svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64"><path d="M0 0h64v64H0z"/></svg>';
+    const sanitized = sanitizeSvg('workbuddy-color', raw);
+    expect(sanitized).toBe(
+      '<?xml version="1.0" encoding="utf-8" ?><svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64" viewBox="0 0 64.0003 64"><path d="M0 0h64v64H0z"/></svg>',
+    );
+  });
+
+  test('sanitizeSvg leaves workbuddy-color untouched if viewBox is already present', () => {
+    const withViewBox =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64" viewBox="0 0 64 64"><path d="M0 0"/></svg>';
+    expect(sanitizeSvg('workbuddy-color', withViewBox)).toBe(withViewBox);
+  });
+
+  test('sanitizeSvg leaves other SVG icons untouched even without viewBox', () => {
+    const other = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0"/></svg>';
+    expect(sanitizeSvg('cursor', other)).toBe(other);
+    expect(sanitizeSvg('qwenpaw', other)).toBe(other);
+  });
+
+  test('runIconSync applies viewBox sanitizer and color allowlist in logos.generated.ts', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 51 });
+    fixture.upstream.files['internal/provider/presets.go'] =
+      fixture.upstream.files['internal/provider/presets.go']!
+        .replace('Icon: "icon-0"', 'Icon: "workbuddy-color"')
+        .replace('Icon: "icon-1"', 'Icon: "qwenpaw"')
+        .replace('Icon: "icon-2"', 'Icon: "astrbot"');
+    delete fixture.upstream.icons['icon-0.svg'];
+    delete fixture.upstream.icons['icon-1.svg'];
+    delete fixture.upstream.icons['icon-2.svg'];
+    fixture.upstream.icons['workbuddy-color.svg'] = bytesOf(
+      '<?xml version="1.0" encoding="utf-8" ?><svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64"><path d="M0 0"/></svg>',
+    );
+    fixture.upstream.icons['qwenpaw.svg'] = bytesOf(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 175 235"><path fill="#FF9D4D" d="M0 0"/></svg>',
+    );
+    fixture.upstream.icons['astrbot.svg'] = bytesOf(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#2f86bd" d="M0 0"/></svg>',
+    );
+
+    const runtime = makeRuntime(base);
+    const { transport } = makeTransport(fixture.upstream, { kind: 'ok' });
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(result.status).toBe('updated');
+
+    const panelSource = readGenerated(runtime, PANEL);
+    const lookupVar = (iconName: string): string => {
+      const match = new RegExp(`"${iconName}":\\s*(LOGO_\\d+),`).exec(panelSource);
+      expect(match).not.toBeNull();
+      return match![1]!;
+    };
+    const declLine = (variable: string): string => {
+      const match = new RegExp(`const ${variable}: GeneratedLogo = (.+);`).exec(panelSource);
+      expect(match).not.toBeNull();
+      return match![1]!;
+    };
+
+    const workbuddyDecl = declLine(lookupVar('workbuddy-color'));
+    expect(workbuddyDecl).toContain('color: true');
+    expect(workbuddyDecl).toContain('viewBox=\\"0 0 64.0003 64\\"');
+
+    expect(declLine(lookupVar('qwenpaw'))).toContain('color: true');
+    expect(declLine(lookupVar('astrbot'))).toContain('color: true');
+    expect(declLine(lookupVar('icon-3'))).toContain('color: false');
   });
 });
