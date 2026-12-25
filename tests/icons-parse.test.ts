@@ -50,9 +50,13 @@ import {
 } from '../tools/icons/preload.ts';
 import {
   runIconSync,
+  runIconCheck,
+  computeIconDriftDiff,
+  formatDriftMarkdown,
   bundleFromArchive,
   optimizeSvg,
   stripPngMetadata,
+  type CheckOptions,
   type SyncOptions,
 } from '../tools/icons/sync.ts';
 
