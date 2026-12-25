@@ -84,6 +84,8 @@ describe('panel bundle', () => {
 
     expect(typeof shared.SOURCE_SHA).toBe('string');
     expect((shared.SOURCE_SHA as string).length).toBeGreaterThan(0);
+    const panelSource = readFileSync(join(root, 'src/panel/logos.generated.ts'), 'utf8');
+    expect(panelSource).toContain(`Upstream: yetone/magpie@${shared.SOURCE_SHA as string}`);
 
     // Every configured override name is either a packaged name or the generic
     // glyph the generated mapping itself uses.
@@ -124,7 +126,7 @@ describe('panel bundle', () => {
     }
 
     // Regression checks for normalized viewBox and brand color classification.
-    expect(generated['workbuddy-color']?.svg).toContain('viewBox="0 0 64.0003 64"');
+    expect(generated['workbuddy-color']?.svg).toContain('viewBox="0 0 64 64"');
     expect(generated['qwenpaw']?.color).toBe(true);
     expect(generated['astrbot']?.color).toBe(true);
     for (const neutral of ['air', 'openchamber', 't3code']) {
