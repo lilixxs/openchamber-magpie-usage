@@ -147,6 +147,7 @@ export const fetchCommit = async (
   repo: string,
   branch: string,
   etag?: string,
+  token?: string,
 ): Promise<CommitLookup> => {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
@@ -154,6 +155,7 @@ export const fetchCommit = async (
     'X-GitHub-Api-Version': '2022-11-28',
   };
   if (etag) headers['If-None-Match'] = etag;
+  if (token) headers.Authorization = `Bearer ${token}`;
   const response = await transport.get(
     `https://api.github.com/repos/${repo}/commits/${branch}`,
     headers,
