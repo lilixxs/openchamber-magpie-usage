@@ -202,11 +202,15 @@ const contentsUrl = (repo: string, sha: string, path: string): string =>
     .map((part) => encodeURIComponent(part))
     .join('/')}?ref=${encodeURIComponent(sha)}`;
 
-const apiHeaders = (): Record<string, string> => ({
-  Accept: 'application/vnd.github+json',
-  'User-Agent': 'openchamber-magpie-usage-icons',
-  'X-GitHub-Api-Version': '2022-11-28',
-});
+const apiHeaders = (token?: string): Record<string, string> => {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'openchamber-magpie-usage-icons',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+};
 
 /** Run `worker` over `items` with a bounded number in flight. */
 export const mapLimit = async <T, R>(
@@ -246,8 +250,9 @@ const listDirectory = async (
   repo: string,
   sha: string,
   path: string,
+  token?: string,
 ): Promise<string[]> => {
-  const response = await fetchText(transport, contentsUrl(repo, sha, path), apiHeaders());
+  const response = await fetchText(transport, contentsUrl(repo, sha, path), apiHeaders(token));
   if (response.status !== 200) {
     throw new Error(`contents ${path} returned ${response.status}`);
   }
@@ -258,6 +263,9 @@ const listDirectory = async (
     throw new Error(`contents ${path} is not JSON`);
   }
   if (!Array.isArray(data)) throw new Error(`contents ${path} is not a directory listing`);
+  if (data.length >= 1000) {
+    throw new Error(`contents ${path} truncated at ${data.length} entries`);
+  }
   const files: string[] = [];
   for (const entry of data) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -435,10 +443,11 @@ const loadBundleViaContents = async (
   repo: string,
   sha: string,
   concurrency: number,
+  token?: string,
 ): Promise<SourceBundle> => {
   const [agentFiles, providerFiles] = await Promise.all([
-    listDirectory(transport, repo, sha, 'internal/agent'),
-    listDirectory(transport, repo, sha, 'internal/provider'),
+    listDirectory(transport, repo, sha, 'internal/agent', token),
+    listDirectory(transport, repo, sha, 'internal/provider', token),
   ]);
   const paths = [
     ...agentFiles,
@@ -470,6 +479,7 @@ const loadBundle = async (args: {
   sha: string;
   concurrency: number;
   snapshot?: SourceBundle;
+  token?: string;
   log: Logger;
 }): Promise<SourceBundle> => {
   if (args.snapshot) {
@@ -479,7 +489,7 @@ const loadBundle = async (args: {
     return args.snapshot;
   }
   try {
-    return await loadBundleViaContents(args.transport, args.repo, args.sha, args.concurrency);
+    return await loadBundleViaContents(args.transport, args.repo, args.sha, args.concurrency, args.token);
   } catch (contentsError) {
     args.log(`contents unavailable (${(contentsError as Error).message}); trying codeload ${args.sha}`);
     const archive = await loadBundleViaArchive(args.transport, args.repo, args.sha);
@@ -873,6 +883,7 @@ const fullSync = async (args: {
   sha: string;
   concurrency: number;
   snapshot?: SourceBundle;
+  token?: string;
   log: Logger;
   warn: (message: string) => void;
 }): Promise<{
@@ -888,6 +899,7 @@ const fullSync = async (args: {
     sha,
     concurrency,
     snapshot: args.snapshot,
+    token: args.token,
     log: args.log,
   });
   const agentSources = bundle.agentFiles
@@ -1099,6 +1111,7 @@ const runIconSyncImpl = async (
   const cachePath = options.cachePath ?? CACHE_FILE;
   const lockPath = options.lockPath ?? SYNC_LOCK;
   const buildCommand = options.buildCommand ?? ['bun', 'run', 'build:panel'];
+  const githubToken = runtime.env.GITHUB_TOKEN?.trim() || runtime.env.GH_TOKEN?.trim() || undefined;
   const log: Logger = options.onLog ?? ((message) => console.log(`[icons] ${message}`));
 
   let lock: { token: string } | null = null;
@@ -1140,7 +1153,7 @@ const runIconSyncImpl = async (
       if (sha) cache.sha = sha;
     } else {
       try {
-        const lookup = await fetchCommit(transport, repo, branch, cache.etag);
+        const lookup = await fetchCommit(transport, repo, branch, cache.etag, githubToken);
         lookupStatus = lookup.status;
         if (lookup.status === 304) {
           sha = cache.sha;
@@ -1209,6 +1222,7 @@ const runIconSyncImpl = async (
         sha,
         concurrency,
         snapshot,
+        token: githubToken,
         log,
         warn,
       });
