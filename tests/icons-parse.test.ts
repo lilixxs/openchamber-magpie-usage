@@ -48,7 +48,15 @@ import {
   isLockStale,
   runPreloadSync,
 } from '../tools/icons/preload.ts';
-import { runIconSync, bundleFromArchive, type SyncOptions } from '../tools/icons/sync.ts';
+import {
+  runIconSync,
+  runIconCheck,
+  computeIconDriftDiff,
+  formatDriftMarkdown,
+  bundleFromArchive,
+  type CheckOptions,
+  type SyncOptions,
+} from '../tools/icons/sync.ts';
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -1821,3 +1829,205 @@ describe('runPreloadSync (injectable, offline)', () => {
     expect(readGenerated(runtime, PANEL)).toContain(`Upstream: yetone/magpie@${changed.upstream.sha}`);
   });
 });
+
+/* ----------------------------------------------------- dry-run drift check */
+
+describe('sync engine: dry-run drift check (--check)', () => {
+  const checkOptions = (
+    runtime: ReturnType<typeof makeRuntime>,
+    transport: Transport,
+    extra: Partial<CheckOptions> = {},
+  ): CheckOptions => ({
+    runtime,
+    transport,
+    sharedPath: SHARED,
+    panelPath: PANEL,
+    onLog: () => undefined,
+    onWarning: () => undefined,
+    ...extra,
+  });
+
+  test('in-sync committed pair reports zero drift without writing files or building', async () => {
+    const committed = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 70 });
+    const runtime = makeRuntime(base);
+    const { transport: seedTransport } = makeTransport(committed.upstream, { kind: 'ok' });
+    await runIconSync(syncOptions(runtime, seedTransport));
+
+    const sharedBefore = readGenerated(runtime, SHARED);
+    const panelBefore = readGenerated(runtime, PANEL);
+    const filesBefore = new Map(runtime.files);
+    const bunBefore = bunBuilds(runtime);
+
+    const { transport, calls } = makeTransport(committed.upstream, { kind: 'ok' });
+    const result = await runIconCheck(checkOptions(runtime, transport));
+
+    expect(result.status).toBe('in-sync');
+    expect(result.drifted).toBe(false);
+    expect(result.committedSha).toBe(committed.upstream.sha);
+    expect(result.upstreamSha).toBe(committed.upstream.sha);
+    expect(result.diff).toEqual({
+      addedProviders: [],
+      removedProviders: [],
+      changedProviders: [],
+      addedIcons: [],
+      removedIcons: [],
+      updatedIcons: [],
+    });
+    // Only the commits check ran; no source or icon downloads needed when SHAs match.
+    expect(calls).toHaveLength(1);
+    expect(bunBuilds(runtime)).toBe(bunBefore);
+    expect(readGenerated(runtime, SHARED)).toBe(sharedBefore);
+    expect(readGenerated(runtime, PANEL)).toBe(panelBefore);
+    expect([...runtime.files.keys()].sort()).toEqual([...filesBefore.keys()].sort());
+  });
+
+  test('drifted upstream computes exact provider and icon diff without mutating files or building', async () => {
+    const committed = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 71 });
+    const runtime = makeRuntime(base);
+    const { transport: seedTransport } = makeTransport(committed.upstream, { kind: 'ok' });
+    await runIconSync(syncOptions(runtime, seedTransport));
+
+    const sharedBefore = readGenerated(runtime, SHARED);
+    const panelBefore = readGenerated(runtime, PANEL);
+    const cacheBefore = runtime.files.get(CACHE);
+    const bunBefore = bunBuilds(runtime);
+
+    // Build an upstream snapshot with:
+    // - 1 added provider (preset-40 -> icon-40)
+    // - 1 changed provider mapping (preset-1: icon-1 -> icon-1-upgraded)
+    // - 1 removed provider (agent-29)
+    // - 1 updated PNG logo (magpie.png)
+    const upstream = buildUpstream({ presets: 41, agents: 29, market: 10, sha: 72 });
+    // Keep agents floor >= 30 by adding an extra agent with a distinct icon.
+    upstream.upstream.files['internal/agent/agents.go'] = upstream.upstream.files[
+      'internal/agent/agents.go'
+    ]!
+      .replace('const (\n', 'const (\n\tagentExtraID = "agent-extra"\n')
+      .replace('var registry = []*Agent{\n', 'var registry = []*Agent{\n\t{ID: agentExtraID, Icon: "agent-extra"},\n');
+    upstream.upstream.icons['agent-extra.svg'] = svgBytes('agent-extra');
+
+    // Upgrade preset-1 icon.
+    upstream.upstream.files['internal/provider/presets.go'] = upstream.upstream.files[
+      'internal/provider/presets.go'
+    ]!.replace('Icon: "icon-1"', 'Icon: "icon-1-upgraded"');
+    delete upstream.upstream.icons['icon-1.svg'];
+    upstream.upstream.icons['icon-1-upgraded.svg'] = svgBytes('icon-1-upgraded');
+
+    // Update magpie.png bytes.
+    upstream.upstream.icons['magpie.png'] = new Uint8Array([...PNG_SIGNATURE, 9, 9, 9, 9]);
+
+    const { transport } = makeTransport(upstream.upstream, { kind: 'ok' });
+    const result = await runIconCheck(checkOptions(runtime, transport));
+
+    expect(result.status).toBe('drifted');
+    expect(result.drifted).toBe(true);
+    expect(result.committedSha).toBe(committed.upstream.sha);
+    expect(result.upstreamSha).toBe(upstream.upstream.sha);
+    expect(result.diff?.addedProviders).toEqual([
+      { id: 'agent-extra', icon: 'agent-extra' },
+      { id: 'preset-40', icon: 'icon-40' },
+    ]);
+    expect(result.diff?.changedProviders).toEqual([
+      { id: 'preset-1', from: 'icon-1', to: 'icon-1-upgraded' },
+    ]);
+    expect(result.diff?.removedProviders).toEqual([
+      { id: 'agent-29', icon: 'agent-29' },
+    ]);
+    expect(result.diff?.addedIcons).toEqual(['agent-extra', 'icon-1-upgraded', 'icon-40']);
+    expect(result.diff?.removedIcons).toEqual(['agent-29', 'icon-1']);
+    expect(result.diff?.updatedIcons).toEqual(['magpie.png']);
+
+    // Check mode must not modify any generated files, cache, or run build:panel.
+    expect(bunBuilds(runtime)).toBe(bunBefore);
+    expect(readGenerated(runtime, SHARED)).toBe(sharedBefore);
+    expect(readGenerated(runtime, PANEL)).toBe(panelBefore);
+    expect(runtime.files.get(CACHE)).toEqual(cacheBefore);
+
+    // Markdown report contains SHAs, compare URL, diff entries, and sync command.
+    const md = formatDriftMarkdown(result);
+    expect(md).toContain(committed.upstream.sha);
+    expect(md).toContain(upstream.upstream.sha);
+    expect(md).toContain(`compare/${committed.upstream.sha}...${upstream.upstream.sha}`);
+    expect(md).toContain('`preset-40` → `icon-40`');
+    expect(md).toContain('`preset-1`: `icon-1` → `icon-1-upgraded`');
+    expect(md).toContain('`magpie.png`');
+    expect(md).toContain('bun run icons:sync');
+  });
+
+  test('upstream SHA advance with identical providers and icons still reports drift', async () => {
+    const committed = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 73 });
+    const runtime = makeRuntime(base);
+    const { transport: seedTransport } = makeTransport(committed.upstream, { kind: 'ok' });
+    await runIconSync(syncOptions(runtime, seedTransport));
+
+    const advanced = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 74 });
+    const { transport } = makeTransport(advanced.upstream, { kind: 'ok' });
+    const result = await runIconCheck(checkOptions(runtime, transport));
+
+    expect(result.status).toBe('drifted');
+    expect(result.drifted).toBe(true);
+    expect(result.committedSha).toBe(committed.upstream.sha);
+    expect(result.upstreamSha).toBe(advanced.upstream.sha);
+    expect(result.diff?.addedProviders).toEqual([]);
+    expect(result.diff?.changedProviders).toEqual([]);
+    expect(result.diff?.removedProviders).toEqual([]);
+    expect(result.diff?.addedIcons).toEqual([]);
+    expect(result.diff?.updatedIcons).toEqual([]);
+    expect(result.diff?.removedIcons).toEqual([]);
+
+    const md = formatDriftMarkdown(result);
+    expect(md).toContain('upstream commit SHA advanced only');
+    expect(md).toContain('bun run icons:sync');
+  });
+
+  test('fails visibly when upstream SHA resolution fails (never masks as zero drift)', async () => {
+    const committed = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 75 });
+    const runtime = makeRuntime(base);
+    const { transport: seedTransport } = makeTransport(committed.upstream, { kind: 'ok' });
+    await runIconSync(syncOptions(runtime, seedTransport));
+
+    runtime.gitLsRemote = { code: 128, stdout: '', stderr: 'offline' };
+    const { transport } = makeTransport(committed.upstream, { kind: 'throw' });
+    const result = await runIconCheck(checkOptions(runtime, transport));
+
+    expect(result.status).toBe('failed');
+    expect(result.drifted).toBe(false);
+    expect(result.reason).toContain('upstream unavailable');
+  });
+
+  test('fails visibly when upstream self-check or parsing fails', async () => {
+    const committed = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 76 });
+    const runtime = makeRuntime(base);
+    const { transport: seedTransport } = makeTransport(committed.upstream, { kind: 'ok' });
+    await runIconSync(syncOptions(runtime, seedTransport));
+
+    // Upstream has too few presets (< 40), triggering SelfCheckError.
+    const broken = buildUpstream({ presets: 5, agents: 30, market: 10, sha: 77 });
+    const { transport } = makeTransport(broken.upstream, { kind: 'ok' });
+    const result = await runIconCheck(checkOptions(runtime, transport));
+
+    expect(result.status).toBe('failed');
+    expect(result.drifted).toBe(false);
+    expect(result.reason).toContain('self-check: presets 5 < 40');
+  });
+
+  test('fails visibly when committed generated pair is missing or mismatched', async () => {
+    const runtime = makeRuntime(base, {
+      [SHARED]: `export const SOURCE_SHA = "${testSha(78)}";`,
+      [PANEL]: `/**\n * Upstream: yetone/magpie@${testSha(79)}\n */`,
+    });
+    const { transport } = makeTransport(baseFixture.upstream, { kind: 'ok' });
+    const result = await runIconCheck(checkOptions(runtime, transport));
+
+    expect(result.status).toBe('failed');
+    expect(result.drifted).toBe(false);
+    expect(result.reason).toContain('missing or have mismatched source SHAs');
+  });
+
+  test('computeIconDriftDiff rejects corrupt generated files without PROVIDER_ICONS or GENERATED_LOGOS', () => {
+    expect(() =>
+      computeIconDriftDiff('export const SOURCE_SHA = "abc";', '', '', ''),
+    ).toThrow('missing PROVIDER_ICONS');
+  });
+});
+

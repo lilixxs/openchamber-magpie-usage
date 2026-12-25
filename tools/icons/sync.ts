@@ -113,6 +113,44 @@ export type SyncOptions = {
   onLog?: (message: string) => void;
 };
 
+export type IconDriftDiff = {
+  addedProviders: Array<{ id: string; icon: string }>;
+  removedProviders: Array<{ id: string; icon: string }>;
+  changedProviders: Array<{ id: string; from: string; to: string }>;
+  addedIcons: string[];
+  removedIcons: string[];
+  updatedIcons: string[];
+};
+
+export type IconDriftStatus = 'in-sync' | 'drifted' | 'failed';
+
+export type IconDriftResult = {
+  status: IconDriftStatus;
+  drifted: boolean;
+  committedSha?: string;
+  upstreamSha?: string;
+  reason?: string;
+  diff?: IconDriftDiff;
+  counts?: SyncCounts;
+  warnings: string[];
+};
+
+export type CheckOptions = Pick<
+  SyncOptions,
+  | 'transport'
+  | 'runtime'
+  | 'repo'
+  | 'branch'
+  | 'force'
+  | 'concurrency'
+  | 'sharedPath'
+  | 'panelPath'
+  | 'fetchTimeoutMs'
+  | 'gitTimeoutMs'
+  | 'onWarning'
+  | 'onLog'
+>;
+
 type Logger = (message: string) => void;
 
 type Asset = {
@@ -1275,11 +1313,394 @@ export const runIconSync = async (options: SyncOptions = {}): Promise<SyncResult
   return final;
 };
 
+const emptyDriftDiff = (): IconDriftDiff => ({
+  addedProviders: [],
+  removedProviders: [],
+  changedProviders: [],
+  addedIcons: [],
+  removedIcons: [],
+  updatedIcons: [],
+});
+
+const hasDriftDiff = (diff: IconDriftDiff): boolean =>
+  diff.addedProviders.length > 0 ||
+  diff.removedProviders.length > 0 ||
+  diff.changedProviders.length > 0 ||
+  diff.addedIcons.length > 0 ||
+  diff.removedIcons.length > 0 ||
+  diff.updatedIcons.length > 0;
+
+/** Parse `PROVIDER_ICONS` from generated `src/shared/provider-icons.generated.ts` text. */
+const parseGeneratedProviderIcons = (text: string): Record<string, string> => {
+  const match = /export const PROVIDER_ICONS:\s*Readonly<Record<string,\s*string>>\s*=\s*\{([\s\S]*?)\n\};/.exec(
+    text,
+  );
+  if (!match) {
+    throw new Error('generated shared file is missing PROVIDER_ICONS');
+  }
+  const providers: Record<string, string> = {};
+  for (const line of match[1]!.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    const entry = /^("(?:\\.|[^"\\])*")\s*:\s*("(?:\\.|[^"\\])*")\s*,?$/.exec(trimmed);
+    if (!entry) {
+      throw new Error(`unexpected PROVIDER_ICONS entry: ${trimmed.slice(0, 80)}`);
+    }
+    providers[JSON.parse(entry[1]!) as string] = JSON.parse(entry[2]!) as string;
+  }
+  return providers;
+};
+
+/**
+ * Parse canonical logo assets from generated `src/panel/logos.generated.ts` text.
+ * Deduplicates `.png` aliases so each asset is compared once (PNGs use `<name>.png`,
+ * SVGs use `<name>`).
+ */
+const parseGeneratedLogos = (text: string): Record<string, string> => {
+  const definitions = new Map<string, string>();
+  const declRe = /^const\s+(LOGO_\d+):\s*GeneratedLogo\s*=\s*(\{.*\});$/gm;
+  for (const match of text.matchAll(declRe)) {
+    definitions.set(match[1]!, match[2]!);
+  }
+  const mapMatch =
+    /export const GENERATED_LOGOS:\s*Readonly<Record<string,\s*GeneratedLogo>>\s*=\s*\{([\s\S]*?)\n\};/.exec(
+      text,
+    );
+  if (!mapMatch) {
+    throw new Error('generated panel file is missing GENERATED_LOGOS');
+  }
+  const keysByVar = new Map<string, string[]>();
+  for (const line of mapMatch[1]!.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    const entry = /^("(?:\\.|[^"\\])*")\s*:\s*(LOGO_\d+)\s*,?$/.exec(trimmed);
+    if (!entry) {
+      throw new Error(`unexpected GENERATED_LOGOS entry: ${trimmed.slice(0, 80)}`);
+    }
+    const key = JSON.parse(entry[1]!) as string;
+    const variable = entry[2]!;
+    const list = keysByVar.get(variable) ?? [];
+    list.push(key);
+    keysByVar.set(variable, list);
+  }
+  const assets: Record<string, string> = {};
+  for (const [variable, keys] of keysByVar) {
+    const definition = definitions.get(variable);
+    if (!definition) {
+      throw new Error(`generated panel logo variable ${variable} has no declaration`);
+    }
+    const sortedKeys = [...keys].sort(compareStrings);
+    const isPng = definition.includes('dataUrl:');
+    const canonical = isPng
+      ? sortedKeys.find((key) => key.endsWith('.png')) ?? `${sortedKeys[0]!}.png`
+      : sortedKeys[0]!;
+    assets[canonical] = definition;
+  }
+  return assets;
+};
+
+/** Compute provider mapping and icon asset drift between committed and upstream generated files. */
+export const computeIconDriftDiff = (
+  committedShared: string,
+  committedPanel: string,
+  upstreamShared: string,
+  upstreamPanel: string,
+): IconDriftDiff => {
+  const oldProviders = parseGeneratedProviderIcons(committedShared);
+  const newProviders = parseGeneratedProviderIcons(upstreamShared);
+  const oldLogos = parseGeneratedLogos(committedPanel);
+  const newLogos = parseGeneratedLogos(upstreamPanel);
+
+  const addedProviders: IconDriftDiff['addedProviders'] = [];
+  const removedProviders: IconDriftDiff['removedProviders'] = [];
+  const changedProviders: IconDriftDiff['changedProviders'] = [];
+
+  for (const id of Object.keys(newProviders).sort(compareStrings)) {
+    const nextIcon = newProviders[id]!;
+    const prevIcon = oldProviders[id];
+    if (prevIcon === undefined) {
+      addedProviders.push({ id, icon: nextIcon });
+    } else if (prevIcon !== nextIcon) {
+      changedProviders.push({ id, from: prevIcon, to: nextIcon });
+    }
+  }
+  for (const id of Object.keys(oldProviders).sort(compareStrings)) {
+    if (newProviders[id] === undefined) {
+      removedProviders.push({ id, icon: oldProviders[id]! });
+    }
+  }
+
+  const addedIcons: string[] = [];
+  const removedIcons: string[] = [];
+  const updatedIcons: string[] = [];
+
+  for (const name of Object.keys(newLogos).sort(compareStrings)) {
+    const nextBody = newLogos[name]!;
+    const prevBody = oldLogos[name];
+    if (prevBody === undefined) {
+      addedIcons.push(name);
+    } else if (prevBody !== nextBody) {
+      updatedIcons.push(name);
+    }
+  }
+  for (const name of Object.keys(oldLogos).sort(compareStrings)) {
+    if (newLogos[name] === undefined) {
+      removedIcons.push(name);
+    }
+  }
+
+  return {
+    addedProviders,
+    removedProviders,
+    changedProviders,
+    addedIcons,
+    removedIcons,
+    updatedIcons,
+  };
+};
+
+const MAX_DIFF_LIST_ITEMS = 50;
+
+const formatBulletList = (items: readonly string[], limit = MAX_DIFF_LIST_ITEMS): string[] => {
+  const shown = items.slice(0, limit).map((item) => `- ${item}`);
+  if (items.length > limit) {
+    shown.push(`- ... and ${items.length - limit} more`);
+  }
+  return shown;
+};
+
+/** Render a concise Markdown summary suitable for the `icon-drift` tracking issue. */
+export const formatDriftMarkdown = (
+  result: IconDriftResult,
+  repo = REPO,
+): string => {
+  const committed = result.committedSha ?? 'unknown';
+  const upstream = result.upstreamSha ?? 'unknown';
+  const diff = result.diff ?? emptyDriftDiff();
+  const lines: string[] = [
+    `Committed provider icons are behind upstream \`${repo}\` \`main\`.`,
+    '',
+    `- **Committed \`SOURCE_SHA\`**: [\`${committed.slice(0, 12)}\`](https://github.com/${repo}/commit/${committed}) (\`${committed}\`)`,
+    `- **Upstream \`main\`**: [\`${upstream.slice(0, 12)}\`](https://github.com/${repo}/commit/${upstream}) (\`${upstream}\`)`,
+  ];
+  if (committed !== 'unknown' && upstream !== 'unknown' && committed !== upstream) {
+    lines.push(`- **Compare**: https://github.com/${repo}/compare/${committed}...${upstream}`);
+  }
+  lines.push('');
+
+  if (!hasDriftDiff(diff)) {
+    lines.push('No provider mapping or icon asset changes were detected (upstream commit SHA advanced only).');
+  } else {
+    lines.push('### Summary');
+    lines.push(
+      `- Providers: +${diff.addedProviders.length} added, ~${diff.changedProviders.length} changed, -${diff.removedProviders.length} removed`,
+    );
+    lines.push(
+      `- Icon assets: +${diff.addedIcons.length} added, ~${diff.updatedIcons.length} updated, -${diff.removedIcons.length} removed`,
+    );
+
+    if (diff.addedProviders.length > 0) {
+      lines.push('', '#### Added providers');
+      lines.push(
+        ...formatBulletList(
+          diff.addedProviders.map((entry) => `\`${entry.id}\` → \`${entry.icon}\``),
+        ),
+      );
+    }
+    if (diff.changedProviders.length > 0) {
+      lines.push('', '#### Changed provider mappings');
+      lines.push(
+        ...formatBulletList(
+          diff.changedProviders.map(
+            (entry) => `\`${entry.id}\`: \`${entry.from}\` → \`${entry.to}\``,
+          ),
+        ),
+      );
+    }
+    if (diff.removedProviders.length > 0) {
+      lines.push('', '#### Removed providers');
+      lines.push(
+        ...formatBulletList(
+          diff.removedProviders.map((entry) => `\`${entry.id}\` (was \`${entry.icon}\`)`),
+        ),
+      );
+    }
+    if (diff.addedIcons.length > 0) {
+      lines.push('', '#### Added icon assets');
+      lines.push(...formatBulletList(diff.addedIcons.map((name) => `\`${name}\``)));
+    }
+    if (diff.updatedIcons.length > 0) {
+      lines.push('', '#### Updated icon assets');
+      lines.push(...formatBulletList(diff.updatedIcons.map((name) => `\`${name}\``)));
+    }
+    if (diff.removedIcons.length > 0) {
+      lines.push('', '#### Removed icon assets');
+      lines.push(...formatBulletList(diff.removedIcons.map((name) => `\`${name}\``)));
+    }
+  }
+
+  lines.push(
+    '',
+    '### How to sync',
+    '',
+    'Run the sync locally, verify the diff and checks, then open a PR:',
+    '',
+    '```bash',
+    'bun run icons:sync',
+    '```',
+  );
+  return lines.join('\n');
+};
+
+const runIconCheckImpl = async (
+  options: CheckOptions,
+  warn: (message: string) => void,
+): Promise<IconDriftResult> => {
+  const runtime = options.runtime ?? createRuntime();
+  const transport =
+    options.transport ?? createFetchTransport(fetch, options.fetchTimeoutMs);
+  const repo = options.repo ?? REPO;
+  const branch = options.branch ?? BRANCH;
+  const concurrency = Math.max(8, Math.min(16, options.concurrency ?? 8));
+  const gitTimeoutMs = options.gitTimeoutMs ?? 30_000;
+  const sharedPath = options.sharedPath ?? SHARED_GENERATED;
+  const panelPath = options.panelPath ?? PANEL_GENERATED;
+  const log: Logger = options.onLog ?? ((message) => console.log(`[icons] ${message}`));
+
+  const pairBefore = await readGeneratedPair(runtime, sharedPath, panelPath);
+  if (!pairBefore.complete || !pairBefore.sha || !pairBefore.shared || !pairBefore.panel) {
+    const reason = 'committed generated icon files are missing or have mismatched source SHAs';
+    warn(reason);
+    return { status: 'failed', drifted: false, committedSha: pairBefore.sha, reason, warnings: [] };
+  }
+
+  let sha: string | undefined;
+  let lookupError: unknown;
+  let snapshot: SourceBundle | undefined;
+
+  if (!options.force) {
+    try {
+      const lookup = await fetchCommit(transport, repo, branch);
+      if (lookup.status === 200) {
+        sha = lookup.sha;
+        if (!sha) lookupError = new Error('commits response has no sha');
+      } else {
+        lookupError = new Error(`commits ${repo}/${branch} returned ${lookup.status}`);
+      }
+    } catch (error) {
+      lookupError = error;
+    }
+  }
+
+  if (!sha) sha = await resolveGitSha(runtime, repo, branch, log, gitTimeoutMs);
+  if (!sha) sha = await resolveHttpRefSha(transport, repo, branch, log);
+  if (!sha) sha = await resolveAtomSha(transport, repo, branch, log);
+  if (!sha) {
+    snapshot = await resolveArchiveMain(transport, repo, branch, log);
+    sha = snapshot?.sha;
+  }
+
+  if (!sha) {
+    const reason = `upstream unavailable: ${String(lookupError ?? 'no sha from commits, git, or codeload')}`;
+    warn(reason);
+    return { status: 'failed', drifted: false, committedSha: pairBefore.sha, reason, warnings: [] };
+  }
+
+  if (!options.force && pairBefore.sha === sha) {
+    log(`committed icons match upstream ${sha}; no drift`);
+    return {
+      status: 'in-sync',
+      drifted: false,
+      committedSha: pairBefore.sha,
+      upstreamSha: sha,
+      diff: emptyDriftDiff(),
+      warnings: [],
+    };
+  }
+
+  log(`checking upstream ${sha} against committed ${pairBefore.sha} (dry-run)`);
+  let generated: Awaited<ReturnType<typeof fullSync>>;
+  try {
+    generated = await fullSync({
+      transport,
+      repo,
+      sha,
+      concurrency,
+      snapshot,
+      log,
+      warn,
+    });
+  } catch (error) {
+    const reason = `check failed: ${(error as Error).message}`;
+    warn(reason);
+    return {
+      status: 'failed',
+      drifted: false,
+      committedSha: pairBefore.sha,
+      upstreamSha: sha,
+      reason,
+      warnings: [],
+    };
+  }
+
+  const diff = computeIconDriftDiff(
+    pairBefore.shared,
+    pairBefore.panel,
+    generated.shared,
+    generated.panel,
+  );
+  const drifted = pairBefore.sha !== sha || hasDriftDiff(diff);
+  return {
+    status: drifted ? 'drifted' : 'in-sync',
+    drifted,
+    committedSha: pairBefore.sha,
+    upstreamSha: sha,
+    diff,
+    counts: generated.counts,
+    warnings: [],
+  };
+};
+
+/**
+ * Dry-run drift check: resolves upstream `main`, computes provider/icon diff
+ * without modifying any files or running `build:panel`, and fails visibly on
+ * upstream or parse errors.
+ */
+export const runIconCheck = async (options: CheckOptions = {}): Promise<IconDriftResult> => {
+  const collected: string[] = [];
+  const warn = (message: string): void => {
+    collected.push(message);
+  };
+  let result: IconDriftResult;
+  try {
+    result = await runIconCheckImpl(options, warn);
+  } catch (error) {
+    result = {
+      status: 'failed',
+      drifted: false,
+      reason: `check failed: ${(error as Error).message}`,
+      warnings: [],
+    };
+  }
+  if (result.status === 'failed' && result.reason && !collected.includes(result.reason)) {
+    collected.push(result.reason);
+  }
+  const warnings = [...new Set([...collected, ...(result.warnings ?? [])])];
+  const final = { ...result, warnings };
+  if (warnings.length > 0) {
+    const emit = options.onWarning ?? ((message: string) => console.warn(`[icons] ${message}`));
+    emit(warnings.join('; '));
+  }
+  return final;
+};
+
 const usage = (): string =>
   [
-    'Usage: bun tools/icons/sync.ts [--force]',
+    'Usage: bun tools/icons/sync.ts [--force] [--check [--json]]',
     '',
     '  --force  skip the conditional commits check and download a full snapshot',
+    '  --check  dry-run drift check against upstream without writing files or building',
+    '  --json   with --check, print machine-readable JSON report to stdout',
   ].join('\n');
 
 const main = async (): Promise<void> => {
@@ -1288,11 +1709,48 @@ const main = async (): Promise<void> => {
     console.log(usage());
     return;
   }
-  const unknown = args.filter((arg) => arg !== '--force');
+  const allowed = new Set(['--force', '--check', '--json']);
+  const unknown = args.filter((arg) => !allowed.has(arg));
   if (unknown.length > 0) {
     console.error(`unknown argument: ${unknown.join(' ')}`);
     console.error(usage());
     process.exitCode = 2;
+    return;
+  }
+  const check = args.includes('--check');
+  const json = args.includes('--json');
+  if (json && !check) {
+    console.error('--json requires --check');
+    console.error(usage());
+    process.exitCode = 2;
+    return;
+  }
+  if (check) {
+    const result = await runIconCheck({
+      force: args.includes('--force'),
+      onLog: json ? (message) => console.error(`[icons] ${message}`) : undefined,
+      onWarning: (message) => console.error(`[icons] ${message}`),
+    });
+    if (json) {
+      const payload = {
+        ...result,
+        markdown: result.drifted ? formatDriftMarkdown(result) : undefined,
+      };
+      console.log(JSON.stringify(payload, null, 2));
+    } else {
+      console.log(
+        `[icons] status=${result.status} drifted=${result.drifted}${
+          result.committedSha ? ` committed=${result.committedSha}` : ''
+        }${result.upstreamSha ? ` upstream=${result.upstreamSha}` : ''}`,
+      );
+      if (result.drifted && result.diff) {
+        console.log(
+          `[icons] providers: +${result.diff.addedProviders.length} ~${result.diff.changedProviders.length} -${result.diff.removedProviders.length}; icons: +${result.diff.addedIcons.length} ~${result.diff.updatedIcons.length} -${result.diff.removedIcons.length}`,
+        );
+      }
+      if (result.reason) console.error(`[icons] error=${result.reason}`);
+    }
+    if (result.status === 'failed') process.exitCode = 1;
     return;
   }
   const result = await runIconSync({
