@@ -823,6 +823,42 @@ describe('synthetic upstream: shapes and merge rule', () => {
     });
   });
 
+  test('parseAgentIcons resolves indirect struct-field IDs while skipping unresolved ones', () => {
+    const source = [
+      'package agent',
+      '',
+      'const ScienceID = gateway.ScienceID',
+      '',
+      'var almaHere = &almaSide{id: "alma", api: almaHereAPI}',
+      'var (',
+      '\tvscodeStable = vscodeKind{id: "vscode", name: "VS Code"}',
+      '\tvscodeInsiders = vscodeKind{id: "vscode-insiders", name: "VS Code Insiders"}',
+      ')',
+      'var science = &scienceHost{id: ScienceID}',
+      '',
+      'func almaAgent(s *almaSide, dir string, there func() bool) *Agent {',
+      '\treturn &Agent{ID: s.id, Name: "Alma", Icon: "alma"}',
+      '}',
+      '',
+      'func vscodeKindAt(k vscodeKind, dir string) *Agent {',
+      '\treturn &Agent{ID: k.id, Name: k.name, Icon: "vscode"}',
+      '}',
+      '',
+      'func scienceAgent(h *scienceHost) *Agent {',
+      '\treturn &Agent{ID: h.id, Name: "Science", Icon: "claude-color"}',
+      '}',
+      '',
+      'func wslClone(live *Agent) *Agent {',
+      '\treturn &Agent{ID: live.ID, Name: live.Name, Icon: live.Icon}',
+      '}',
+    ].join('\n');
+    expect(parseAgentIcons(source, parseStringConstants([source]))).toEqual([
+      { id: 'alma', icon: 'alma' },
+      { id: 'vscode', icon: 'vscode' },
+      { id: 'vscode-insiders', icon: 'vscode' },
+    ]);
+  });
+
   test('iconFileCandidates: bare name tries svg then png; extension pins the list', () => {
     expect(iconFileCandidates('mark')).toEqual(['mark.svg', 'mark.png']);
     expect(iconFileCandidates('mark.svg')).toEqual(['mark.svg']);
@@ -1482,6 +1518,23 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(calls.filter((entry) => entry.url.includes('/contents/'))).toHaveLength(0);
     expect(calls.some((entry) => entry.url.includes('codeload.github.com'))).toBe(true);
     expect(bunBuilds(runtime)).toBe(1);
+  });
+
+  test('a 1000-entry contents listing is treated as truncated and falls back to codeload', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 29 });
+    fixture.upstream.orders['internal/provider'] = Array.from({ length: 1000 }, (_, index) => ({
+      type: 'file',
+      name: `filler_${index}.go`,
+      path: `internal/provider/filler_${index}.go`,
+    }));
+    fixture.upstream.extraHttp = { archive: makeArchive(fixture.upstream) };
+    const { transport, calls } = makeTransport(fixture.upstream, { kind: 'ok' });
+    const runtime = makeRuntime(base);
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(result.status).toBe('updated');
+    expect(result.counts?.presets).toBe(fixture.meta.pairs.presets.length);
+    expect(calls.some((entry) => entry.url.includes('/contents/'))).toBe(true);
+    expect(calls.some((entry) => entry.url.includes('codeload.github.com'))).toBe(true);
   });
 
   test('the archive root name supplies the snapshot sha and relative paths', () => {
