@@ -504,6 +504,228 @@ const generatedLogoKeys = (assets: readonly Asset[]): string[] => {
   return [...keys].sort(compareStrings);
 };
 
+const NEUTRAL_COLOR_KEYWORDS = new Set([
+  'none',
+  'transparent',
+  'currentcolor',
+  'inherit',
+  'initial',
+  'unset',
+  'context-fill',
+  'context-stroke',
+  'black',
+  'white',
+  'gray',
+  'grey',
+  'darkgray',
+  'darkgrey',
+  'dimgray',
+  'dimgrey',
+  'lightgray',
+  'lightgrey',
+  'silver',
+  'gainsboro',
+  'whitesmoke',
+]);
+
+/** Max channel spread (0–255) still treated as achromatic/near-achromatic neutral gray. */
+const NEUTRAL_CHROMA_TOLERANCE = 10;
+
+const parsePositiveSvgLength = (raw: string | undefined): string | null => {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = /^(\d+(?:\.\d+)?|\.\d+)(?:px)?$/i.exec(trimmed);
+  if (!match) return null;
+  const numeric = Number.parseFloat(match[1]!);
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  return match[1]!;
+};
+
+/**
+ * Ensure the root `<svg>` element carries a `viewBox`. When `viewBox` is absent
+ * and positive numeric `width` and `height` attributes exist, synthesizes
+ * `viewBox="0 0 <width> <height>"`.
+ */
+export const normalizeSvgViewBox = (svg: string): string => {
+  const openTagMatch = /<svg\b[^>]*>/i.exec(svg);
+  if (!openTagMatch) return svg;
+  const openTag = openTagMatch[0];
+  if (/(?:^|\s)viewBox\s*=/i.test(openTag)) return svg;
+
+  const widthMatch = /(?:^|\s)width\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(openTag);
+  const heightMatch = /(?:^|\s)height\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(openTag);
+  const width = parsePositiveSvgLength(widthMatch?.[1] ?? widthMatch?.[2]);
+  const height = parsePositiveSvgLength(heightMatch?.[1] ?? heightMatch?.[2]);
+  if (!width || !height) return svg;
+
+  const normalizedTag = openTag.replace(/(\s*\/?>)$/, ` viewBox="0 0 ${width} ${height}"$1`);
+  return (
+    svg.slice(0, openTagMatch.index) +
+    normalizedTag +
+    svg.slice(openTagMatch.index + openTag.length)
+  );
+};
+
+const parseAlpha = (raw: string | undefined): number => {
+  if (!raw) return 1;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const value = Number.parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(value) ? value / 100 : 1;
+  }
+  const value = Number.parseFloat(trimmed);
+  return Number.isFinite(value) ? value : 1;
+};
+
+const parseRgbChannel = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const value = Number.parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(value) ? (value / 100) * 255 : null;
+  }
+  const value = Number.parseFloat(trimmed);
+  return Number.isFinite(value) ? value : null;
+};
+
+const parseUnitChannel = (raw: string): number | null => {
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) {
+    const value = Number.parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(value) ? value / 100 : null;
+  }
+  const value = Number.parseFloat(trimmed);
+  return Number.isFinite(value) ? value : null;
+};
+
+const isNonNeutralColorValue = (rawValue: string): boolean => {
+  const cleaned = rawValue
+    .replace(/\s*!important\s*$/i, '')
+    .replace(/^url\([^)]*\)\s*/i, '')
+    .trim();
+  if (cleaned === '') return false;
+
+  const lower = cleaned.toLowerCase();
+  if (NEUTRAL_COLOR_KEYWORDS.has(lower)) return false;
+
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(lower);
+  if (hexMatch) {
+    const hex = hexMatch[1]!;
+    let r: number;
+    let g: number;
+    let b: number;
+    let a = 255;
+    if (hex.length === 3 || hex.length === 4) {
+      r = Number.parseInt(hex[0]! + hex[0]!, 16);
+      g = Number.parseInt(hex[1]! + hex[1]!, 16);
+      b = Number.parseInt(hex[2]! + hex[2]!, 16);
+      if (hex.length === 4) a = Number.parseInt(hex[3]! + hex[3]!, 16);
+    } else {
+      r = Number.parseInt(hex.slice(0, 2), 16);
+      g = Number.parseInt(hex.slice(2, 4), 16);
+      b = Number.parseInt(hex.slice(4, 6), 16);
+      if (hex.length === 8) a = Number.parseInt(hex.slice(6, 8), 16);
+    }
+    if (a === 0) return false;
+    return Math.max(r, g, b) - Math.min(r, g, b) > NEUTRAL_CHROMA_TOLERANCE;
+  }
+
+  const rgbMatch = /^rgba?\(\s*([^)]+)\s*\)$/i.exec(lower);
+  if (rgbMatch) {
+    const parts = rgbMatch[1]!.split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const r = parseRgbChannel(parts[0]!);
+      const g = parseRgbChannel(parts[1]!);
+      const b = parseRgbChannel(parts[2]!);
+      const a = parseAlpha(parts[3]);
+      if (r !== null && g !== null && b !== null) {
+        if (a <= 0) return false;
+        return Math.max(r, g, b) - Math.min(r, g, b) > NEUTRAL_CHROMA_TOLERANCE;
+      }
+    }
+    return false;
+  }
+
+  const hslMatch = /^hsla?\(\s*([^)]+)\s*\)$/i.exec(lower);
+  if (hslMatch) {
+    const parts = hslMatch[1]!.split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const s = Number.parseFloat(parts[1]!.replace(/%$/, ''));
+      const l = Number.parseFloat(parts[2]!.replace(/%$/, ''));
+      const a = parseAlpha(parts[3]);
+      if (Number.isFinite(s) && Number.isFinite(l)) {
+        if (a <= 0) return false;
+        if (l <= 0 || l >= 100 || s <= 4) return false;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const colorFnMatch = /^color\(\s*[a-z0-9-]+\s+([^)]+)\s*\)$/i.exec(lower);
+  if (colorFnMatch) {
+    const parts = colorFnMatch[1]!.split(/[\s/]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const r = parseUnitChannel(parts[0]!);
+      const g = parseUnitChannel(parts[1]!);
+      const b = parseUnitChannel(parts[2]!);
+      const a = parseAlpha(parts[3]);
+      if (r !== null && g !== null && b !== null) {
+        if (a <= 0) return false;
+        return Math.max(r, g, b) - Math.min(r, g, b) > NEUTRAL_CHROMA_TOLERANCE / 255;
+      }
+    }
+    return false;
+  }
+
+  // Named CSS colors other than the neutral keywords above are chromatic.
+  return /^[a-z]+$/i.test(lower);
+};
+
+const styleBlockHasNonNeutralColor = (declarations: string): boolean => {
+  for (const decl of declarations.split(';')) {
+    const colon = decl.indexOf(':');
+    if (colon === -1) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    if (prop !== 'fill' && prop !== 'stroke' && prop !== 'stop-color') continue;
+    if (isNonNeutralColorValue(decl.slice(colon + 1))) return true;
+  }
+  return false;
+};
+
+/**
+ * Returns true when an SVG contains any non-neutral brand color in `fill`,
+ * `stroke`, or `stop-color` attributes, inline `style` attributes, or `<style>`
+ * blocks. Neutral values (`none`, `transparent`, `currentColor`, black, white,
+ * and achromatic/near-achromatic grays) return false so monochrome icons keep
+ * rendering through `.quo-mask` and adapting to theme colors.
+ */
+export const hasNonNeutralSvgColor = (svg: string): boolean => {
+  const withoutComments = svg.replace(/<!--[\s\S]*?-->/g, '');
+
+  for (const match of withoutComments.matchAll(
+    /(?:^|\s)(?:fill|stroke|stop-color)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+  )) {
+    const value = match[1] ?? match[2] ?? '';
+    if (isNonNeutralColorValue(value)) return true;
+  }
+
+  for (const match of withoutComments.matchAll(
+    /(?:^|\s)style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
+  )) {
+    const style = match[1] ?? match[2] ?? '';
+    if (styleBlockHasNonNeutralColor(style)) return true;
+  }
+
+  for (const match of withoutComments.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+    const cssText = (match[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const block of cssText.matchAll(/\{([^}]*)\}/g)) {
+      if (styleBlockHasNonNeutralColor(block[1] ?? '')) return true;
+    }
+  }
+
+  return false;
+};
+
 const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
   const sorted = [...assets].sort((left, right) => compareStrings(left.name, right.name));
   const declarations: string[] = [];
@@ -512,7 +734,6 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
   sorted.forEach((asset, index) => {
     const variable = `LOGO_${index}`;
     variables.set(asset.name, variable);
-    const color = asset.kind === 'png' || asset.name.endsWith('-color');
     if (asset.kind === 'png') {
       const base64 = Buffer.from(asset.bytes).toString('base64');
       declarations.push(
@@ -521,9 +742,11 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
         )} };`,
       );
     } else {
+      const svg = normalizeSvgViewBox(decode(asset.bytes));
+      const color = asset.name.endsWith('-color') || hasNonNeutralSvgColor(svg);
       declarations.push(
         `const ${variable}: GeneratedLogo = { color: ${color}, svg: ${escapeForSingleLine(
-          decode(asset.bytes),
+          svg,
         )} };`,
       );
     }

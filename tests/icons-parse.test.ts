@@ -48,7 +48,13 @@ import {
   isLockStale,
   runPreloadSync,
 } from '../tools/icons/preload.ts';
-import { runIconSync, bundleFromArchive, type SyncOptions } from '../tools/icons/sync.ts';
+import {
+  runIconSync,
+  bundleFromArchive,
+  normalizeSvgViewBox,
+  hasNonNeutralSvgColor,
+  type SyncOptions,
+} from '../tools/icons/sync.ts';
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -1821,3 +1827,102 @@ describe('runPreloadSync (injectable, offline)', () => {
     expect(readGenerated(runtime, PANEL)).toContain(`Upstream: yetone/magpie@${changed.upstream.sha}`);
   });
 });
+
+describe('SVG viewBox normalization and brand color detection', () => {
+  test('normalizeSvgViewBox synthesizes viewBox from numeric width and height when absent', () => {
+    const workbuddy =
+      '<?xml version="1.0" encoding="utf-8" ?><svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64"><rect width="64.0003" height="64"/></svg>';
+    expect(normalizeSvgViewBox(workbuddy)).toBe(
+      '<?xml version="1.0" encoding="utf-8" ?><svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64" viewBox="0 0 64.0003 64"><rect width="64.0003" height="64"/></svg>',
+    );
+
+    const withPx = '<svg xmlns="http://www.w3.org/2000/svg" width="24px" height="32px"><path d="M0 0"/></svg>';
+    expect(normalizeSvgViewBox(withPx)).toBe(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="24px" height="32px" viewBox="0 0 24 32"><path d="M0 0"/></svg>',
+    );
+  });
+
+  test('normalizeSvgViewBox preserves existing viewBox and ignores non-numeric or missing dimensions', () => {
+    const existing = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24"><path d="M0 0"/></svg>';
+    expect(normalizeSvgViewBox(existing)).toBe(existing);
+
+    const relative = '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M0 0"/></svg>';
+    expect(normalizeSvgViewBox(relative)).toBe(relative);
+
+    const percent = '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><path d="M0 0"/></svg>';
+    expect(normalizeSvgViewBox(percent)).toBe(percent);
+
+    const strokeWidthOnly = '<svg xmlns="http://www.w3.org/2000/svg" stroke-width="2" height="24"><path d="M0 0"/></svg>';
+    expect(normalizeSvgViewBox(strokeWidthOnly)).toBe(strokeWidthOnly);
+
+    const zeroDim = '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="24"><path d="M0 0"/></svg>';
+    expect(normalizeSvgViewBox(zeroDim)).toBe(zeroDim);
+  });
+
+  test('hasNonNeutralSvgColor detects non-neutral brand colors in attributes and styles', () => {
+    expect(hasNonNeutralSvgColor('<svg><path fill="#FF9D4D" d="M0 0"/></svg>')).toBe(true);
+    expect(hasNonNeutralSvgColor('<svg><g fill="#2f86bd"><path d="M0 0"/></g></svg>')).toBe(true);
+    expect(hasNonNeutralSvgColor('<svg><path stroke="#0ea5e9" d="M0 0"/></svg>')).toBe(true);
+    expect(hasNonNeutralSvgColor('<svg><defs><linearGradient><stop stop-color="#00c885"/></linearGradient></defs></svg>')).toBe(true);
+    expect(hasNonNeutralSvgColor('<svg><path style="fill: rgb(255, 100, 0); opacity: 1" d="M0 0"/></svg>')).toBe(true);
+    expect(hasNonNeutralSvgColor('<svg><path style="stroke: hsl(210, 80%, 50%)" d="M0 0"/></svg>')).toBe(true);
+    expect(hasNonNeutralSvgColor('<svg><style>.a { fill: coral; }</style><path class="a" d="M0 0"/></svg>')).toBe(true);
+    expect(hasNonNeutralSvgColor('<svg><path fill="url(#g) #ff6600" d="M0 0"/></svg>')).toBe(true);
+  });
+
+  test('hasNonNeutralSvgColor excludes neutral keywords, black, white, and achromatic grays', () => {
+    expect(hasNonNeutralSvgColor('<svg fill="none"><path fill="currentColor" d="M0 0"/></svg>')).toBe(false);
+    expect(hasNonNeutralSvgColor('<svg><path fill="transparent" stroke="black" d="M0 0"/></svg>')).toBe(false);
+    expect(hasNonNeutralSvgColor('<svg><path fill="white" stroke="gray" d="M0 0"/></svg>')).toBe(false);
+    expect(hasNonNeutralSvgColor('<svg><path fill="#000" stroke="#fff" d="M0 0"/></svg>')).toBe(false);
+    expect(hasNonNeutralSvgColor('<svg><path fill="#000000" stroke="#808080" d="M0 0"/></svg>')).toBe(false);
+    expect(hasNonNeutralSvgColor('<svg><path fill="rgb(128, 128, 128)" stroke="hsl(0, 0%, 40%)" d="M0 0"/></svg>')).toBe(false);
+    expect(hasNonNeutralSvgColor('<svg><path fill="rgba(255, 0, 0, 0)" stroke="#ff000000" d="M0 0"/></svg>')).toBe(false);
+    // Near-achromatic charcoal (e.g., JetBrains Air) stays neutral for theme masking.
+    expect(
+      hasNonNeutralSvgColor(
+        '<svg><path style="fill:#19191C;fill:color(display-p3 0.0980 0.0980 0.1098);fill-opacity:1;" d="M0 0"/></svg>',
+      ),
+    ).toBe(false);
+    // XML comments containing color strings must not trigger color classification.
+    expect(hasNonNeutralSvgColor('<svg><!-- fill="#ff9d4d" --><path fill="#000" d="M0 0"/></svg>')).toBe(false);
+  });
+
+  test('runIconSync normalizes missing viewBox and sets color flag from SVG markup', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 91 });
+    fixture.upstream.icons['icon-0.svg'] = bytesOf(
+      '<?xml version="1.0" encoding="utf-8" ?><svg xmlns="http://www.w3.org/2000/svg" width="64.0003" height="64"><path fill="#000" d="M0 0"/></svg>',
+    );
+    fixture.upstream.icons['icon-1.svg'] = bytesOf(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FF9D4D" d="M0 0"/></svg>',
+    );
+    fixture.upstream.icons['icon-2.svg'] = bytesOf(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000000" d="M0 0"/></svg>',
+    );
+
+    const runtime = makeRuntime(base);
+    const { transport } = makeTransport(fixture.upstream, { kind: 'ok' });
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(result.status).toBe('updated');
+
+    const panelText = readGenerated(runtime, PANEL);
+    // icon-0 gets synthesized viewBox and remains color: false
+    expect(panelText).toContain('viewBox=\\"0 0 64.0003 64\\"');
+    const lookupVar = (iconName: string): string => {
+      const match = new RegExp(`"${iconName}": (LOGO_\\d+),`).exec(panelText);
+      expect(match).not.toBeNull();
+      return match![1]!;
+    };
+    const lookupDecl = (iconName: string): string => {
+      const v = lookupVar(iconName);
+      const match = new RegExp(`const ${v}: GeneratedLogo = \\{ ([^;]+) \\};`).exec(panelText);
+      expect(match).not.toBeNull();
+      return match![1]!;
+    };
+    expect(lookupDecl('icon-0')).toContain('color: false');
+    expect(lookupDecl('icon-0')).toContain('viewBox=\\"0 0 64.0003 64\\"');
+    expect(lookupDecl('icon-1')).toContain('color: true');
+    expect(lookupDecl('icon-2')).toContain('color: false');
+  });
+});
+
