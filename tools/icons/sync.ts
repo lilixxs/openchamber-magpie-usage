@@ -220,6 +220,9 @@ const listDirectory = async (
     throw new Error(`contents ${path} is not JSON`);
   }
   if (!Array.isArray(data)) throw new Error(`contents ${path} is not a directory listing`);
+  if (data.length >= 1000) {
+    throw new Error(`contents ${path} truncated at ${data.length} entries`);
+  }
   const files: string[] = [];
   for (const entry of data) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -504,6 +507,88 @@ const generatedLogoKeys = (assets: readonly Asset[]): string[] => {
   return [...keys].sort(compareStrings);
 };
 
+const PNG_STRIP_CHUNKS = new Set([
+  'tEXt',
+  'iTXt',
+  'zTXt',
+  'eXIf',
+  'tIME',
+  'pHYs',
+  'bKGD',
+  'orNT',
+]);
+
+/**
+ * Losslessly strip strictly non-rendering ancillary metadata chunks from a PNG
+ * while preserving all image data and color-profile chunks. Returns the input
+ * unchanged if the bytes do not form a complete chunked PNG (e.g. minimal
+ * synthetic test fixtures).
+ */
+export const stripPngMetadata = (bytes: Uint8Array): Uint8Array => {
+  if (bytes.length < 33) return bytes;
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return bytes;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const kept: Uint8Array[] = [bytes.subarray(0, 8)];
+  let offset = 8;
+  let sawEnd = false;
+  let stripped = false;
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset, false);
+    const chunkEnd = offset + 12 + length;
+    if (chunkEnd > bytes.length) return bytes;
+    const type = String.fromCharCode(
+      bytes[offset + 4]!,
+      bytes[offset + 5]!,
+      bytes[offset + 6]!,
+      bytes[offset + 7]!,
+    );
+    if (PNG_STRIP_CHUNKS.has(type)) {
+      stripped = true;
+    } else {
+      kept.push(bytes.subarray(offset, chunkEnd));
+    }
+    offset = chunkEnd;
+    if (type === 'IEND') {
+      sawEnd = true;
+      break;
+    }
+  }
+  if (!sawEnd || !stripped) return bytes;
+  const total = kept.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const part of kept) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  return out;
+};
+
+/**
+ * Compact an SVG document without altering its visual geometry or embedded
+ * raster data URIs: remove XML declarations, comments, `<metadata>` blocks,
+ * redundant inter-tag whitespace, and excess decimal precision on coordinates.
+ */
+export const optimizeSvg = (svg: string): string => {
+  const placeholders: string[] = [];
+  const masked = svg.replace(/data:image\/[^"'()]+/g, (match) => {
+    const idx = placeholders.push(match) - 1;
+    return `__DATA_URI_${idx}__`;
+  });
+  const cleaned = masked
+    .replace(/<\?xml[^>]*\?>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<metadata[\s\S]*?<\/metadata>/gi, '')
+    .replace(/(?<![0-9.])([1-9]\d*\.\d{4,})(?![0-9.])/g, (match) => String(Number(Number(match).toFixed(2))))
+    .replace(/(?<![0-9.])(0\.\d{5,})(?![0-9.])/g, (match) => String(Number(Number(match).toFixed(4))))
+    .replace(/>\s+</g, '><')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned.replace(/__DATA_URI_(\d+)__/g, (_, index) => placeholders[Number(index)]!);
+};
+
 const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
   const sorted = [...assets].sort((left, right) => compareStrings(left.name, right.name));
   const declarations: string[] = [];
@@ -514,7 +599,7 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
     variables.set(asset.name, variable);
     const color = asset.kind === 'png' || asset.name.endsWith('-color');
     if (asset.kind === 'png') {
-      const base64 = Buffer.from(asset.bytes).toString('base64');
+      const base64 = Buffer.from(stripPngMetadata(asset.bytes)).toString('base64');
       declarations.push(
         `const ${variable}: GeneratedLogo = { color: true, dataUrl: ${escapeForSingleLine(
           `data:image/png;base64,${base64}`,
@@ -523,7 +608,7 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
     } else {
       declarations.push(
         `const ${variable}: GeneratedLogo = { color: ${color}, svg: ${escapeForSingleLine(
-          decode(asset.bytes),
+          optimizeSvg(decode(asset.bytes)),
         )} };`,
       );
     }

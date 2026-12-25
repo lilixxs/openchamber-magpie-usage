@@ -84,6 +84,8 @@ describe('panel bundle', () => {
 
     expect(typeof shared.SOURCE_SHA).toBe('string');
     expect((shared.SOURCE_SHA as string).length).toBeGreaterThan(0);
+    const panelSource = readFileSync(join(root, 'src/panel/logos.generated.ts'), 'utf8');
+    expect(panelSource).toContain(`Upstream: yetone/magpie@${shared.SOURCE_SHA as string}`);
 
     // Every configured override name is either a packaged name or the generic
     // glyph the generated mapping itself uses.
@@ -122,10 +124,15 @@ describe('panel bundle', () => {
 
     // The names the panel is known to rely on resolve through the generated
     // mapping, without hard-coding the whole table here.
-    for (const id of ['claude', 'codex', 'copilot', 'antigravity', 'workbuddy', 'openrouter']) {
+    for (const id of ['claude', 'codex', 'copilot', 'antigravity', 'workbuddy', 'openrouter', 'alma']) {
       const name = (shared.PROVIDER_ICONS as Record<string, string>)[id];
       expect({ id, mapped: name !== undefined && names.has(name) }).toEqual({ id, mapped: true });
     }
+    // Updated upstream entries resolve to dedicated non-generic packaged marks.
+    const paseo = (shared.PROVIDER_ICONS as Record<string, string>)['paseo'];
+    expect(paseo).toBeDefined();
+    expect(paseo).not.toBe('generic');
+    expect(names.has(paseo!)).toBe(true);
   });
 
   test('renders one pool grid per pool row', () => {
