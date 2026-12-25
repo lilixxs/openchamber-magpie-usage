@@ -126,6 +126,7 @@ type SourceBundle = {
   sha: string;
   agentFiles: string[];
   providerFiles: string[];
+  gatewayFiles: string[];
   texts: Map<string, string>;
 };
 
@@ -362,7 +363,9 @@ export const bundleFromArchive = (repo: string, bytes: Uint8Array): SourceBundle
     if (!path.startsWith(prefix)) continue;
     const relative = path.slice(prefix.length);
     const isGoSource =
-      (relative.startsWith('internal/agent/') || relative.startsWith('internal/provider/')) &&
+      (relative.startsWith('internal/agent/') ||
+        relative.startsWith('internal/provider/') ||
+        relative.startsWith('internal/gateway/')) &&
       relative.endsWith('.go') &&
       !relative.endsWith('_test.go');
     if (isGoSource || relative === 'internal/plugin/market.json') {
@@ -378,6 +381,9 @@ export const bundleFromArchive = (repo: string, bytes: Uint8Array): SourceBundle
     providerFiles: [...texts.keys()]
       .filter((path) => path.startsWith('internal/provider/'))
       .sort(),
+    gatewayFiles: [...texts.keys()]
+      .filter((path) => path.startsWith('internal/gateway/'))
+      .sort(),
     texts,
   };
 };
@@ -392,15 +398,23 @@ const loadBundleViaArchive = async (
   return bundleFromArchive(repo, response.body);
 };
 
+const GATEWAY_CONSTANT_FILES = ['internal/gateway/science.go'] as const;
+
 const loadBundleViaContents = async (
   transport: Transport,
   repo: string,
   sha: string,
   concurrency: number,
 ): Promise<SourceBundle> => {
-  const [agentFiles, providerFiles] = await Promise.all([
+  const [agentFiles, providerFiles, optionalGateway] = await Promise.all([
     listDirectory(transport, repo, sha, 'internal/agent'),
     listDirectory(transport, repo, sha, 'internal/provider'),
+    Promise.all(
+      GATEWAY_CONSTANT_FILES.map(async (path) => ({
+        path,
+        text: await fetchRaw(transport, repo, sha, path, true),
+      })),
+    ),
   ]);
   const paths = [
     ...agentFiles,
@@ -413,11 +427,21 @@ const loadBundleViaContents = async (
     path,
     text: (await fetchRaw(transport, repo, sha, path)) ?? '',
   }));
+  const texts = new Map(values.map((value) => [value.path, value.text]));
+  const gatewayFiles: string[] = [];
+  for (const entry of optionalGateway) {
+    if (entry.text !== null) {
+      gatewayFiles.push(entry.path);
+      texts.set(entry.path, entry.text);
+    }
+  }
+  gatewayFiles.sort();
   return {
     sha,
     agentFiles,
     providerFiles,
-    texts: new Map(values.map((value) => [value.path, value.text])),
+    gatewayFiles,
+    texts,
   };
 };
 
@@ -858,11 +882,15 @@ const fullSync = async (args: {
   const providerSources = bundle.providerFiles
     .map((path) => bundle.texts.get(path))
     .filter((text): text is string => typeof text === 'string');
+  const gatewaySources = bundle.gatewayFiles
+    .map((path) => bundle.texts.get(path))
+    .filter((text): text is string => typeof text === 'string');
   const presetSource = bundle.texts.get('internal/provider/presets.go') ?? '';
   const marketSource = bundle.texts.get('internal/plugin/market.json') ?? '';
 
-  const providerConstants = parseStringConstants(providerSources);
-  const agentConstants = parseStringConstants(agentSources);
+  const gatewayConstants = parseStringConstants(gatewaySources);
+  const providerConstants = parseStringConstants(providerSources, gatewayConstants);
+  const agentConstants = parseStringConstants(agentSources, gatewayConstants);
   const presets = parsePresetIcons(presetSource, providerConstants);
   const agents = agentSources.flatMap((source) => parseAgentIcons(source, agentConstants));
   const googleApps = providerSources.flatMap((source) => parseGoogleAppIcons(source));
