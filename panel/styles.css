@@ -1158,13 +1158,15 @@ body .oc-sdk-badge[data-tone] {
   gap: 3px 8px;
 }
 
-.mapping-list {
+.mapping-list,
+.threshold-list {
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
-.mapping-row {
+.mapping-row,
+.threshold-row {
   display: grid;
   grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr) auto;
   align-items: end;
@@ -1172,6 +1174,14 @@ body .oc-sdk-badge[data-tone] {
   padding: 7px;
   border: 1px solid color-mix(in srgb, var(--oc-fg) 9%, transparent);
   border-radius: calc(var(--oc-radius) - 1px);
+}
+
+.threshold-row {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr) auto;
+}
+
+.threshold-row .input-with-unit .number-input {
+  padding-inline-end: 1.75rem;
 }
 
 .mapping-field {
@@ -1571,7 +1581,8 @@ body .oc-sdk-badge[data-tone] {
 }
 
 @container (max-width: 25rem) {
-  .mapping-row {
+  .mapping-row,
+  .threshold-row {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 

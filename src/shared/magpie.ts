@@ -63,7 +63,8 @@ export type ConfigField =
   | 'fontScale'
   | 'cardOrder'
   | 'language'
-  | 'providerIcons';
+  | 'providerIcons'
+  | 'lowQuotaThresholds';
 
 /** One safe, displayable problem. Never carries the key or the file text. */
 export type ConfigFieldIssue = {
@@ -127,6 +128,12 @@ export type ServiceConfig = {
    * ignored by the panel. Nothing here can mark the config invalid.
    */
   providerIcons: Record<string, string>;
+  /**
+   * Per-provider low-quota warning thresholds (remaining percent, 0–100).
+   * Lenient by design: a missing or malformed value yields `{}`, bad entries
+   * are dropped, and unlisted providers fall back to `DEFAULT_LOW_QUOTA_THRESHOLD`.
+   */
+  lowQuotaThresholds: Record<string, number>;
   source: ConfigSource;
   /** Whether a config file was found at the configured path. */
   present: boolean;
@@ -156,6 +163,8 @@ export type ConfigReport = {
   languageInvalid: boolean;
   /** Provider-to-icon-name overrides. Never carries anything derived from the key. */
   providerIcons: Record<string, string>;
+  /** Per-provider low-quota warning thresholds (remaining percent, 0–100). */
+  lowQuotaThresholds: Record<string, number>;
   /** Present after the service rebuilt a damaged file; `null` otherwise. */
   recovery: ConfigRecovery | null;
   source: ConfigSource;
@@ -166,7 +175,7 @@ export type ConfigReport = {
 };
 
 /**
- * The seven editable settings as the Settings modal submits them in form mode.
+ * The eight editable settings as the Settings modal submits them in form mode.
  * Unlike {@link ConfigReport}, this carries the key itself and only exists on
  * the service-to-panel `/config/raw`/`/config/save` paths; it is never part of
  * `GET /config`.
@@ -179,10 +188,11 @@ export type ConfigSettingsValues = {
   cardOrder: string[];
   language: string;
   providerIcons: Record<string, string>;
+  lowQuotaThresholds: Record<string, number>;
 };
 
 /**
- * `GET /config/raw`: the current file text plus the same seven values in a
+ * `GET /config/raw`: the current file text plus the same eight values in a
  * shape the Settings modal can populate a form with. `fromFile` is false when
  * the file is missing or unreadable, so the panel can warn before a raw save.
  */
@@ -217,6 +227,7 @@ export const fallbackConfig = (): ServiceConfig => ({
   language: DEFAULT_LANGUAGE,
   languageInvalid: false,
   providerIcons: {},
+  lowQuotaThresholds: {},
   source: 'default',
   present: false,
   validity: 'missing',
@@ -369,6 +380,61 @@ export const parseProviderIcons = (value: unknown): Record<string, string> => {
   return icons;
 };
 
+/**
+ * Per-provider low-quota warning thresholds: remaining quota percentage at or
+ * below which a window bar is marked low (`data-low="true"`). Providers without
+ * an explicit override fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` (0.5%).
+ */
+export const DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+export const MIN_LOW_QUOTA_THRESHOLD = 0;
+export const MAX_LOW_QUOTA_THRESHOLD = 100;
+export const MAX_LOW_QUOTA_THRESHOLDS = 200;
+export const MAX_LOW_QUOTA_PROVIDER_LENGTH = 80;
+
+/** The template's own default: no per-provider overrides (all providers use 0.5%). */
+export const DEFAULT_LOW_QUOTA_THRESHOLDS: Readonly<Record<string, number>> = Object.freeze({});
+
+/**
+ * Reads `lowQuotaThresholds` leniently. Only a root-level object is considered;
+ * anything else yields `{}`. Own enumerable string keys of 1..80 characters and
+ * finite numbers in `0..100` are kept (normalising `-0` to `0`), up to
+ * `MAX_LOW_QUOTA_THRESHOLDS` entries. Bad entries are dropped silently without
+ * marking the config invalid.
+ *
+ * Every name is kept as an own data property through `defineProperty`, so
+ * `__proto__`, `constructor`, and `prototype` stay ordinary mappings instead
+ * of reaching through the prototype chain.
+ */
+export const parseLowQuotaThresholds = (value: unknown): Record<string, number> => {
+  const thresholds: Record<string, number> = {};
+  if (!isRecord(value)) return thresholds;
+
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    if (count >= MAX_LOW_QUOTA_THRESHOLDS) break;
+    if (key === '' || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) continue;
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    const raw = value[key];
+    if (
+      typeof raw !== 'number' ||
+      !Number.isFinite(raw) ||
+      raw < MIN_LOW_QUOTA_THRESHOLD ||
+      raw > MAX_LOW_QUOTA_THRESHOLD
+    ) {
+      continue;
+    }
+    Object.defineProperty(thresholds, key, {
+      value: raw === 0 ? 0 : raw,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    count += 1;
+  }
+
+  return thresholds;
+};
+
 export type CardOrderParse = {
   order: string[];
   invalid: boolean;
@@ -493,6 +559,46 @@ export const validateConfigSettingsValues = (
     }
   }
 
+  const lowQuotaThresholds: Record<string, number> = {};
+  if (raw.lowQuotaThresholds !== undefined) {
+    if (!isRecord(raw.lowQuotaThresholds)) {
+      return { ok: false, message: 'lowQuotaThresholds must be a JSON object.' };
+    }
+    const names = Object.keys(raw.lowQuotaThresholds);
+    if (names.length > MAX_LOW_QUOTA_THRESHOLDS) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`,
+      };
+    }
+    for (const name of names) {
+      if (name.length === 0 || name.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
+        return {
+          ok: false,
+          message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`,
+        };
+      }
+      const value = raw.lowQuotaThresholds[name];
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value < MIN_LOW_QUOTA_THRESHOLD ||
+        value > MAX_LOW_QUOTA_THRESHOLD
+      ) {
+        return {
+          ok: false,
+          message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
+        };
+      }
+      Object.defineProperty(lowQuotaThresholds, name, {
+        value: value === 0 ? 0 : value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+
   return {
     ok: true,
     value: {
@@ -503,6 +609,7 @@ export const validateConfigSettingsValues = (
       language: language.value,
       cardOrder,
       providerIcons,
+      lowQuotaThresholds,
     },
   };
 };
@@ -590,6 +697,10 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
   // are ignored by the panel, and this never changes `validity`.
   const providerIcons = parseProviderIcons(own('providerIcons'));
 
+  // Lenient per-provider thresholds: bad entries are dropped and unlisted
+  // providers fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` without changing `validity`.
+  const lowQuotaThresholds = parseLowQuotaThresholds(own('lowQuotaThresholds'));
+
   return {
     ok: true,
     issues,
@@ -606,6 +717,7 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
       language,
       languageInvalid,
       providerIcons,
+      lowQuotaThresholds,
       source: 'file',
       present: true,
       validity: issues.length === 0 ? 'valid' : 'invalid',

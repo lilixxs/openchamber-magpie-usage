@@ -24,10 +24,15 @@ import {
   DEFAULT_BASE_URL,
   DEFAULT_FONT_SCALE,
   DEFAULT_LANGUAGE,
+  DEFAULT_LOW_QUOTA_THRESHOLDS,
   DEFAULT_PROVIDER_ICONS,
   DEFAULT_REFRESH_SECONDS,
+  MAX_LOW_QUOTA_PROVIDER_LENGTH,
+  MAX_LOW_QUOTA_THRESHOLD,
+  MAX_LOW_QUOTA_THRESHOLDS,
   MAX_PROVIDER_ICON_LENGTH,
   MAX_PROVIDER_ICONS,
+  MIN_LOW_QUOTA_THRESHOLD,
   fallbackConfig,
   normaliseBaseUrl,
   parseApiKeyValue,
@@ -35,6 +40,7 @@ import {
   parseConfigObject,
   parseFontScaleValue,
   parseLanguageValue,
+  parseLowQuotaThresholds,
   parseProviderIcons,
   parseRefreshSecondsValue,
   validateConfigSettingsValues,
@@ -183,6 +189,56 @@ const provedProviderIcons = (property: Node, body: string): Record<string, strin
 };
 
 /**
+ * Rebuilds a `lowQuotaThresholds` object from the AST with own data properties,
+ * so a `"__proto__"` provider key is never swallowed by the prototype setter.
+ */
+const materialiseThresholdMap = (node: Node): Record<string, unknown> => {
+  const bag: Record<string, unknown> = {};
+  if (node.type !== 'object' || !node.children) return bag;
+  for (const child of node.children) {
+    if (child.type !== 'property') continue;
+    const keyNode = child.children?.[0];
+    const valueNode = child.children?.[1];
+    if (!keyNode || typeof keyNode.value !== 'string' || !valueNode) continue;
+    Object.defineProperty(bag, keyNode.value, {
+      value: valueNode.type === 'number' && typeof valueNode.value === 'number' ? valueNode.value : null,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return bag;
+};
+
+/** The threshold mapping from an already-valid root tree, or `null` when absent. */
+const lowQuotaThresholdsFromTree = (tree: Node | undefined): Record<string, number> | null => {
+  if (!tree || tree.type !== 'object' || !tree.children) return null;
+  let valueNode: Node | undefined;
+  for (const child of tree.children) {
+    if (child.type !== 'property') continue;
+    const key = child.children?.[0]?.value;
+    if (key === 'lowQuotaThresholds') valueNode = child.children?.[1];
+  }
+  if (!valueNode) return null;
+  if (valueNode.type !== 'object') return {};
+  return parseLowQuotaThresholds(materialiseThresholdMap(valueNode));
+};
+
+/** Recovery variant for `lowQuotaThresholds`: only a zero-error object slice is trusted. */
+const provedLowQuotaThresholds = (property: Node, body: string): Record<string, number> | null => {
+  const valueNode = property.children?.[1];
+  if (!valueNode || valueNode.length <= 0) return null;
+  const slice = body.slice(valueNode.offset, valueNode.offset + valueNode.length);
+  if (slice.trim() === '') return null;
+  const errors: ParseError[] = [];
+  parse(slice, errors, JSONC_PARSE_OPTIONS);
+  if (errors.length > 0) return null;
+  const node = parseTree(slice, [], JSONC_PARSE_OPTIONS);
+  if (!node || node.type !== 'object') return null;
+  return parseLowQuotaThresholds(materialiseThresholdMap(node));
+};
+
+/**
  * Parses the config file text. A document-level problem falls back to the
  * loopback default plus a safe issue; field-level lenient problems keep the
  * endpoint and key and are listed in `issues`.
@@ -214,11 +270,14 @@ export const parseConfigText = (text: string): { config: ServiceConfig } => {
     );
   }
 
-  // `inspection.value` already lost any `__proto__` icon key to the parser's
-  // setter; rebuild the one field from the tree so own keys survive.
+  // `inspection.value` already lost any `__proto__` provider key to the parser's
+  // setter; rebuild the map fields from the tree so own keys survive.
   const { body } = splitLeadingBom(text);
-  const icons = providerIconsFromTree(parseTree(body, [], JSONC_PARSE_OPTIONS));
+  const tree = parseTree(body, [], JSONC_PARSE_OPTIONS);
+  const icons = providerIconsFromTree(tree);
   if (icons !== null) parsed.config.providerIcons = icons;
+  const thresholds = lowQuotaThresholdsFromTree(tree);
+  if (thresholds !== null) parsed.config.lowQuotaThresholds = thresholds;
 
   return { config: parsed.config };
 };
@@ -230,6 +289,7 @@ export type ConfigRecoveryValues = {
   fontScale: number;
   language: string;
   providerIcons: Record<string, string>;
+  lowQuotaThresholds: Record<string, number>;
 };
 
 export type ConfigRecoveryResult = {
@@ -245,6 +305,7 @@ const RECOVERABLE_FIELDS: ConfigField[] = [
   'fontScale',
   'language',
   'providerIcons',
+  'lowQuotaThresholds',
 ];
 
 const allDefaulted = (): ConfigRecoveryResult => ({
@@ -255,6 +316,7 @@ const allDefaulted = (): ConfigRecoveryResult => ({
     fontScale: DEFAULT_FONT_SCALE,
     language: DEFAULT_LANGUAGE,
     providerIcons: { ...DEFAULT_PROVIDER_ICONS },
+    lowQuotaThresholds: { ...DEFAULT_LOW_QUOTA_THRESHOLDS },
   },
   restored: [],
   defaulted: [...RECOVERABLE_FIELDS],
@@ -404,6 +466,19 @@ export const recoverConfigValues = (text: string): ConfigRecoveryResult => {
     }
   }
 
+  if (!has('lowQuotaThresholds')) {
+    defaulted.add('lowQuotaThresholds');
+  } else {
+    const property = uniqueProperty('lowQuotaThresholds');
+    const proved = property ? provedLowQuotaThresholds(property, body) : null;
+    if (proved !== null) {
+      result.values.lowQuotaThresholds = proved;
+      restored.add('lowQuotaThresholds');
+    } else {
+      defaulted.add('lowQuotaThresholds');
+    }
+  }
+
   result.restored = RECOVERABLE_FIELDS.filter((field) => restored.has(field));
   result.defaulted = RECOVERABLE_FIELDS.filter((field) => defaulted.has(field));
   return result;
@@ -531,6 +606,64 @@ const validateProviderIconsNode = (node: Node | undefined): ProviderIconsValidat
   return { ok: true, value: icons };
 };
 
+type LowQuotaThresholdsValidation =
+  | { ok: true; value: Record<string, number> }
+  | { ok: false; message: string };
+
+/**
+ * Strict `lowQuotaThresholds` validation from a root tree. Own names are
+ * rebuilt with `defineProperty`, so `__proto__` survives.
+ */
+const validateLowQuotaThresholdsNode = (node: Node | undefined): LowQuotaThresholdsValidation => {
+  if (!node || node.type !== 'object' || !node.children) {
+    return { ok: false, message: 'lowQuotaThresholds must be a JSON object.' };
+  }
+
+  const thresholds: Record<string, number> = {};
+  for (const child of node.children) {
+    if (child.type !== 'property') continue;
+    const keyNode = child.children?.[0];
+    const valueNode = child.children?.[1];
+    if (!keyNode || typeof keyNode.value !== 'string') {
+      return { ok: false, message: 'lowQuotaThresholds keys must be strings.' };
+    }
+    const key = keyNode.value;
+    if (key.length === 0 || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`,
+      };
+    }
+    if (
+      !valueNode ||
+      valueNode.type !== 'number' ||
+      typeof valueNode.value !== 'number' ||
+      !Number.isFinite(valueNode.value) ||
+      valueNode.value < MIN_LOW_QUOTA_THRESHOLD ||
+      valueNode.value > MAX_LOW_QUOTA_THRESHOLD
+    ) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
+      };
+    }
+    Object.defineProperty(thresholds, key, {
+      value: valueNode.value === 0 ? 0 : valueNode.value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    if (Object.keys(thresholds).length > MAX_LOW_QUOTA_THRESHOLDS) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`,
+      };
+    }
+  }
+
+  return { ok: true, value: thresholds };
+};
+
 /**
  * Writes the six non-order settings in place with `modify`/`applyEdits`, then
  * reuses {@link setCardOrderText} for `cardOrder` so the array keeps exactly
@@ -565,6 +698,7 @@ export const setConfigValuesText = (
     // `modify` serialises objects with `Object.keys`, so own `__proto__`
     // names from `validateConfigSettingsValues` survive the round trip.
     ['providerIcons', values.providerIcons],
+    ['lowQuotaThresholds', values.lowQuotaThresholds],
   ];
 
   let edited = body;
@@ -634,11 +768,12 @@ export const validateRawConfigDocument = (
     cardOrder: ownOrDefault('cardOrder', []),
     language: ownOrDefault('language', DEFAULT_LANGUAGE),
     providerIcons: ownOrDefault('providerIcons', {}),
+    lowQuotaThresholds: ownOrDefault('lowQuotaThresholds', {}),
   });
   if (!validated.ok) return { ok: false, message: validated.message };
 
-  // `inspection.value` loses an own `__proto__` icon name to the parser's
-  // setter, so the mapping is validated and rebuilt from the tree instead.
+  // `inspection.value` loses an own `__proto__` provider name to the parser's
+  // setter, so map fields are validated and rebuilt from the tree instead.
   const { body } = splitLeadingBom(text);
   const tree = parseTree(body, [], JSONC_PARSE_OPTIONS);
   let providerIcons = validated.value.providerIcons;
@@ -649,7 +784,15 @@ export const validateRawConfigDocument = (
     providerIcons = strict.value;
   }
 
-  return { ok: true, values: { ...validated.value, providerIcons } };
+  let lowQuotaThresholds = validated.value.lowQuotaThresholds;
+  const thresholdProperty = findRootProperty(tree, 'lowQuotaThresholds');
+  if (thresholdProperty) {
+    const strict = validateLowQuotaThresholdsNode(thresholdProperty.children?.[1]);
+    if (!strict.ok) return { ok: false, message: strict.message };
+    lowQuotaThresholds = strict.value;
+  }
+
+  return { ok: true, values: { ...validated.value, providerIcons, lowQuotaThresholds } };
 };
 
 /** The service's strict raw check, against the loopback default endpoint. */

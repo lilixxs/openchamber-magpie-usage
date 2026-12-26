@@ -171,6 +171,7 @@ describe('conservative recovery', () => {
       "fontScale": 150,
       "language": "zh-CN",
       "providerIcons": {"openai-mm": "claude"},
+      "lowQuotaThresholds": {"claude": 20},
       "cardOrder": ["old"]
     `;
     const recovered = recoverConfigValues(text);
@@ -181,6 +182,7 @@ describe('conservative recovery', () => {
       fontScale: 150,
       language: 'zh-CN',
       providerIcons: { 'openai-mm': 'claude' },
+      lowQuotaThresholds: { claude: 20 },
     });
     expect(recovered.restored).toEqual([
       'baseUrl',
@@ -189,6 +191,7 @@ describe('conservative recovery', () => {
       'fontScale',
       'language',
       'providerIcons',
+      'lowQuotaThresholds',
     ]);
     expect(recovered.defaulted).toEqual([]);
   });
@@ -262,6 +265,7 @@ describe('conservative recovery', () => {
       'fontScale',
       'language',
       'providerIcons',
+      'lowQuotaThresholds',
     ]);
   });
 
@@ -327,6 +331,32 @@ describe('conservative recovery', () => {
     const recovered = recoverConfigValues('{"refreshSeconds":5,"refreshSeconds":10}');
     expect(recovered.values.refreshSeconds).toBe(DEFAULT_REFRESH_SECONDS);
     expect(recovered.defaulted).toContain('refreshSeconds');
+  });
+
+  test('recovers lowQuotaThresholds including prototype keys, and defaults when duplicated or truncated', () => {
+    const recovered = recoverConfigValues(
+      `{
+        "lowQuotaThresholds": {
+          // comment inside thresholds
+          "__proto__": 15,
+          "claude": 20.5,
+          "bad": 120
+        }
+      }`,
+    );
+    expect(Object.hasOwn(recovered.values.lowQuotaThresholds, '__proto__')).toBe(true);
+    expect(recovered.values.lowQuotaThresholds['__proto__']).toBe(15);
+    expect(recovered.values.lowQuotaThresholds['claude']).toBe(20.5);
+    expect(recovered.values.lowQuotaThresholds['bad']).toBeUndefined();
+    expect(recovered.restored).toContain('lowQuotaThresholds');
+
+    const dup = recoverConfigValues('{"lowQuotaThresholds":{"a":10},"lowQuotaThresholds":{"b":20}}');
+    expect(dup.values.lowQuotaThresholds).toEqual({});
+    expect(dup.defaulted).toContain('lowQuotaThresholds');
+
+    const truncated = recoverConfigValues('{"lowQuotaThresholds":{"a":10');
+    expect(truncated.values.lowQuotaThresholds).toEqual({});
+    expect(truncated.defaulted).toContain('lowQuotaThresholds');
   });
 });
 
@@ -396,18 +426,29 @@ describe('local cardOrder edit', () => {
     }
   });
 
-  test('the template is itself valid JSONC with the seven active keys', () => {
+  test('the template is itself valid JSONC with the eight active keys', () => {
     const text = renderConfigTemplate(['a|b|']);
     const inspection = inspectConfigDocument(text);
     expect(inspection.state).toBe('ok');
     if (inspection.state !== 'ok') return;
     expect(Object.keys(inspection.value).sort()).toEqual(
-      ['apiKey', 'baseUrl', 'cardOrder', 'fontScale', 'language', 'providerIcons', 'refreshSeconds'].sort(),
+      [
+        'apiKey',
+        'baseUrl',
+        'cardOrder',
+        'fontScale',
+        'language',
+        'lowQuotaThresholds',
+        'providerIcons',
+        'refreshSeconds',
+      ].sort(),
     );
     expect(inspection.value.cardOrder).toEqual(['a|b|']);
     // The template's own default: every provider collapses into the keys icon.
     expect(inspection.value.providerIcons).toEqual({ '~keys': 'magpie' });
+    expect(inspection.value.lowQuotaThresholds).toEqual({});
     expect(text).toContain('// providerIcons：');
+    expect(text).toContain('// lowQuotaThresholds：');
   });
 });
 
@@ -420,6 +461,7 @@ describe('setConfigValuesText', () => {
     cardOrder: ['k1', 'k2'],
     language: 'zh-CN',
     providerIcons: { '~keys': 'magpie', openai: 'claude' },
+    lowQuotaThresholds: { claude: 20, codex: 10 },
     ...overrides,
   });
 
@@ -563,6 +605,28 @@ describe('setConfigValuesText', () => {
     ).toBeNull();
     expect(setConfigValuesText('[1,2,3]', values())).toBeNull();
   });
+
+  test('an own __proto__ key in lowQuotaThresholds survives the in-place edit', () => {
+    const thresholds: Record<string, number> = {};
+    Object.defineProperty(thresholds, '__proto__', {
+      value: 15,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    thresholds['claude'] = 25;
+    const next = setConfigValuesText(
+      '{\n  "baseUrl": "http://127.0.0.1:3425"\n}\n',
+      values({ lowQuotaThresholds: thresholds }),
+    );
+    expect(next).not.toBeNull();
+    expect(next).toContain('"lowQuotaThresholds"');
+    const parsed = parseConfigText(next ?? '').config;
+    expect(Object.hasOwn(parsed.lowQuotaThresholds, '__proto__')).toBe(true);
+    expect(parsed.lowQuotaThresholds['__proto__']).toBe(15);
+    expect(parsed.lowQuotaThresholds['claude']).toBe(25);
+    expect(Object.getPrototypeOf(parsed.lowQuotaThresholds)).toBe(Object.prototype);
+  });
 });
 
 describe('validateRawConfigText', () => {
@@ -576,7 +640,8 @@ describe('validateRawConfigText', () => {
       '  "fontScale": 150,',
       '  "language": "zh-CN",',
       '  "cardOrder": ["a|b|"],',
-      '  "providerIcons": { "~keys": "magpie" }',
+      '  "providerIcons": { "~keys": "magpie" },',
+      '  "lowQuotaThresholds": { "claude": 20 }',
       '}',
       '',
     ].join('\n');
@@ -591,6 +656,7 @@ describe('validateRawConfigText', () => {
       cardOrder: ['a|b|'],
       language: 'zh-CN',
       providerIcons: { '~keys': 'magpie' },
+      lowQuotaThresholds: { claude: 20 },
     });
   });
 
@@ -605,6 +671,7 @@ describe('validateRawConfigText', () => {
     expect(result.values.language).toBe(DEFAULT_LANGUAGE);
     expect(result.values.cardOrder).toEqual([]);
     expect(result.values.providerIcons).toEqual({});
+    expect(result.values.lowQuotaThresholds).toEqual({});
   });
 
   test('rejects syntax errors, trailing commas, duplicate top-level keys, and non-object roots', () => {
@@ -659,6 +726,26 @@ describe('validateRawConfigText', () => {
     expect(icons['__proto__']).toBe('claude');
     expect(Object.getPrototypeOf(icons)).toBe(Object.prototype);
     expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  test('rejects malformed lowQuotaThresholds and keeps an own __proto__ key safely', () => {
+    expect(validateRawConfigText('{"lowQuotaThresholds":"nope"}').ok).toBe(false);
+    expect(validateRawConfigText('{"lowQuotaThresholds":{"a":"20"}}').ok).toBe(false);
+    expect(validateRawConfigText('{"lowQuotaThresholds":{"a":-1}}').ok).toBe(false);
+    expect(validateRawConfigText('{"lowQuotaThresholds":{"a":101}}').ok).toBe(false);
+    expect(validateRawConfigText('{"lowQuotaThresholds":{"":10}}').ok).toBe(false);
+
+    const result = validateRawConfigText(
+      '{"lowQuotaThresholds":{"__proto__":12.5,"constructor":0,"claude":100}}',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const thresholds = result.values.lowQuotaThresholds;
+    expect(Object.hasOwn(thresholds, '__proto__')).toBe(true);
+    expect(thresholds['__proto__']).toBe(12.5);
+    expect(thresholds['constructor']).toBe(0);
+    expect(thresholds['claude']).toBe(100);
+    expect(Object.getPrototypeOf(thresholds)).toBe(Object.prototype);
   });
 });
 

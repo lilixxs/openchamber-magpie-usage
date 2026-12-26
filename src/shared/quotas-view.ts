@@ -5,7 +5,13 @@
  * Pure functions over the decoded gateway payload: no DOM, no Node, nothing
  * from `service/` or `panel/`, so the panel bundle and the tests share them.
  */
-import type { QuotaCard, QuotaWindow } from './magpie.ts';
+import {
+  DEFAULT_LOW_QUOTA_THRESHOLD,
+  MAX_LOW_QUOTA_THRESHOLD,
+  MIN_LOW_QUOTA_THRESHOLD,
+  type QuotaCard,
+  type QuotaWindow,
+} from './magpie.ts';
 import { formatAmount, quotaUsedPercent } from './format.ts';
 import { ICON_NAMES, PROVIDER_ICONS } from './provider-icons.generated.ts';
 
@@ -193,7 +199,7 @@ const bundled = (name: unknown): name is string =>
   typeof name === 'string' && PACKAGED_ICONS.has(name);
 
 /** The part after the provider's last `/`: the id magpie names the card after. */
-const providerKey = (provider: string): string => {
+export const providerKey = (provider: string): string => {
   const cut = provider.lastIndexOf('/');
   return cut === -1 ? provider : provider.slice(cut + 1);
 };
@@ -252,3 +258,42 @@ export const logoFor = (
   }
   return GENERIC_LOGO;
 };
+
+/* -------------------------------------------------------------------------- */
+/* Low-quota thresholds                                                       */
+/* -------------------------------------------------------------------------- */
+
+export type LowQuotaTarget = string | { provider: string | null } | null;
+
+/**
+ * The low-quota warning threshold (remaining percent, 0–100) for a provider.
+ * Uses the same last-segment key resolution and own-property lookup safety as
+ * `logoFor`; falls back to `DEFAULT_LOW_QUOTA_THRESHOLD` (0.5%) when unlisted
+ * or when an override entry is unusable.
+ */
+export const lowQuotaThresholdFor = (
+  target: LowQuotaTarget,
+  overrides?: Readonly<Record<string, number>> | null,
+): number => {
+  const provider = typeof target === 'string' ? target : target?.provider ?? null;
+  const key = provider ? providerKey(provider) : '';
+  if (key !== '' && overrides && owns(overrides, key)) {
+    const configured = overrides[key];
+    if (
+      typeof configured === 'number' &&
+      Number.isFinite(configured) &&
+      configured >= MIN_LOW_QUOTA_THRESHOLD &&
+      configured <= MAX_LOW_QUOTA_THRESHOLD
+    ) {
+      return configured === 0 ? 0 : configured;
+    }
+  }
+  return DEFAULT_LOW_QUOTA_THRESHOLD;
+};
+
+/** True when `leftPercent` is present and at or below the provider's warning threshold. */
+export const isLowQuota = (
+  leftPercent: number | null,
+  target: LowQuotaTarget,
+  overrides?: Readonly<Record<string, number>> | null,
+): boolean => leftPercent !== null && leftPercent <= lowQuotaThresholdFor(target, overrides);

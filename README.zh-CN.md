@@ -107,7 +107,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **窗口布局**：按上游 `pool` 分组，单 `pool` 一行两列（卡片宽度 `< 260px` 自动切换单列）；同 `pool` 内尾缀为 `(High)` / `(Low)` / `(Medium)` 的分层模型自动折叠（无时长窗口时保留用量最高的一层）。
 - **窗口格内容**：
   - 窗口名与 `N% left`
-  - 4px 剩余进度条（`≤ 0.5%` 使用 warning 色）
+  - 4px 剩余进度条（剩余额度小于等于该供应商的 `lowQuotaThresholds` 阈值时使用 warning 色，默认 `0.5%`）
   - `剩余 / 上限 单位`（由 `limit − amount` 算出，无法计算时直接显示上游 `display`）
   - `resets …`、`runs out …` 与 `pool …`
 
@@ -203,8 +203,9 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 - **头部状态与路径**：显示文件状态（**正在检查…** / **无法检查** / **未创建** / **有效** / **无效** / **无法读取**，仅反映配置文件状态）、未保存标记，以及可换行并点击复制的完整 `configPath` 按钮。
 - **诊断、恢复与创建**：展示校验问题与损坏重建后的恢复详情；文件缺失时提供带确认/取消步骤的 **创建配置文件** 按钮。
-- **面板配置**：用键名气泡标注全部 7 项设置（`baseUrl`、`apiKey`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`cardOrder`）。
+- **面板配置**：用键名气泡标注全部 8 项设置（`baseUrl`、`apiKey`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`lowQuotaThresholds`、`cardOrder`）。
   - `apiKey` 默认掩码输入，支持显示/隐藏与清除，不配置时留空。
+  - `lowQuotaThresholds` 支持按供应商配置低额度警告百分比（`0–100`，未配置时默认 `0.5%`）。
   - `cardOrder` 支持通过上移、下移、移除、填入当前配额卡及清空顺序图标按钮维护。
 - **配置代码**：直接编辑完整 `config.jsonc` 文本，支持通过复制与粘贴导入或导出配置。
   - 编辑器上方提供 **帮助** 链接（跳转 GitHub 文档）与 **校验** 按钮。
@@ -274,7 +275,9 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
   "cardOrder": [],
   "language": "auto",
   // 新建模板仅包含 "~keys"；下面 "openai-mm" 为自定义映射示例。
-  "providerIcons": { "~keys": "magpie", "openai-mm": "openai" }
+  "providerIcons": { "~keys": "magpie", "openai-mm": "openai" },
+  // 按供应商配置的低额度警告阈值（剩余百分比 0–100，默认 0.5）。
+  "lowQuotaThresholds": { "claude": 20 }
 }
 ```
 
@@ -289,6 +292,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | `cardOrder` | 否 | 字符串数组，最多 `500` 项、每项 `1–200` 字符；宽松解析，异常项静默丢弃。 |
 | `language` | 否 | `auto`（默认）、`en` 或 `zh-CN`（区分大小写）；非法或非运行时语言回退 `auto` 并提示，不影响端点与密钥。 |
 | `providerIcons` | 否 | `provider` 末段名到打包图标名的映射，最多 `200` 项（键值各限 `80` 字符）；异常项与未知图标静默忽略，不影响配置有效状态。新建模板默认 `{ "~keys": "magpie" }`。 |
+| `lowQuotaThresholds` | 否 | `provider` 末段名到低额度警告阈值（剩余百分比 `0–100`，支持小数）的映射，最多 `200` 项（键限 `80` 字符）；未配置的供应商默认使用 `0.5%`。宽松读取时异常项静默忽略，严格校验时拒绝。新建模板默认 `{}`。 |
 
 ### 运行行为与首次打开
 
@@ -307,7 +311,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | --- | --- |
 | `GET /health` | 返回 `{ ok, name, apiVersion }`。 |
 | `GET /config` | 返回当前生效配置、路径、`validity`、`issues`、`recovery` 与布尔值 `apiKeyConfigured`（绝不返回密钥）。 |
-| `GET /config/raw` | 授权设置读取接口：返回 `rawText`、`revision`（UTF-8 SHA-256 十六进制摘要）与含 `apiKey` 的当前 7 项 `values`。 |
+| `GET /config/raw` | 授权设置读取接口：返回 `rawText`、`revision`（UTF-8 SHA-256 十六进制摘要）与含 `apiKey` 的当前 8 项 `values`。 |
 | `POST /config/create` | 请求体 `{}` 或 `{ "order"?: string[] }`（上限 `64 KiB`）；幂等创建模板，文件已存在时原样保留并返回 `created: false`。 |
 | `POST /config/order` | 请求体 `{ "order": string[] }`（上限 `64 KiB`）；只就地更新 `cardOrder`（结构损坏时原地重建）。 |
 | `POST /config/save` | 请求体 `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }`（上限 `256 KiB`）；校验基线防并发冲突（不一致返回 `409 config-conflict`），变更端点或密钥后立即清空额度缓存。 |

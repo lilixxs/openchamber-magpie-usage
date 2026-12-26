@@ -31,6 +31,7 @@ var fallbackConfig = () => ({
   language: DEFAULT_LANGUAGE,
   languageInvalid: false,
   providerIcons: {},
+  lowQuotaThresholds: {},
   source: "default",
   present: false,
   validity: "missing",
@@ -136,6 +137,38 @@ var parseProviderIcons = (value) => {
   }
   return icons;
 };
+var DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+var MIN_LOW_QUOTA_THRESHOLD = 0;
+var MAX_LOW_QUOTA_THRESHOLD = 100;
+var MAX_LOW_QUOTA_THRESHOLDS = 200;
+var MAX_LOW_QUOTA_PROVIDER_LENGTH = 80;
+var DEFAULT_LOW_QUOTA_THRESHOLDS = Object.freeze({});
+var parseLowQuotaThresholds = (value) => {
+  const thresholds = {};
+  if (!isRecord(value))
+    return thresholds;
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    if (count >= MAX_LOW_QUOTA_THRESHOLDS)
+      break;
+    if (key === "" || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH)
+      continue;
+    if (!Object.prototype.hasOwnProperty.call(value, key))
+      continue;
+    const raw = value[key];
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < MIN_LOW_QUOTA_THRESHOLD || raw > MAX_LOW_QUOTA_THRESHOLD) {
+      continue;
+    }
+    Object.defineProperty(thresholds, key, {
+      value: raw === 0 ? 0 : raw,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+    count += 1;
+  }
+  return thresholds;
+};
 var parseCardOrderDetailed = (value) => {
   if (value === undefined)
     return { order: [], invalid: false, message: null };
@@ -231,6 +264,40 @@ var validateConfigSettingsValues = (raw) => {
       });
     }
   }
+  const lowQuotaThresholds = {};
+  if (raw.lowQuotaThresholds !== undefined) {
+    if (!isRecord(raw.lowQuotaThresholds)) {
+      return { ok: false, message: "lowQuotaThresholds must be a JSON object." };
+    }
+    const names = Object.keys(raw.lowQuotaThresholds);
+    if (names.length > MAX_LOW_QUOTA_THRESHOLDS) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`
+      };
+    }
+    for (const name of names) {
+      if (name.length === 0 || name.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
+        return {
+          ok: false,
+          message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`
+        };
+      }
+      const value = raw.lowQuotaThresholds[name];
+      if (typeof value !== "number" || !Number.isFinite(value) || value < MIN_LOW_QUOTA_THRESHOLD || value > MAX_LOW_QUOTA_THRESHOLD) {
+        return {
+          ok: false,
+          message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
+        };
+      }
+      Object.defineProperty(lowQuotaThresholds, name, {
+        value: value === 0 ? 0 : value,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+  }
   return {
     ok: true,
     value: {
@@ -240,7 +307,8 @@ var validateConfigSettingsValues = (raw) => {
       fontScale: fontScale.value,
       language: language.value,
       cardOrder,
-      providerIcons
+      providerIcons,
+      lowQuotaThresholds
     }
   };
 };
@@ -301,6 +369,7 @@ var parseConfigObject = (value) => {
     issues.push({ field: "cardOrder", kind: "invalid", message: cardOrder.message ?? "cardOrder is invalid." });
   }
   const providerIcons = parseProviderIcons(own("providerIcons"));
+  const lowQuotaThresholds = parseLowQuotaThresholds(own("lowQuotaThresholds"));
   return {
     ok: true,
     issues,
@@ -317,6 +386,7 @@ var parseConfigObject = (value) => {
       language,
       languageInvalid,
       providerIcons,
+      lowQuotaThresholds,
       source: "file",
       present: true,
       validity: issues.length === 0 ? "valid" : "invalid",
@@ -1939,6 +2009,59 @@ var provedProviderIcons = (property, body) => {
     return null;
   return parseProviderIcons(materialiseIconMap(node));
 };
+var materialiseThresholdMap = (node) => {
+  const bag = {};
+  if (node.type !== "object" || !node.children)
+    return bag;
+  for (const child of node.children) {
+    if (child.type !== "property")
+      continue;
+    const keyNode = child.children?.[0];
+    const valueNode = child.children?.[1];
+    if (!keyNode || typeof keyNode.value !== "string" || !valueNode)
+      continue;
+    Object.defineProperty(bag, keyNode.value, {
+      value: valueNode.type === "number" && typeof valueNode.value === "number" ? valueNode.value : null,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+  }
+  return bag;
+};
+var lowQuotaThresholdsFromTree = (tree) => {
+  if (!tree || tree.type !== "object" || !tree.children)
+    return null;
+  let valueNode;
+  for (const child of tree.children) {
+    if (child.type !== "property")
+      continue;
+    const key = child.children?.[0]?.value;
+    if (key === "lowQuotaThresholds")
+      valueNode = child.children?.[1];
+  }
+  if (!valueNode)
+    return null;
+  if (valueNode.type !== "object")
+    return {};
+  return parseLowQuotaThresholds(materialiseThresholdMap(valueNode));
+};
+var provedLowQuotaThresholds = (property, body) => {
+  const valueNode = property.children?.[1];
+  if (!valueNode || valueNode.length <= 0)
+    return null;
+  const slice = body.slice(valueNode.offset, valueNode.offset + valueNode.length);
+  if (slice.trim() === "")
+    return null;
+  const errors = [];
+  parse2(slice, errors, JSONC_PARSE_OPTIONS);
+  if (errors.length > 0)
+    return null;
+  const node = parseTree2(slice, [], JSONC_PARSE_OPTIONS);
+  if (!node || node.type !== "object")
+    return null;
+  return parseLowQuotaThresholds(materialiseThresholdMap(node));
+};
 var parseConfigText = (text) => {
   const inspection = inspectConfigDocument(text);
   if (inspection.state === "syntax") {
@@ -1959,9 +2082,13 @@ var parseConfigText = (text) => {
     return invalidConfig({ field: parsed.field, kind: "invalid", message: parsed.message }, parsed.message);
   }
   const { body } = splitLeadingBom(text);
-  const icons = providerIconsFromTree(parseTree2(body, [], JSONC_PARSE_OPTIONS));
+  const tree = parseTree2(body, [], JSONC_PARSE_OPTIONS);
+  const icons = providerIconsFromTree(tree);
   if (icons !== null)
     parsed.config.providerIcons = icons;
+  const thresholds = lowQuotaThresholdsFromTree(tree);
+  if (thresholds !== null)
+    parsed.config.lowQuotaThresholds = thresholds;
   return { config: parsed.config };
 };
 var RECOVERABLE_FIELDS = [
@@ -1970,7 +2097,8 @@ var RECOVERABLE_FIELDS = [
   "refreshSeconds",
   "fontScale",
   "language",
-  "providerIcons"
+  "providerIcons",
+  "lowQuotaThresholds"
 ];
 var allDefaulted = () => ({
   values: {
@@ -1979,7 +2107,8 @@ var allDefaulted = () => ({
     refreshSeconds: DEFAULT_REFRESH_SECONDS,
     fontScale: DEFAULT_FONT_SCALE,
     language: DEFAULT_LANGUAGE,
-    providerIcons: { ...DEFAULT_PROVIDER_ICONS }
+    providerIcons: { ...DEFAULT_PROVIDER_ICONS },
+    lowQuotaThresholds: { ...DEFAULT_LOW_QUOTA_THRESHOLDS }
   },
   restored: [],
   defaulted: [...RECOVERABLE_FIELDS]
@@ -2095,6 +2224,18 @@ var recoverConfigValues = (text) => {
       defaulted.add("providerIcons");
     }
   }
+  if (!has("lowQuotaThresholds")) {
+    defaulted.add("lowQuotaThresholds");
+  } else {
+    const property = uniqueProperty("lowQuotaThresholds");
+    const proved = property ? provedLowQuotaThresholds(property, body) : null;
+    if (proved !== null) {
+      result.values.lowQuotaThresholds = proved;
+      restored.add("lowQuotaThresholds");
+    } else {
+      defaulted.add("lowQuotaThresholds");
+    }
+  }
   result.restored = RECOVERABLE_FIELDS.filter((field) => restored.has(field));
   result.defaulted = RECOVERABLE_FIELDS.filter((field) => defaulted.has(field));
   return result;
@@ -2195,6 +2336,47 @@ var validateProviderIconsNode = (node) => {
   }
   return { ok: true, value: icons };
 };
+var validateLowQuotaThresholdsNode = (node) => {
+  if (!node || node.type !== "object" || !node.children) {
+    return { ok: false, message: "lowQuotaThresholds must be a JSON object." };
+  }
+  const thresholds = {};
+  for (const child of node.children) {
+    if (child.type !== "property")
+      continue;
+    const keyNode = child.children?.[0];
+    const valueNode = child.children?.[1];
+    if (!keyNode || typeof keyNode.value !== "string") {
+      return { ok: false, message: "lowQuotaThresholds keys must be strings." };
+    }
+    const key = keyNode.value;
+    if (key.length === 0 || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`
+      };
+    }
+    if (!valueNode || valueNode.type !== "number" || typeof valueNode.value !== "number" || !Number.isFinite(valueNode.value) || valueNode.value < MIN_LOW_QUOTA_THRESHOLD || valueNode.value > MAX_LOW_QUOTA_THRESHOLD) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
+      };
+    }
+    Object.defineProperty(thresholds, key, {
+      value: valueNode.value === 0 ? 0 : valueNode.value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    });
+    if (Object.keys(thresholds).length > MAX_LOW_QUOTA_THRESHOLDS) {
+      return {
+        ok: false,
+        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`
+      };
+    }
+  }
+  return { ok: true, value: thresholds };
+};
 var setConfigValuesText = (text, values) => {
   const { body, bom } = splitLeadingBom(text);
   const inspection = inspectConfigDocument(body);
@@ -2218,7 +2400,8 @@ var setConfigValuesText = (text, values) => {
     ["refreshSeconds", values.refreshSeconds],
     ["fontScale", values.fontScale],
     ["language", values.language],
-    ["providerIcons", values.providerIcons]
+    ["providerIcons", values.providerIcons],
+    ["lowQuotaThresholds", values.lowQuotaThresholds]
   ];
   let edited = body;
   for (const [key, value] of entries) {
@@ -2255,7 +2438,8 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
     fontScale: ownOrDefault("fontScale", DEFAULT_FONT_SCALE),
     cardOrder: ownOrDefault("cardOrder", []),
     language: ownOrDefault("language", DEFAULT_LANGUAGE),
-    providerIcons: ownOrDefault("providerIcons", {})
+    providerIcons: ownOrDefault("providerIcons", {}),
+    lowQuotaThresholds: ownOrDefault("lowQuotaThresholds", {})
   });
   if (!validated.ok)
     return { ok: false, message: validated.message };
@@ -2269,7 +2453,15 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
       return { ok: false, message: strict.message };
     providerIcons = strict.value;
   }
-  return { ok: true, values: { ...validated.value, providerIcons } };
+  let lowQuotaThresholds = validated.value.lowQuotaThresholds;
+  const thresholdProperty = findRootProperty(tree, "lowQuotaThresholds");
+  if (thresholdProperty) {
+    const strict = validateLowQuotaThresholdsNode(thresholdProperty.children?.[1]);
+    if (!strict.ok)
+      return { ok: false, message: strict.message };
+    lowQuotaThresholds = strict.value;
+  }
+  return { ok: true, values: { ...validated.value, providerIcons, lowQuotaThresholds } };
 };
 var validateRawConfigText = (text) => validateRawConfigDocument(text, DEFAULT_BASE_URL);
 
@@ -2384,7 +2576,8 @@ var TEMPLATE_DEFAULTS = {
   refreshSeconds: 60,
   fontScale: 100,
   language: "auto",
-  providerIcons: { ...DEFAULT_PROVIDER_ICONS }
+  providerIcons: { ...DEFAULT_PROVIDER_ICONS },
+  lowQuotaThresholds: { ...DEFAULT_LOW_QUOTA_THRESHOLDS }
 };
 var orderBlock = (order) => JSON.stringify(order, null, 2).split(`
 `).map((line, index) => index === 0 ? line : `  ${line}`).join(`
@@ -2424,7 +2617,15 @@ var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
     "  // providerIcons：把供应商（取名称末段）映射到面板内置的图标名；未知名称会被静默忽略，仍按既有的生成图标、文件名、通用图标顺序回退。",
     "  // At most 200 entries; each key and each value is at most 80 characters.",
     "  // 最多 200 项；每个键与值各不超过 80 个字符。",
-    `  "providerIcons": ${JSON.stringify(values.providerIcons)}`,
+    `  "providerIcons": ${JSON.stringify(values.providerIcons)},`,
+    "",
+    `  // lowQuotaThresholds: map a provider (the last segment of its name) to a low-quota warning threshold in percent (0 to 100).`,
+    `  // Providers not listed here use the default ${DEFAULT_LOW_QUOTA_THRESHOLD}% threshold.`,
+    `  // lowQuotaThresholds：按供应商（取名称末段）设置低配额预警阈值（剩余配额百分比，0 到 100）；未单独配置时使用默认 ${DEFAULT_LOW_QUOTA_THRESHOLD}%。`,
+    '  // Example / 示例: "lowQuotaThresholds": { "claude": 15, "codex": 10 }',
+    "  // At most 200 entries; each key is at most 80 characters.",
+    "  // 最多 200 项；每个键不超过 80 个字符。",
+    `  "lowQuotaThresholds": ${JSON.stringify(values.lowQuotaThresholds)}`,
     "}",
     ""
   ].join(`
@@ -3014,6 +3215,7 @@ var createService = (options) => {
     language: config.language,
     languageInvalid: config.languageInvalid,
     providerIcons: config.providerIcons,
+    lowQuotaThresholds: config.lowQuotaThresholds,
     recovery: recoveryNotice,
     source: config.source,
     present: config.present,
@@ -3165,7 +3367,8 @@ var createService = (options) => {
             fontScale: config.fontScale,
             cardOrder: config.cardOrder,
             language: config.language,
-            providerIcons: config.providerIcons
+            providerIcons: config.providerIcons,
+            lowQuotaThresholds: config.lowQuotaThresholds
           };
         } else {
           values = {
