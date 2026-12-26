@@ -1,5 +1,7 @@
 // Reads the user's config file on every request, so editing it takes effect
-// without restarting the service. The key never leaves this process.
+// without restarting the service. Parsed results are cached by file stat
+// metadata so unchanged reads skip reading and re-parsing. The key never
+// leaves this process.
 import { lstat, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -75,31 +77,86 @@ const unreadable = (present: boolean, message: string): ServiceConfig => ({
   issues: [{ field: 'document', kind: 'unreadable', message }],
 });
 
-export const readConfig = async (path: string): Promise<ConfigRead> => {
-  const file = await readConfigFile(path);
+type ConfigCacheEntry = {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  ino: number;
+  config: ServiceConfig;
+};
 
-  if (file.kind === 'missing') {
-    // A missing file is normal: the panel then talks to the loopback gateway
-    // with no key.
-    return { config: fallbackConfig(), path };
+/** Cap cached paths so temporary test paths cannot grow memory without bound. */
+const MAX_CONFIG_CACHE_ENTRIES = 64;
+const configCache = new Map<string, ConfigCacheEntry>();
+
+const setCachedConfig = (path: string, entry: ConfigCacheEntry): void => {
+  configCache.delete(path);
+  if (configCache.size >= MAX_CONFIG_CACHE_ENTRIES) {
+    const oldest = configCache.keys().next().value;
+    if (oldest !== undefined) configCache.delete(oldest);
+  }
+  configCache.set(path, entry);
+};
+
+export const readConfig = async (path: string): Promise<ConfigRead> => {
+  let info;
+  try {
+    info = await lstat(path);
+  } catch (error) {
+    configCache.delete(path);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      // A missing file is normal: the panel then talks to the loopback gateway
+      // with no key.
+      return { config: fallbackConfig(), path };
+    }
+    return {
+      config: unreadable(false, `The config file could not be read (${code ?? 'unknown error'}).`),
+      path,
+    };
   }
 
-  if (file.kind === 'not-regular') {
+  if (!info.isFile()) {
+    configCache.delete(path);
     return {
       config: unreadable(false, 'The config path is not a regular file.'),
       path,
     };
   }
 
-  if (file.kind === 'unreadable') {
+  const cached = configCache.get(path);
+  if (
+    cached !== undefined &&
+    cached.mtimeMs === info.mtimeMs &&
+    cached.ctimeMs === info.ctimeMs &&
+    cached.size === info.size &&
+    cached.ino === info.ino
+  ) {
+    // Refresh insertion order so active paths stay warm under the cap.
+    configCache.delete(path);
+    configCache.set(path, cached);
+    return { config: cached.config, path };
+  }
+
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    configCache.delete(path);
+    const code = (error as NodeJS.ErrnoException).code ?? null;
     return {
-      config: unreadable(
-        false,
-        `The config file could not be read (${file.code ?? 'unknown error'}).`,
-      ),
+      config: unreadable(false, `The config file could not be read (${code ?? 'unknown error'}).`),
       path,
     };
   }
 
-  return { config: parseConfigText(file.text).config, path };
+  const config = parseConfigText(text).config;
+  setCachedConfig(path, {
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.ctimeMs,
+    size: info.size,
+    ino: info.ino,
+    config,
+  });
+  return { config, path };
 };

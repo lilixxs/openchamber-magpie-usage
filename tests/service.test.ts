@@ -1523,6 +1523,86 @@ describe('POST /config/save clears the quota cache on an endpoint or key change'
       await gateway.close();
     }
   });
+
+  test('form mode: a new apiKey clears cached quota cards and unthrottles refresh=1', async () => {
+    const gateway = await startGateway((req) => {
+      const cardName = req.authorization === 'Bearer key-two' ? 'Key2-card' : 'Key1-card';
+      return { status: 200, body: quotaBody(cardName) };
+    });
+    try {
+      const configPath = writeConfigText(
+        tempDir(),
+        JSON.stringify({ baseUrl: gateway.url, apiKey: 'key-one' }),
+      );
+      const service = await startService({ configPath });
+
+      const warm = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(warm.body).cards.map((card: { name: string }) => card.name)).toEqual(['Key1-card']);
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(throttled.body).throttled).toBe(true);
+      expect(gateway.requests.length).toBe(1);
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'form',
+        values: {
+          baseUrl: gateway.url,
+          apiKey: 'key-two',
+          refreshSeconds: 60,
+          fontScale: 100,
+          cardOrder: [],
+          language: 'auto',
+          providerIcons: {},
+        },
+      });
+      expect(save.status).toBe(200);
+
+      const after = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(after.status).toBe(200);
+      expect(gateway.requests.length).toBe(2);
+      expect(gateway.requests[1]?.authorization).toBe('Bearer key-two');
+      const report = JSON.parse(after.body);
+      expect(report.throttled).toBe(false);
+      expect(report.cards.map((card: { name: string }) => card.name)).toEqual(['Key2-card']);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('raw mode: a new apiKey clears cached quota cards and unthrottles refresh=1', async () => {
+    const gateway = await startGateway((req) => {
+      const cardName = req.authorization === 'Bearer key-two' ? 'Key2-card' : 'Key1-card';
+      return { status: 200, body: quotaBody(cardName) };
+    });
+    try {
+      const configPath = writeConfigText(
+        tempDir(),
+        JSON.stringify({ baseUrl: gateway.url, apiKey: 'key-one' }),
+      );
+      const service = await startService({ configPath });
+
+      const warm = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(warm.body).cards.map((card: { name: string }) => card.name)).toEqual(['Key1-card']);
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(throttled.body).throttled).toBe(true);
+      expect(gateway.requests.length).toBe(1);
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'raw',
+        text: JSON.stringify({ baseUrl: gateway.url, apiKey: 'key-two' }),
+      });
+      expect(save.status).toBe(200);
+
+      const after = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(after.status).toBe(200);
+      expect(gateway.requests.length).toBe(2);
+      expect(gateway.requests[1]?.authorization).toBe('Bearer key-two');
+      const report = JSON.parse(after.body);
+      expect(report.throttled).toBe(false);
+      expect(report.cards.map((card: { name: string }) => card.name)).toEqual(['Key2-card']);
+    } finally {
+      await gateway.close();
+    }
+  });
 });
 
 describe('upstream response size limit', () => {

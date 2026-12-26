@@ -566,10 +566,9 @@ export const createService = (options: ServiceOptions): LocalService => {
           }
           const before = await loadConfig();
           saved = await saveConfigForm(configPath, validated.value, { expectedText, expectedRevision, hooks });
-          const after = await loadConfig();
           if (
-            after.config.baseUrl !== before.config.baseUrl ||
-            after.config.apiKey !== before.config.apiKey
+            validated.value.baseUrl !== before.config.baseUrl ||
+            validated.value.apiKey !== before.config.apiKey
           ) {
             // A different gateway or key: the cached cards belong to the old one.
             lastGoodCards = null;
@@ -588,10 +587,9 @@ export const createService = (options: ServiceOptions): LocalService => {
           }
           const before = await loadConfig();
           saved = await saveConfigRaw(configPath, value.text, { expectedText, expectedRevision, hooks });
-          const after = await loadConfig();
           if (
-            after.config.baseUrl !== before.config.baseUrl ||
-            after.config.apiKey !== before.config.apiKey
+            validated.values.baseUrl !== before.config.baseUrl ||
+            validated.values.apiKey !== before.config.apiKey
           ) {
             lastGoodCards = null;
             lastGoodAt = null;
