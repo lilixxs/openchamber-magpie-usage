@@ -1519,21 +1519,27 @@ describe('card order', () => {
         expect(after).toBeGreaterThan(before);
       };
 
-      // 1. Focus on .quo-logo survives refresh.
+      // 1. Focus on .quo-logo survives a rebuild when card data changes.
       const openRouterLogoBefore = cardHandle(OPENROUTER_KEY);
       openRouterLogoBefore.focus();
       expect(document.activeElement === openRouterLogoBefore).toBe(true);
 
+      cards = quotaCards().map((card) =>
+        card.provider === 'r-magpie/openrouter' ? { ...card, balance: '$11.50' } : card,
+      );
       await triggerRefresh();
       const openRouterLogoAfter = cardHandle(OPENROUTER_KEY);
       expect(openRouterLogoAfter === openRouterLogoBefore).toBe(false);
       expect(document.activeElement === openRouterLogoAfter).toBe(true);
 
-      // 2. Focus on .quo-summary survives refresh.
+      // 2. Focus on .quo-summary survives a rebuild when card data changes.
       const deepSeekSummaryBefore = cardSummary(DEEPSEEK_KEY);
       deepSeekSummaryBefore.focus();
       expect(document.activeElement === deepSeekSummaryBefore).toBe(true);
 
+      cards = quotaCards().map((card) =>
+        card.provider === 'r-magpie/deepseek' ? { ...card, balance: '¥20.00' } : card,
+      );
       await triggerRefresh();
       const deepSeekSummaryAfter = cardSummary(DEEPSEEK_KEY);
       expect(deepSeekSummaryAfter === deepSeekSummaryBefore).toBe(false);
@@ -4863,5 +4869,371 @@ describe('snapshot endpoint and fallback', () => {
       ['POST', '/config/save', undefined],
       ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
     ]);
+  });
+});
+
+describe('quota render signature skip and deferred config DOM refresh', () => {
+  const captureAutoRefresh = (): {
+    trigger: () => Promise<void>;
+    restore: () => void;
+  } => {
+    let autoRefresh: (() => void) | null = null;
+    const originalSetInterval = window.setInterval;
+    window.setInterval = ((fn: TimerHandler) => {
+      if (typeof fn === 'function') autoRefresh = fn as () => void;
+      return 1;
+    }) as unknown as typeof window.setInterval;
+    return {
+      trigger: async () => {
+        expect(autoRefresh).not.toBeNull();
+        autoRefresh?.();
+        await drain();
+      },
+      restore: () => {
+        window.setInterval = originalSetInterval;
+      },
+    };
+  };
+
+  test('skips DOM rebuild and pre-quota DOM traversal on identical kept=true snapshot polls while updating quota stamp', async () => {
+    const timer = captureAutoRefresh();
+    try {
+      let currentConfig = configReport();
+      let currentQuotas = quotaReport({ kept: true, throttled: false, stale: false });
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          return json(
+            snapshotReport({
+              config: currentConfig,
+              usage: { ok: true, value: usageReport(request.query?.period ?? 'today') },
+              quotas: { ok: true, value: currentQuotas },
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+
+      const quotaListEl = root.querySelector<HTMLElement>('.quotas')!;
+      const cardsBefore = [...quotaListEl.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(cardsBefore.length).toBeGreaterThan(0);
+
+      // Spy on quotaList.querySelectorAll to confirm loadSnapshot does not
+      // traverse .quo-logo / .quo-card / .q-win before applyQuotaReport().
+      const originalQueryAll = quotaListEl.querySelectorAll.bind(quotaListEl);
+      const queriedSelectors: string[] = [];
+      quotaListEl.querySelectorAll = ((selector: string) => {
+        queriedSelectors.push(selector);
+        return originalQueryAll(selector);
+      }) as typeof quotaListEl.querySelectorAll;
+
+      // Update stamp-only metadata (throttled: true) while keeping cards & config identical.
+      currentQuotas = quotaReport({ kept: true, throttled: true, stale: false });
+      await timer.trigger();
+
+      quotaListEl.querySelectorAll = originalQueryAll;
+
+      const cardsAfter = [...quotaListEl.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(cardsAfter.length).toBe(cardsBefore.length);
+      for (let index = 0; index < cardsBefore.length; index += 1) {
+        expect(cardsAfter[index] === cardsBefore[index]).toBe(true);
+      }
+      expect(queriedSelectors).not.toContain('.quo-logo');
+      expect(queriedSelectors).not.toContain('.quo-card');
+      expect(queriedSelectors).not.toContain('.q-win');
+      expect(text(quotaListEl.parentElement?.querySelector('.stamp:not(.stamp-error)') ?? null)).toContain('throttled');
+    } finally {
+      timer.restore();
+    }
+  });
+
+  test('standalone loadConfig still refreshes logos and low-quota indicators in place', async () => {
+    const cards: QuotaCard[] = [
+      {
+        name: 'Claude',
+        provider: 'r-magpie/claude',
+        icon: null,
+        user: null,
+        kind: 'plan',
+        plan: 'Pro',
+        balance: null,
+        windows: [
+          {
+            name: '5 hours',
+            used: 85,
+            remaining: 15,
+            amount: null,
+            limit: null,
+            unit: null,
+            display: null,
+            resetsAt: null,
+            runsOutAt: null,
+            runsOut: null,
+            unlimited: false,
+            pool: null,
+          },
+        ],
+        readAt: null,
+        from: null,
+        error: null,
+      },
+      {
+        name: 'DeepSeek',
+        provider: 'r-magpie/deepseek',
+        icon: null,
+        user: null,
+        kind: 'balance',
+        plan: null,
+        balance: '¥21.08',
+        windows: [],
+        readAt: null,
+        from: null,
+        error: null,
+      },
+    ];
+    let currentConfig = configReport({ providerIcons: {}, lowQuotaThresholds: {} });
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            config: currentConfig,
+            usage: { ok: true, value: usageReport('today') },
+            quotas: { ok: true, value: quotaReport({ cards }) },
+          }),
+        );
+      }
+      if (request.path === '/config/order') {
+        const body = JSON.parse(request.body ?? '{}') as { order?: string[] };
+        currentConfig = configReport({
+          cardOrder: body.order ?? [],
+          providerIcons: { claude: 'kimi' },
+          lowQuotaThresholds: { claude: 20 },
+        });
+        return json({
+          order: body.order ?? [],
+          recovery: {
+            at: '2026-04-14T10:00:00Z',
+            restored: [],
+            defaulted: [],
+            previousText: 'appended-comments',
+          },
+        });
+      }
+      if (request.path === '/config') return json(currentConfig);
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const claudeCardBefore = root.querySelector<HTMLElement>('.quo-card[data-provider="r-magpie/claude"]')!;
+    expect(marks()).toEqual(['claude-color', 'deepseek-color']);
+    expect(claudeCardBefore.querySelector('.q-fill')?.getAttribute('data-low')).toBeNull();
+
+    // Keyboard reorder triggers commitOrder(), whose recovery response triggers standalone loadConfig().
+    pressKey(0, 'ArrowDown');
+    await drain();
+
+    expect(host.requests.some((request) => request.path === '/config')).toBe(true);
+    const claudeCardAfter = root.querySelector<HTMLElement>('.quo-card[data-provider="r-magpie/claude"]')!;
+    expect(claudeCardAfter === claudeCardBefore).toBe(true);
+    expect(marks()).toEqual(['deepseek-color', 'kimi']);
+    expect(claudeCardAfter.querySelector('.q-fill')?.getAttribute('data-low')).toBe('true');
+    expect(claudeCardAfter.querySelector('.q-win-low')).not.toBeNull();
+  });
+
+  test('re-renders when providerIcons, lowQuotaThresholds, cardOrder, locale, relative time, or error recovery change', async () => {
+    const timer = captureAutoRefresh();
+    const originalNow = Date.now;
+    let fakeNow = Date.parse('2026-04-14T10:00:00Z');
+    Date.now = () => fakeNow;
+
+    try {
+      const baseCards = (): QuotaCard[] => [
+        {
+          name: 'OpenRouter',
+          provider: 'r-magpie/openrouter',
+          icon: null,
+          user: null,
+          kind: 'plan',
+          plan: 'Pro',
+          balance: null,
+          windows: [
+            {
+              name: '5 hours',
+              used: 85,
+              remaining: 15,
+              amount: null,
+              limit: null,
+              unit: null,
+              display: null,
+              resetsAt: '2026-04-14T10:10:00Z',
+              runsOutAt: null,
+              runsOut: null,
+              unlimited: false,
+              pool: null,
+            },
+          ],
+          readAt: '2026-04-14T09:58:00Z',
+          from: null,
+          error: null,
+        },
+        {
+          name: 'DeepSeek',
+          provider: 'r-magpie/deepseek',
+          icon: null,
+          user: null,
+          kind: 'balance',
+          plan: null,
+          balance: '¥21.08',
+          windows: [],
+          readAt: null,
+          from: null,
+          error: null,
+        },
+      ];
+
+      let currentConfig = configReport();
+      let failQuotas = false;
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          return json(
+            snapshotReport({
+              config: currentConfig,
+              usage: { ok: true, value: usageReport('today') },
+              quotas: failQuotas
+                ? { ok: false, error: { kind: 'upstream-network', message: 'offline' } }
+                : { ok: true, value: quotaReport({ cards: baseCards() }) },
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+
+      const windowLines = (): string =>
+        [...root.querySelectorAll('.q-line')].map((node) => text(node)).join(' | ');
+      expect(marks()).toEqual(['openrouter', 'deepseek-color']);
+      expect(root.querySelector('.q-fill')?.getAttribute('data-low')).toBeNull();
+      expect(windowLines()).toContain('10m');
+
+      // 1. providerIcons change
+      currentConfig = configReport({ providerIcons: { openrouter: 'kimi' } });
+      await timer.trigger();
+      expect(marks()).toEqual(['kimi', 'deepseek-color']);
+
+      // 2. lowQuotaThresholds change
+      currentConfig = configReport({
+        providerIcons: { openrouter: 'kimi' },
+        lowQuotaThresholds: { openrouter: 20 },
+      });
+      await timer.trigger();
+      expect(root.querySelector('.q-fill')?.getAttribute('data-low')).toBe('true');
+
+      // 3. cardOrder change
+      const [firstKey, secondKey] = cardOrderKeys(baseCards());
+      currentConfig = configReport({
+        providerIcons: { openrouter: 'kimi' },
+        lowQuotaThresholds: { openrouter: 20 },
+        cardOrder: [secondKey!, firstKey!],
+      });
+      await timer.trigger();
+      expect(cardKeys()).toEqual([secondKey!, firstKey!]);
+
+      // 4. Relative countdown advances across a minute boundary
+      fakeNow = Date.parse('2026-04-14T10:02:00Z');
+      await timer.trigger();
+      expect(windowLines()).toContain('8m');
+
+      // 5. Locale change
+      currentConfig = configReport({
+        providerIcons: { openrouter: 'kimi' },
+        lowQuotaThresholds: { openrouter: 20 },
+        cardOrder: [secondKey!, firstKey!],
+        language: 'zh-CN',
+      });
+      await timer.trigger();
+      expect(dom.document.documentElement.lang).toBe('zh-CN');
+      expect(text(root.querySelector('.q-win-low'))).toBe('低配额');
+
+      // 6. Error -> recovery with identical payload rebuilds cards
+      failQuotas = true;
+      await timer.trigger();
+      expect(root.querySelector('.quo-card.quo-error')).not.toBeNull();
+
+      failQuotas = false;
+      await timer.trigger();
+      expect(root.querySelector('.quo-card.quo-error')).toBeNull();
+      expect(cardKeys()).toEqual([secondKey!, firstKey!]);
+    } finally {
+      Date.now = originalNow;
+      timer.restore();
+    }
+  });
+
+  test('expand/collapse click and keyboard reorder stay in sync without rebuilding DOM on next unchanged poll', async () => {
+    const timer = captureAutoRefresh();
+    try {
+      let committedOrder: string[] = [];
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          return json(
+            snapshotReport({
+              config: configReport({ cardOrder: committedOrder }),
+              usage: { ok: true, value: usageReport('today') },
+              quotas: { ok: true, value: quotaReport({ cards: quotaCards() }) },
+            }),
+          );
+        }
+        if (request.path === '/config/order') {
+          const body = JSON.parse(request.body ?? '{}') as { order?: string[] };
+          committedOrder = body.order ?? [];
+          return json({ order: committedOrder, recovery: null });
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+
+      const cardsInitial = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(cardsInitial.length).toBe(3);
+      expect(cardsInitial[0]?.dataset.open).toBe('true');
+
+      // Collapse first card in place
+      summary(0).click();
+      expect(cardsInitial[0]?.dataset.open).toBe('false');
+
+      // Unchanged poll keeps the exact same DOM nodes and collapsed state
+      await timer.trigger();
+      const cardsAfterFoldPoll = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(cardsAfterFoldPoll[0] === cardsInitial[0]).toBe(true);
+      expect(cardsAfterFoldPoll[0]?.dataset.open).toBe('false');
+
+      // Keyboard reorder moves card 0 down to index 1 in place
+      const firstHandle = root.querySelectorAll<HTMLButtonElement>('.quo-logo')[0]!;
+      firstHandle.focus();
+      pressKey(0, 'ArrowDown');
+      await drain();
+
+      expect(cardKeys()).toEqual([OPENROUTER_KEY, DEEPSEEK_KEY, OPENCODE_KEY]);
+      const cardsAfterMove = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(document.activeElement === firstHandle).toBe(true);
+
+      // Next unchanged poll with the committed order keeps all DOM nodes and focus intact
+      await timer.trigger();
+      const cardsAfterMovePoll = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(cardsAfterMovePoll.length).toBe(3);
+      for (let index = 0; index < cardsAfterMove.length; index += 1) {
+        expect(cardsAfterMovePoll[index] === cardsAfterMove[index]).toBe(true);
+      }
+      expect(document.activeElement === firstHandle).toBe(true);
+    } finally {
+      timer.restore();
+    }
   });
 });
