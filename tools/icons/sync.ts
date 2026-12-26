@@ -10,7 +10,7 @@
  * exercised offline.
  */
 
-import { createGunzip, gunzipSync } from 'node:zlib';
+import { createGunzip } from 'node:zlib';
 
 import {
   iconFileCandidates,
@@ -58,8 +58,6 @@ export const PANEL_BUNDLE = 'panel/main.js';
 export const PROVIDER_ICONS_JS = 'internal/gui/assets/providericons.js';
 /** Bundler runs are bounded; a timeout kills the whole child tree first. */
 export const BUILD_TIMEOUT_MS = 120_000;
-/** Upper bound for gunzipped codeload tarballs in memory (synchronous helper). */
-export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 /** Upper bound on total decompressed bytes processed across a streaming codeload archive. */
 export const MAX_ARCHIVE_STREAM_BYTES = 512 * 1024 * 1024;
 /** Upper bound on cumulative bytes retained for whitelisted source files from an archive. */
@@ -696,30 +694,6 @@ const createBundleTarExtractor = (options: ArchiveStreamOptions = {}) => {
   };
 };
 
-/**
- * Read one codeload snapshot from a buffered gzip payload. GitHub names the
- * root `<repo>-<sha>`; the sha is read from that root (or the PAX global
- * comment), so the archive cannot silently mix two commits.
- */
-export const bundleFromArchive = (
-  bytes: Uint8Array,
-  maxUncompressedBytes = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
-): SourceBundle => {
-  const outputLimit = resolvePositiveLimit(maxUncompressedBytes, MAX_ARCHIVE_UNCOMPRESSED_BYTES);
-  let tar: Uint8Array;
-  try {
-    tar = new Uint8Array(gunzipSync(bytes, { maxOutputLength: outputLimit }));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ERR_BUFFER_TOO_LARGE') {
-      throw new Error(`codeload archive exceeds uncompressed limit of ${outputLimit} bytes`);
-    }
-    throw new Error('codeload archive is not gzip');
-  }
-  const extractor = createBundleTarExtractor();
-  extractor.push(tar);
-  return extractor.finalize();
-};
-
 const waitForGunzipDrain = (gunzip: ReturnType<typeof createGunzip>): Promise<void> =>
   new Promise<void>((resolve) => {
     const done = (): void => {
@@ -738,7 +712,6 @@ const waitForGunzipDrain = (gunzip: ReturnType<typeof createGunzip>): Promise<vo
  * whitelisted Go/JSON/JS sources needed for icon generation.
  */
 export const bundleFromArchiveStream = async (
-  _repo: string,
   stream: ReadableStream<Uint8Array>,
   options: ArchiveStreamOptions = {},
 ): Promise<SourceBundle> => {
@@ -864,11 +837,11 @@ const loadBundleViaArchive = async (
       await response.body.cancel().catch(() => undefined);
       throw new Error(`codeload ${ref} returned ${response.status}`);
     }
-    return bundleFromArchiveStream(repo, response.body);
+    return bundleFromArchiveStream(response.body);
   }
   const response = await transport.get(url, archiveHeaders());
   if (response.status !== 200) throw new Error(`codeload ${ref} returned ${response.status}`);
-  return bundleFromArchiveStream(repo, bytesToStream(response.body));
+  return bundleFromArchiveStream(bytesToStream(response.body));
 };
 
 const GATEWAY_CONSTANT_FILES = ['internal/gateway/science.go'] as const;
