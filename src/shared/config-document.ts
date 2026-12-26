@@ -35,6 +35,7 @@ import {
   MIN_LOW_QUOTA_THRESHOLD,
   fallbackConfig,
   normaliseBaseUrl,
+  parseApiKeyEnvValue,
   parseApiKeyValue,
   parseCardOrder,
   parseConfigObject,
@@ -285,6 +286,7 @@ export const parseConfigText = (text: string): { config: ServiceConfig } => {
 export type ConfigRecoveryValues = {
   baseUrl: string;
   apiKey: string | null;
+  apiKeyEnv: string | null;
   refreshSeconds: number;
   fontScale: number;
   language: string;
@@ -301,6 +303,7 @@ export type ConfigRecoveryResult = {
 const RECOVERABLE_FIELDS: ConfigField[] = [
   'baseUrl',
   'apiKey',
+  'apiKeyEnv',
   'refreshSeconds',
   'fontScale',
   'language',
@@ -312,6 +315,7 @@ const allDefaulted = (): ConfigRecoveryResult => ({
   values: {
     baseUrl: DEFAULT_BASE_URL,
     apiKey: null,
+    apiKeyEnv: null,
     refreshSeconds: DEFAULT_REFRESH_SECONDS,
     fontScale: DEFAULT_FONT_SCALE,
     language: DEFAULT_LANGUAGE,
@@ -370,17 +374,22 @@ export const recoverConfigValues = (text: string): ConfigRecoveryResult => {
   const restored = new Set<ConfigField>();
   const defaulted = new Set<ConfigField>();
 
-  // baseUrl + apiKey are one group. Any duplicate in the group defaults both.
+  // baseUrl + apiKey + apiKeyEnv are one group. Any duplicate in the group defaults all three.
   const groupDuplicated =
-    (properties.get('baseUrl')?.length ?? 0) > 1 || (properties.get('apiKey')?.length ?? 0) > 1;
+    (properties.get('baseUrl')?.length ?? 0) > 1 ||
+    (properties.get('apiKey')?.length ?? 0) > 1 ||
+    (properties.get('apiKeyEnv')?.length ?? 0) > 1;
   if (groupDuplicated) {
     defaulted.add('baseUrl');
     defaulted.add('apiKey');
+    defaulted.add('apiKeyEnv');
   } else {
     const rawBase = provableValue('baseUrl');
     const rawKey = provableValue('apiKey');
+    const rawKeyEnv = provableValue('apiKeyEnv');
     const basePresent = has('baseUrl');
     const keyPresent = has('apiKey');
+    const keyEnvPresent = has('apiKeyEnv');
 
     if (basePresent && typeof rawBase === 'string') {
       const endpoint = normaliseBaseUrl(rawBase);
@@ -399,16 +408,30 @@ export const recoverConfigValues = (text: string): ConfigRecoveryResult => {
             defaulted.add('apiKey');
           }
         }
+
+        if (!keyEnvPresent) {
+          defaulted.add('apiKeyEnv');
+        } else {
+          const parsedKeyEnv = parseApiKeyEnvValue(rawKeyEnv);
+          if (parsedKeyEnv.ok && parsedKeyEnv.value !== null) {
+            result.values.apiKeyEnv = parsedKeyEnv.value;
+            restored.add('apiKeyEnv');
+          } else {
+            defaulted.add('apiKeyEnv');
+          }
+        }
       } else {
-        // An unproven endpoint never gets the old key either.
+        // An unproven endpoint never gets the old key or env var either.
         defaulted.add('baseUrl');
         defaulted.add('apiKey');
+        defaulted.add('apiKeyEnv');
       }
     } else {
-      // Missing, invalid, or ambiguous endpoint: both default, even when a key
-      // looks readable. The old text remains in the comments.
+      // Missing, invalid, or ambiguous endpoint: all three default, even when a key
+      // or env var looks readable.
       defaulted.add('baseUrl');
       defaulted.add('apiKey');
+      defaulted.add('apiKeyEnv');
     }
   }
 
@@ -692,6 +715,7 @@ export const setConfigValuesText = (
   const entries: Array<[string, unknown]> = [
     ['baseUrl', values.baseUrl],
     ['apiKey', values.apiKey],
+    ['apiKeyEnv', values.apiKeyEnv ?? null],
     ['refreshSeconds', values.refreshSeconds],
     ['fontScale', values.fontScale],
     ['language', values.language],
@@ -763,6 +787,7 @@ export const validateRawConfigDocument = (
   const validated = validateConfigSettingsValues({
     baseUrl: ownOrDefault('baseUrl', defaultBaseUrl),
     apiKey: ownOrDefault('apiKey', null),
+    apiKeyEnv: ownOrDefault('apiKeyEnv', null),
     refreshSeconds: ownOrDefault('refreshSeconds', DEFAULT_REFRESH_SECONDS),
     fontScale: ownOrDefault('fontScale', DEFAULT_FONT_SCALE),
     cardOrder: ownOrDefault('cardOrder', []),

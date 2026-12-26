@@ -17,7 +17,11 @@ import {
   DEFAULT_REFRESH_SECONDS,
   type ConfigSettingsValues,
 } from '../src/shared/magpie.ts';
-import { renderConfigTemplate } from '../src/service/config-template.ts';
+import {
+  redactApiKeysInText,
+  renderConfigTemplate,
+  renderRebuiltConfig,
+} from '../src/service/config-template.ts';
 
 const fields = (text: string): string[] => parseConfigText(text).config.issues.map((issue) => issue.field);
 
@@ -178,6 +182,7 @@ describe('conservative recovery', () => {
     expect(recovered.values).toEqual({
       baseUrl: 'https://magpie.example.com',
       apiKey: 'secret-key',
+      apiKeyEnv: null,
       refreshSeconds: 90,
       fontScale: 150,
       language: 'zh-CN',
@@ -193,7 +198,7 @@ describe('conservative recovery', () => {
       'providerIcons',
       'lowQuotaThresholds',
     ]);
-    expect(recovered.defaulted).toEqual([]);
+    expect(recovered.defaulted).toEqual(['apiKeyEnv']);
   });
 
   test('a duplicated endpoint or key defaults the whole pair', () => {
@@ -261,6 +266,7 @@ describe('conservative recovery', () => {
     expect(recovered.defaulted).toEqual([
       'baseUrl',
       'apiKey',
+      'apiKeyEnv',
       'refreshSeconds',
       'fontScale',
       'language',
@@ -426,7 +432,7 @@ describe('local cardOrder edit', () => {
     }
   });
 
-  test('the template is itself valid JSONC with the eight active keys', () => {
+  test('the template is itself valid JSONC with the nine active keys', () => {
     const text = renderConfigTemplate(['a|b|']);
     const inspection = inspectConfigDocument(text);
     expect(inspection.state).toBe('ok');
@@ -434,6 +440,7 @@ describe('local cardOrder edit', () => {
     expect(Object.keys(inspection.value).sort()).toEqual(
       [
         'apiKey',
+        'apiKeyEnv',
         'baseUrl',
         'cardOrder',
         'fontScale',
@@ -651,6 +658,7 @@ describe('validateRawConfigText', () => {
     expect(result.values).toEqual({
       baseUrl: 'https://magpie.example.com',
       apiKey: 'key-123',
+      apiKeyEnv: null,
       refreshSeconds: 90,
       fontScale: 150,
       cardOrder: ['a|b|'],
@@ -804,5 +812,108 @@ describe('readCardOrderLenient', () => {
   test('unreadable or non-object text becomes an empty order', () => {
     expect(readCardOrderLenient('not json at all')).toEqual([]);
     expect(readCardOrderLenient('[1,2,3]')).toEqual([]);
+  });
+});
+
+describe('apiKeyEnv in recovery and editing', () => {
+  test('recovers apiKeyEnv alongside a provable baseUrl and drops it when baseUrl is invalid or duplicated', () => {
+    const recovered = recoverConfigValues(
+      '{"baseUrl":"https://magpie.example.com","apiKeyEnv":"MAGPIE_API_KEY","refreshSeconds":90',
+    );
+    expect(recovered.values.baseUrl).toBe('https://magpie.example.com');
+    expect(recovered.values.apiKeyEnv).toBe('MAGPIE_API_KEY');
+    expect(recovered.restored).toContain('apiKeyEnv');
+
+    const duplicatedEnv = recoverConfigValues(
+      '{"baseUrl":"https://magpie.example.com","apiKeyEnv":"A","apiKeyEnv":"B"}',
+    );
+    expect(duplicatedEnv.values.baseUrl).toBe(DEFAULT_BASE_URL);
+    expect(duplicatedEnv.values.apiKeyEnv).toBeNull();
+    expect(duplicatedEnv.defaulted).toContain('baseUrl');
+    expect(duplicatedEnv.defaulted).toContain('apiKeyEnv');
+
+    const badBase = recoverConfigValues('{"baseUrl":"http://remote.example.com","apiKeyEnv":"MAGPIE_API_KEY"}');
+    expect(badBase.values.baseUrl).toBe(DEFAULT_BASE_URL);
+    expect(badBase.values.apiKeyEnv).toBeNull();
+  });
+
+  test('setConfigValuesText writes and updates apiKeyEnv while preserving comments', () => {
+    const start = '{\n  // keep me\n  "baseUrl": "https://magpie.example.com",\n  "apiKey": null\n}\n';
+    const next = setConfigValuesText(start, {
+      baseUrl: 'https://magpie.example.com',
+      apiKey: null,
+      apiKeyEnv: 'MAGPIE_API_KEY',
+      refreshSeconds: 60,
+      fontScale: 100,
+      language: 'auto',
+      cardOrder: [],
+      providerIcons: {},
+      lowQuotaThresholds: {},
+    });
+    expect(next).not.toBeNull();
+    expect(next).toContain('// keep me');
+    const parsed = validateRawConfigText(next ?? '');
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.values.apiKeyEnv).toBe('MAGPIE_API_KEY');
+  });
+});
+
+describe('rebuild comment redaction', () => {
+  test('redactApiKeysInText redacts double-quoted, single-quoted, escaped, truncated, duplicate, nested, and commented apiKey values', () => {
+    const secretA = 'secret-alpha-1111';
+    const secretB = 'secret-beta\\"quote-2222';
+    const secretC = 'secret-gamma-3333';
+    const secretD = 'secret-nested-4444';
+    const secretE = 'secret-commented-5555';
+    const secretF = 'secret-truncated-6666';
+    const damaged = [
+      '{',
+      `  "baseUrl": "https://magpie.example.com",`,
+      `  "apiKey" /* comment */ : "${secretA}",`,
+      `  "apiKey": "${secretB}",`,
+      `  'apiKey': '${secretC}',`,
+      `  "nested": { "apiKey": "${secretD}" },`,
+      `  // "apiKey": "${secretE}",`,
+      `  "apiKeyEnv": "MAGPIE_API_KEY",`,
+      `  "apiKey": "${secretF}`,
+    ].join('\n');
+
+    const redacted = redactApiKeysInText(damaged);
+    for (const leaked of [secretA, 'secret-beta', 'quote-2222', secretC, secretD, secretE, secretF]) {
+      expect(redacted).not.toContain(leaked);
+    }
+    expect(redacted).toContain('"[REDACTED]"');
+    expect(redacted).toContain('"baseUrl": "https://magpie.example.com"');
+    expect(redacted).toContain('"apiKeyEnv": "MAGPIE_API_KEY"');
+  });
+
+  test('redactApiKeysInText preserves null apiKey values', () => {
+    const text = '{\n  "apiKey": null,\n  "apiKeyEnv": "MAGPIE_API_KEY"\n}\n';
+    expect(redactApiKeysInText(text)).toBe(text);
+  });
+
+  test('renderRebuiltConfig redacts old apiKey in the appended comment block', () => {
+    const oldSecret = 'rotated-secret-value-9988';
+    const broken = `{\n  "baseUrl": "https://magpie.example.com",\n  "apiKey": "${oldSecret}",\n  "refreshSeconds": 90\n`;
+    const rebuilt = renderRebuiltConfig(
+      broken,
+      [],
+      {
+        baseUrl: 'https://magpie.example.com',
+        apiKey: null,
+        apiKeyEnv: 'MAGPIE_API_KEY',
+        refreshSeconds: 90,
+        fontScale: 100,
+        language: 'auto',
+        providerIcons: { '~keys': 'magpie' },
+        lowQuotaThresholds: {},
+      },
+      '2026-12-26T00:00:00.000Z',
+    );
+    expect(rebuilt).not.toContain(oldSecret);
+    expect(rebuilt).toContain('"[REDACTED]"');
+    expect(rebuilt).toContain('//   "baseUrl": "https://magpie.example.com",');
+    const inspection = inspectConfigDocument(rebuilt);
+    expect(inspection.state).toBe('ok');
   });
 });
