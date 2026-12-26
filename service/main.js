@@ -2640,7 +2640,7 @@ var readConfig = async (path) => {
     };
   }
   const cached = configCache.get(path);
-  if (cached !== undefined && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs && cached.size === info.size && cached.ino === info.ino) {
+  if (cached !== undefined && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs && cached.size === info.size && cached.ino === info.ino && cached.mode === info.mode && cached.uid === info.uid && cached.gid === info.gid && cached.dev === info.dev) {
     configCache.delete(path);
     configCache.set(path, cached);
     return { config: cached.config, path };
@@ -2662,6 +2662,10 @@ var readConfig = async (path) => {
     ctimeMs: info.ctimeMs,
     size: info.size,
     ino: info.ino,
+    mode: info.mode,
+    uid: info.uid,
+    gid: info.gid,
+    dev: info.dev,
     config
   });
   return { config, path };

@@ -82,6 +82,10 @@ type ConfigCacheEntry = {
   ctimeMs: number;
   size: number;
   ino: number;
+  mode: number;
+  uid: number;
+  gid: number;
+  dev: number;
   config: ServiceConfig;
 };
 
@@ -130,7 +134,11 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
     cached.mtimeMs === info.mtimeMs &&
     cached.ctimeMs === info.ctimeMs &&
     cached.size === info.size &&
-    cached.ino === info.ino
+    cached.ino === info.ino &&
+    cached.mode === info.mode &&
+    cached.uid === info.uid &&
+    cached.gid === info.gid &&
+    cached.dev === info.dev
   ) {
     // Refresh insertion order so active paths stay warm under the cap.
     configCache.delete(path);
@@ -156,6 +164,10 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
     ctimeMs: info.ctimeMs,
     size: info.size,
     ino: info.ino,
+    mode: info.mode,
+    uid: info.uid,
+    gid: info.gid,
+    dev: info.dev,
     config,
   });
   return { config, path };
