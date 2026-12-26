@@ -3085,52 +3085,6 @@ var createOnce = async (path, order) => {
     throw error;
   }
 };
-var saveOnce = async (path, order, hooks) => {
-  let existing = assertReadable(await readConfigFile(path));
-  if (existing.kind === "missing") {
-    try {
-      await writeAtomic(path, renderConfigTemplate(order), 384, { exclusive: true });
-      return { order, recovery: null };
-    } catch (error) {
-      if (!(error instanceof ConfigWriteError) || error.code !== "conflict")
-        throw error;
-      existing = assertReadable(await readConfigFile(path));
-      if (existing.kind === "missing")
-        throw error;
-    }
-  }
-  const inspection = inspectConfigDocument(existing.text);
-  const mode = await modeOf(path);
-  if (inspection.state === "ok") {
-    const next = setCardOrderText(existing.text, order, inspection);
-    if (next === null) {
-      throw new ConfigWriteError("write-failed", "The config file could not be edited.");
-    }
-    await hooks?.beforePublish?.(path);
-    await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
-    return { order, recovery: null };
-  }
-  const at = new Date().toISOString();
-  const { body, bom } = splitLeadingBom(existing.text);
-  const recovered = recoverConfigValues(body);
-  const template = renderRebuiltConfig(body, order, recovered.values, at);
-  const rebuilt = bom ? `\uFEFF${template}` : template;
-  await hooks?.beforePublish?.(path);
-  await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
-  return { order, recovery: recoveryReport(at, recovered) };
-};
-var queue = Promise.resolve();
-var serialized = (work) => {
-  const next = queue.then(work, work);
-  queue = next.then(() => {
-    return;
-  }, () => {
-    return;
-  });
-  return next;
-};
-var createConfigFile = (path, order) => serialized(() => createOnce(path, order));
-var saveCardOrder = (path, order, hooks) => serialized(() => saveOnce(path, order, hooks));
 var resolveSaveBaseline = (existing, options) => {
   const { expectedText, expectedRevision } = options ?? {};
   if (expectedText === null || expectedRevision === null) {
@@ -3148,12 +3102,12 @@ var resolveSaveBaseline = (existing, options) => {
   return existing;
 };
 var requiresMissing = (options) => options?.expectedText === null || options?.expectedRevision === null;
-var saveFormOnce = async (path, values, options) => {
+var saveDocumentOnce = async (path, strategy, options) => {
   let existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
   if (existing.kind === "missing") {
     try {
-      await writeAtomic(path, renderConfigTemplate(values.cardOrder, values), 384, { exclusive: true });
-      return { recovery: null };
+      await writeAtomic(path, strategy.renderMissing(), 384, { exclusive: true });
+      return null;
     } catch (error) {
       if (!(error instanceof ConfigWriteError) || error.code !== "conflict")
         throw error;
@@ -3167,22 +3121,52 @@ var saveFormOnce = async (path, values, options) => {
   const inspection = inspectConfigDocument(existing.text);
   const mode = await modeOf(path);
   if (inspection.state === "ok") {
-    const next = setConfigValuesText(existing.text, values, inspection);
+    const next = strategy.editValid(existing.text, inspection);
     if (next === null) {
       throw new ConfigWriteError("write-failed", "The config file could not be edited.");
     }
     await options?.hooks?.beforePublish?.(path);
     await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
-    return { recovery: null };
+    return null;
   }
   const at = new Date().toISOString();
   const { body, bom } = splitLeadingBom(existing.text);
   const recovered = recoverConfigValues(body);
-  const template = renderRebuiltConfig(body, values.cardOrder, values, at);
+  const template = renderRebuiltConfig(body, strategy.rebuildOrder, strategy.rebuildValues(recovered), at);
   const rebuilt = bom ? `\uFEFF${template}` : template;
   await options?.hooks?.beforePublish?.(path);
   await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
-  return { recovery: recoveryReport(at, recovered) };
+  return recoveryReport(at, recovered);
+};
+var saveOnce = async (path, order, hooks) => {
+  const recovery = await saveDocumentOnce(path, {
+    renderMissing: () => renderConfigTemplate(order),
+    editValid: (text, inspection) => setCardOrderText(text, order, inspection),
+    rebuildOrder: order,
+    rebuildValues: (recovered) => recovered.values
+  }, hooks ? { hooks } : undefined);
+  return { order, recovery };
+};
+var queue = Promise.resolve();
+var serialized = (work) => {
+  const next = queue.then(work, work);
+  queue = next.then(() => {
+    return;
+  }, () => {
+    return;
+  });
+  return next;
+};
+var createConfigFile = (path, order) => serialized(() => createOnce(path, order));
+var saveCardOrder = (path, order, hooks) => serialized(() => saveOnce(path, order, hooks));
+var saveFormOnce = async (path, values, options) => {
+  const recovery = await saveDocumentOnce(path, {
+    renderMissing: () => renderConfigTemplate(values.cardOrder, values),
+    editValid: (text, inspection) => setConfigValuesText(text, values, inspection),
+    rebuildOrder: values.cardOrder,
+    rebuildValues: () => values
+  }, options);
+  return { recovery };
 };
 var saveRawOnce = async (path, text, options) => {
   const existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
