@@ -22,10 +22,13 @@ import {
   type GeneratedIconsDiff,
   type ReleaseOptions,
 } from '../tools/icons/release.ts';
-import type {
-  Runtime as IconRuntime,
-  SpawnResult,
-} from '../tools/icons/cache.ts';
+import {
+  bytesOf,
+  createMemoryRuntime,
+  textOf,
+  type MemoryRuntime,
+} from './icons-runtime.ts';
+import type { SpawnResult } from '../tools/icons/cache.ts';
 import type {
   SyncOptions,
   SyncResult,
@@ -51,90 +54,26 @@ const OUTPUT = 'github-output.txt';
 
 /* ------------------------------------------------------------------ runtime */
 
-type MemoryRuntime = IconRuntime & {
-  files: Map<string, Uint8Array>;
-  spawnCalls: { command: string; args: string[] }[];
-};
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-const bytesOf = (value: string): Uint8Array => encoder.encode(value);
-const textOf = (value: Uint8Array): string => decoder.decode(value);
-
-type SpawnOverride = (
-  command: string,
-  args: readonly string[],
-  runtime: MemoryRuntime,
-) => Promise<SpawnResult>;
-
 const makeRuntime = (
   init: Record<string, string | Uint8Array> = {},
-  overrides: { spawn?: SpawnOverride } = {},
-): MemoryRuntime => {
-  const files = new Map<string, Uint8Array>();
-  for (const [key, value] of Object.entries(init)) {
-    files.set(key, typeof value === 'string' ? bytesOf(value) : value);
-  }
-  const spawnCalls: { command: string; args: string[] }[] = [];
-  let clock = 1_700_000_000_000;
-  const write = (path: string, value: Uint8Array): void => {
-    clock += 1;
-    files.set(path, value);
-  };
-  const runtime: MemoryRuntime = {
-    files,
-    spawnCalls,
+  overrides: {
+    spawn?: (
+      command: string,
+      args: readonly string[],
+      runtime: MemoryRuntime,
+    ) => Promise<SpawnResult>;
+  } = {},
+): MemoryRuntime =>
+  createMemoryRuntime({
     cwd: '/repo',
-    env: {},
-    now: () => clock,
-    async readText(path) {
-      const bytes = files.get(path);
-      return bytes === undefined ? null : textOf(bytes);
-    },
-    async readBytes(path) {
-      return files.get(path) ?? null;
-    },
-    async writeText(path, value) {
-      write(path, bytesOf(value));
-    },
-    async writeBytes(path, value) {
-      write(path, value);
-    },
-    async stageText(path, value) {
-      const temp = `${path}.stage`;
-      write(temp, bytesOf(value));
-      return temp;
-    },
-    async rename(from, to) {
-      const bytes = files.get(from);
-      if (bytes === undefined) throw new Error(`rename source missing: ${from}`);
-      files.delete(from);
-      write(to, bytes);
-    },
-    async remove(path) {
-      files.delete(path);
-    },
-    async mkdirp() {
-      // A map needs no directories.
-    },
-    async stat(path) {
-      const bytes = files.get(path);
-      return bytes === undefined ? null : { mtimeMs: clock };
-    },
-    async createExclusive(path, value) {
-      if (files.has(path)) return false;
-      write(path, bytesOf(value));
-      return true;
-    },
-    async spawn(command, args) {
-      spawnCalls.push({ command, args: [...args] });
-      if (overrides.spawn) return overrides.spawn(command, args, runtime);
-      return { code: 0, stdout: '', stderr: '' };
-    },
-    pidAlive: () => true,
-  };
-  return runtime;
-};
+    init,
+    stageName: (path) => `${path}.stage`,
+    tickOnRemove: false,
+    recordSpawnCwd: false,
+    spawn: overrides.spawn
+      ? (command, args, _cwd, runtime) => overrides.spawn!(command, args, runtime)
+      : undefined,
+  });
 
 const manifest = JSON.stringify(
   { name: 'openchamber-magpie-usage', version: '1.0.0', private: true },

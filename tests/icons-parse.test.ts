@@ -17,6 +17,14 @@ import { gzipSync } from 'node:zlib';
 
 import { makeTempDir, type TempDir } from './harness.ts';
 import {
+  bytesOf,
+  createMemoryRuntime,
+  textOf,
+  type MemoryRuntime,
+  type MemoryRuntimeOptions,
+  type MemorySpawnOverride,
+} from './icons-runtime.ts';
+import {
   unquoteGoString,
   tokenizeGo,
   parseStringConstants,
@@ -46,8 +54,6 @@ import {
   readCache,
   writeCache,
   type HttpResponse,
-  type Runtime,
-  type SpawnResult,
   type Transport,
 } from '../tools/icons/cache.ts';
 import {
@@ -76,11 +82,6 @@ import {
 
 /* ------------------------------------------------------------------ helpers */
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-const bytesOf = (text: string): Uint8Array => encoder.encode(text);
-const textOf = (bytes: Uint8Array): string => decoder.decode(bytes);
 const streamOf = (bytes: Uint8Array, step = 4096): ReadableStream<Uint8Array> =>
   new ReadableStream<Uint8Array>({
     start(controller) {
@@ -118,7 +119,7 @@ const pngBytes = (): Uint8Array => new Uint8Array([...PNG_SIGNATURE, 1, 2, 3, 4]
 const tarBlocks = (path: string, data: Uint8Array, type: '0' | 'g' = '0'): Uint8Array[] => {
   const header = new Uint8Array(512);
   const put = (offset: number, text: string): void => {
-    header.set(encoder.encode(text).subarray(0, 512 - offset), offset);
+    header.set(bytesOf(text).subarray(0, 512 - offset), offset);
   };
   put(0, path);
   put(100, '0000644\0');
@@ -518,97 +519,11 @@ const makeTransport = (upstream: Upstream, commit: CommitRoute) => {
 
 /* in-memory runtime, rooted at an approved temp directory --------------------- */
 
-type RuntimeOverrides = {
-  pidAlive?: (pid: number) => boolean;
-  spawn?: (command: string, args: readonly string[], cwd?: string) => Promise<SpawnResult>;
-  statMtimeOffsetMs?: number;
-};
-
-/** The fake runtime keeps its own state bookkeeping alongside the Runtime seam. */
-type MemoryRuntime = Runtime & {
-  files: Map<string, Uint8Array>;
-  spawnCalls: { command: string; args: string[]; cwd?: string }[];
-  gitLsRemote: SpawnResult | null;
-};
-
 const makeRuntime = (
   base: string,
   init: Record<string, string> = {},
-  overrides: RuntimeOverrides = {},
-): MemoryRuntime => {
-  const files = new Map<string, Uint8Array>();
-  const spawnCalls: { command: string; args: string[]; cwd?: string }[] = [];
-  let clock = 1_700_000_000_000;
-  const tick = (): number => {
-    clock += 1;
-    return clock;
-  };
-  const write = (key: string, value: Uint8Array): void => {
-    tick();
-    files.set(key, value);
-  };
-  for (const [key, value] of Object.entries(init)) files.set(key, bytesOf(value));
-  return {
-    files,
-    spawnCalls,
-    gitLsRemote: null,
-    cwd: base,
-    env: {},
-    now: () => clock,
-    async readText(path) {
-      const bytes = files.get(path);
-      return bytes === undefined ? null : textOf(bytes);
-    },
-    async readBytes(path) {
-      const bytes = files.get(path);
-      return bytes === undefined ? null : bytes;
-    },
-    async writeText(path, value) {
-      write(path, bytesOf(value));
-    },
-    async writeBytes(path, value) {
-      write(path, value);
-    },
-    async stageText(path, value) {
-      const temp = `${path}.stage-${clock}`;
-      write(temp, bytesOf(value));
-      return temp;
-    },
-    async rename(from, to) {
-      const bytes = files.get(from);
-      if (bytes === undefined) throw new Error(`rename source missing: ${from}`);
-      files.delete(from);
-      write(to, bytes);
-    },
-    async remove(path) {
-      tick();
-      files.delete(path);
-    },
-    async mkdirp() {
-      // A map needs no directories.
-    },
-    async stat(path) {
-      const bytes = files.get(path);
-      return bytes === undefined
-        ? null
-        : { mtimeMs: clock - (overrides.statMtimeOffsetMs ?? 0) };
-    },
-    async createExclusive(path, value) {
-      if (files.has(path)) return false;
-      write(path, bytesOf(value));
-      return true;
-    },
-    async spawn(command, args, cwd, _timeoutMs) {
-      spawnCalls.push({ command, args: [...args], cwd });
-      if (overrides.spawn) return overrides.spawn(command, args, cwd);
-      if (command === 'git' && args[0] === 'ls-remote') {
-        return this.gitLsRemote ?? { code: 1, stdout: '', stderr: '' };
-      }
-      return { code: 0, stdout: '', stderr: '' };
-    },
-    pidAlive: overrides.pidAlive ?? (() => true),
-  };
-};
+  overrides: Pick<MemoryRuntimeOptions, 'pidAlive' | 'spawn' | 'statMtimeOffsetMs'> = {},
+): MemoryRuntime => createMemoryRuntime({ cwd: base, init, ...overrides });
 
 /* approved temp isolation for the whole suite -------------------------------- */
 
@@ -2564,7 +2479,7 @@ describe('sync engine: codeload snapshot fallback', () => {
     ): Uint8Array[] => {
       const header = new Uint8Array(512);
       const put = (offset: number, text: string, maxLen: number): void => {
-        header.set(encoder.encode(text).subarray(0, maxLen), offset);
+        header.set(bytesOf(text).subarray(0, maxLen), offset);
       };
       put(0, name, 100);
       put(100, '0000644\0', 8);
@@ -2889,7 +2804,7 @@ describe('sync engine: codeload snapshot fallback', () => {
 /* ------------------------------------------------------------ build rollback */
 
 describe('sync engine: build failure rollback', () => {
-  const failingBuild = (): RuntimeOverrides['spawn'] => async (command) =>
+  const failingBuild = (): MemorySpawnOverride => async (command) =>
     command === 'bun'
       ? { code: 1, stdout: '', stderr: 'boom' }
       : { code: 0, stdout: '', stderr: '' };
