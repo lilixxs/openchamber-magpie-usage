@@ -22,6 +22,7 @@ import {
   parseStringConstants,
   parsePresetIcons,
   parseAgentIcons,
+  parsePackageAgentIcons,
   parseGoogleAppIcons,
   parseAccountCardIcons,
   parseMarketIcons,
@@ -1338,6 +1339,182 @@ describe('synthetic upstream: shapes and merge rule', () => {
       market: [],
     });
     expect('overrides' in withoutOverrides.counts).toBe(false);
+  });
+
+  test('parsePackageAgentIcons resolves cross-file helper structs (grokKind/kigiKind) deterministically regardless of file order', () => {
+    const grokGo = [
+      'package agent',
+      'type grokKind struct { id, name, icon string }',
+      'var grokBuild = grokKind{id: "grok", name: "Grok Build", icon: "grok"}',
+      'func grokLikeIn(k grokKind, at place) *Agent {',
+      '\treturn atomic(&Agent{',
+      '\t\tID: k.id, Name: k.name, Icon: k.icon,',
+      '\t})',
+      '}',
+    ].join('\n');
+
+    const kigiGo = [
+      'package agent',
+      'func kigiIn(at place) *Agent { return grokLikeIn(kigiKind, at) }',
+      'var kigiKind = grokKind{',
+      '\tid: "kigi", name: "Kigi", icon: "kigi",',
+      '\tenv: "KIGI_SHARE_DIR",',
+      '}',
+    ].join('\n');
+
+    const forward = parsePackageAgentIcons([grokGo, kigiGo]);
+    const reverse = parsePackageAgentIcons([kigiGo, grokGo]);
+    expect(forward).toEqual([
+      { id: 'grok', icon: 'grok' },
+      { id: 'kigi', icon: 'kigi' },
+    ]);
+    expect(reverse).toEqual(forward);
+  });
+
+  test('parsePackageAgentIcons resolves positional factories and multi-hop forwarding chains across files', () => {
+    const agentsGo = [
+      'package agent',
+      'const devecoIcon = "deveco-color"',
+      'func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, aliases ...string) *Agent {',
+      '\treturn &Agent{ID: id, Name: name, Icon: icon, Aliases: aliases}',
+      '}',
+      'func opencode(home, cfg string) *Agent {',
+      '\treturn openCodeLike(here(home), "opencode", "OpenCode", "opencode", "opencode", cfg, home, []string{"opencode"}, "oc")',
+      '}',
+      'func opencodeIn(at place) *Agent {',
+      '\treturn openCodeLike(at, "opencode", "OpenCode", "opencode", "opencode", at.join(".config"), at.join("auth"), []string{"opencode"}, "oc")',
+      '}',
+      'func mimocode(home, cfg string) *Agent {',
+      '\treturn openCodeLike(here(home), "mimocode", "MiMo Code", "mimocode", "mimo", cfg, home, []string{"mimocode"}, "mimo")',
+      '}',
+      'func deveco(home, cfg string) *Agent {',
+      '\treturn openCodeLike(here(home), "deveco", "DevEco Code", devecoIcon, "deveco", cfg, home, []string{"deveco"})',
+      '}',
+      'func piLike(at place, id, name, dir string) *Agent {',
+      '\treturn piLikeKeyed(at, id, name, dir, at.gwKey)',
+      '}',
+      'func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {',
+      '\ta := piLikeOn(at, id, name, dir, dir+"/settings.json", dir+"/models.json", key)',
+      '\treturn a',
+      '}',
+      'func piLikeOn(at place, id, name, dir, path, modelsPath string, key func() string) *Agent {',
+      '\ta := &Agent{ID: id, Name: name, Icon: id, Dir: dir}',
+      '\treturn a',
+      '}',
+      'func piIn(at place) *Agent {',
+      '\treturn piLike(at, "pi", "Pi", piDir(at))',
+      '}',
+    ].join('\n');
+
+    const omoGo = [
+      'package agent',
+      'func omoIn(at place) *Agent {',
+      '\ta := piLike(at, "omo", "OmO", omoDir(at))',
+      '\treturn a',
+      '}',
+    ].join('\n');
+
+    const primeGo = [
+      'package agent',
+      'func primeAgentIn(at place) *Agent {',
+      '\treturn piLikeKeyed(at, "prime-agent", "Prime Agent", primeAgentDir(at), func() string { return agentKeyAt("prime-agent", at.gw()) })',
+      '}',
+    ].join('\n');
+
+    const workbuddyGo = [
+      'package agent',
+      'func workbuddy(home string) *Agent {',
+      '\treturn workbuddyBuild("workbuddy", "WorkBuddy", home, []string{"work-buddy"}, workbuddyApp)',
+      '}',
+      'func workbuddyAI(home string) *Agent {',
+      '\treturn workbuddyBuild("workbuddy-ai", "WorkBuddy AI", home, []string{"workbuddy-intl"}, workbuddyAIApp)',
+      '}',
+      'func workbuddyBuild(id, name, dir string, aliases []string, app desktopApp) *Agent {',
+      '\treturn &Agent{ID: id, Name: name, Icon: "workbuddy-color", Aliases: aliases}',
+      '}',
+    ].join('\n');
+
+    const sources = [agentsGo, omoGo, primeGo, workbuddyGo];
+    const constants = parseStringConstants(sources);
+    const forward = parsePackageAgentIcons(sources, constants);
+    const reverse = parsePackageAgentIcons([...sources].reverse(), constants);
+
+    expect(forward).toEqual([
+      { id: 'deveco', icon: 'deveco-color' },
+      { id: 'mimocode', icon: 'mimocode' },
+      { id: 'omo', icon: 'omo' },
+      { id: 'opencode', icon: 'opencode' },
+      { id: 'pi', icon: 'pi' },
+      { id: 'prime-agent', icon: 'prime-agent' },
+      { id: 'workbuddy', icon: 'workbuddy-color' },
+      { id: 'workbuddy-ai', icon: 'workbuddy-color' },
+    ]);
+    expect(reverse).toEqual(forward);
+  });
+
+  test('parsePackageAgentIcons resolves post-construction tuple and single-field assignments', () => {
+    const dshGo = [
+      'package agent',
+      'const singleID = "single-agent"',
+      'func dshAt(at place) *Agent {',
+      '\ta := dshOn(at, dir, at.list("dsh"), fresh, lead)',
+      '\ta.ID, a.Name, a.Icon, a.Aliases = "dsh", "DeepSeek Harness", "deepseek-color", []string{"deepseek-harness"}',
+      '\ta.Bin = "dsh"',
+      '\treturn a',
+      '}',
+      'func singleAssigned() *Agent {',
+      '\ta := baseAgent()',
+      '\ta.ID = singleID',
+      '\ta.Icon = "single-icon"',
+      '\treturn a',
+      '}',
+      'func tailTuple() *Agent {',
+      '\ta := baseAgent()',
+      '\ta.ID, a.Icon = "tail-id", "tail-icon"',
+      '\treturn a',
+      '}',
+    ].join('\n');
+
+    const constants = parseStringConstants([dshGo]);
+    expect(parsePackageAgentIcons([dshGo], constants)).toEqual([
+      { id: 'dsh', icon: 'deepseek-color' },
+      { id: 'single-agent', icon: 'single-icon' },
+      { id: 'tail-id', icon: 'tail-icon' },
+    ]);
+  });
+
+  test('parsePackageAgentIcons ignores non-Agent factories, dynamic IDs, WSL passthroughs, and shadowed constants', () => {
+    const source = [
+      'package agent',
+      'const id = "shadowed-const-id"',
+      'const icon = "shadowed-const-icon"',
+      'type fakeRow struct { ID, Icon string }',
+      'func makeFake(id, icon string) *fakeRow {',
+      '\treturn &fakeRow{ID: id, Icon: icon}',
+      '}',
+      'func buildFakes() {',
+      '\t_ = makeFake("not-an-agent", "not-an-icon")',
+      '\tx := &fakeRow{}',
+      '\tx.ID, x.Icon = "fake-tuple", "fake-tuple-icon"',
+      '}',
+      'func dynamicFactory(at place, id, icon string) *Agent {',
+      '\treturn &Agent{ID: id, Icon: icon}',
+      '}',
+      'func callDynamic(d distro, suffix string) *Agent {',
+      '\t_ = dynamicFactory(here(""), d.id("wsl-opencode"), "opencode")',
+      '\t_ = dynamicFactory(here(""), "prefix-"+suffix, "opencode")',
+      '\ta := baseAgent()',
+      '\ta.ID = d.id("dsh")',
+      '\ta.Icon = "deepseek-color"',
+      '\treturn a',
+      '}',
+      'func wslPassthrough(live *Agent, d distro) *Agent {',
+      '\treturn &Agent{ID: live.ID, Name: live.Name, Icon: live.Icon, WSL: d.Name}',
+      '}',
+    ].join('\n');
+
+    const constants = parseStringConstants([source]);
+    expect(parsePackageAgentIcons([source], constants)).toEqual([]);
   });
 });
 
