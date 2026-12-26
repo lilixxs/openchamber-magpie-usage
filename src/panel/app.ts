@@ -114,6 +114,7 @@ const QUOTAS_HEADING_ID = 'quotas-heading';
 const QUOTAS_ERROR_HEADING_ID = 'quotas-error-heading';
 const SETTINGS_LAYER_ID = 'settings-layer';
 const SETTINGS_TITLE_ID = 'settings-title';
+const SETTINGS_PATH_HINT_ID = 'settings-path-hint';
 const SETTINGS_FORM_TAB_ID = 'settings-form-tab';
 const SETTINGS_RAW_TAB_ID = 'settings-raw-tab';
 const SETTINGS_FORM_PANEL_ID = 'settings-form-panel';
@@ -2080,14 +2081,22 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const settingsPath = el('button', 'settings-path');
   settingsPath.type = 'button';
   settingsPath.title = t('config.copy');
-  settingsPath.setAttribute('aria-label', t('config.copy'));
+  settingsPath.setAttribute('aria-describedby', SETTINGS_PATH_HINT_ID);
   const settingsPathText = el('span', 'settings-path-text', '—');
   settingsPath.append(settingsPathText);
+  const settingsPathHint = el('span', 'settings-path-hint', t('config.copy'));
+  settingsPathHint.id = SETTINGS_PATH_HINT_ID;
   const settingsCopyStatus = el('p', 'note settings-copy-status');
   settingsCopyStatus.hidden = true;
   settingsCopyStatus.setAttribute('role', 'status');
   settingsCopyStatus.setAttribute('aria-live', 'polite');
-  settingsHeader.append(settingsTitleRow, settingsStatusLine, settingsPath, settingsCopyStatus);
+  settingsHeader.append(
+    settingsTitleRow,
+    settingsStatusLine,
+    settingsPath,
+    settingsPathHint,
+    settingsCopyStatus,
+  );
 
   const settingsTabs = el('div', 'settings-tabs');
   const settingsTabList = el('div', 'segmented');
@@ -3711,7 +3720,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsClose.title = t('settings.close');
     setText(settingsDirtyLabel, t('settings.dirty'));
     settingsPath.title = t('config.copy');
-    settingsPath.setAttribute('aria-label', t('config.copy'));
+    setText(settingsPathHint, t('config.copy'));
     settingsTabList.setAttribute('aria-label', t('settings.tabs'));
     setText(formTab, t('settings.tab.form'));
     setText(rawTab, t('settings.tab.raw'));

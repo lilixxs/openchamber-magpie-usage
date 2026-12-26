@@ -2316,6 +2316,53 @@ describe('settings trigger and modal shell', () => {
     expect(text(root.querySelector('.settings-copy-status'))).toContain('clipboard denied');
   });
 
+  test('the settings path button exposes the visible path as its accessible name and describes the copy action', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const pathButton = root.querySelector('.settings-path') as HTMLButtonElement;
+    expect(pathButton.hasAttribute('aria-label')).toBe(false);
+    expect(text(pathButton)).toBe('/home/tester/.config/openchamber-magpie-usage/config.jsonc');
+    expect(pathButton.title).toBe('Copy the full path');
+
+    const describedById = pathButton.getAttribute('aria-describedby');
+    expect(describedById).toBe('settings-path-hint');
+    const hint = root.querySelector(`#${describedById}`) as HTMLElement | null;
+    expect(hint).not.toBeNull();
+    expect(pathButton.contains(hint)).toBe(false);
+    expect(hint?.className).toBe('settings-path-hint');
+    expect(text(hint)).toBe('Copy the full path');
+
+    // Switching locale updates the accessible description and tooltip without re-adding aria-label.
+    host.emitReady({ locale: 'zh-CN' });
+    await tick();
+    expect(pathButton.hasAttribute('aria-label')).toBe(false);
+    expect(text(pathButton)).toBe('/home/tester/.config/openchamber-magpie-usage/config.jsonc');
+    expect(pathButton.title).toBe('复制完整路径');
+    expect(text(hint)).toBe('复制完整路径');
+
+    // When no config path is available, the button is disabled with the dash placeholder and no aria-label.
+    handle?.dispose();
+    handle = null;
+    root.replaceChildren();
+    handle = start(
+      makeHost((request) => {
+        if (request.path === '/config' || request.path === '/config/raw') {
+          return new HostRequestError('SERVICE_FAILED', 'unavailable');
+        }
+        return respondOk(request);
+      }),
+    );
+    await drain();
+    await openSettings();
+    const emptyPathButton = root.querySelector('.settings-path') as HTMLButtonElement;
+    expect(emptyPathButton.hasAttribute('aria-label')).toBe(false);
+    expect(emptyPathButton.disabled).toBe(true);
+    expect(text(emptyPathButton)).toBe('—');
+  });
+
   test('recovery details live in the modal notices', async () => {
     const host = makeHost(
       withConfig(
