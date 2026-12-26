@@ -22,6 +22,7 @@ import {
   decodeQuotas,
   decodeUsage,
   isPeriod,
+  isRecord,
   normaliseBaseUrl,
   parseApiKeyEnvValue,
   parseApiKeyValue,
@@ -125,9 +126,6 @@ const fail = (
   };
   writeJson(response, statusFor(kind), body);
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 type BodyRead = { ok: true; text: string } | { ok: false };
 

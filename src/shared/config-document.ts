@@ -35,6 +35,7 @@ import {
   MAX_PROVIDER_ICONS,
   MIN_LOW_QUOTA_THRESHOLD,
   fallbackConfig,
+  isRecord,
   normaliseBaseUrl,
   parseApiKeyEnvValue,
   parseApiKeyValue,
@@ -45,6 +46,7 @@ import {
   parseLowQuotaThresholds,
   parseProviderIcons,
   parseRefreshSecondsValue,
+  setOwn,
   validateConfigSettingsValues,
   type ConfigErrorCode,
   type ConfigErrorParams,
@@ -64,9 +66,6 @@ export const JSONC_PARSE_OPTIONS = {
   disallowComments: false,
   allowEmptyContent: false,
 } as const;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
  * A UTF-8 BOM is encoding metadata, not JSONC content. Exactly one BOM is
@@ -197,12 +196,7 @@ const materialiseIconMap = (node: Node): Record<string, unknown> => {
     if (!keyNode || typeof keyNode.value !== 'string' || !valueNode) continue;
     // Park non-string values as `null`: a later duplicate still replaces an
     // earlier string, and `parseProviderIcons` then drops the entry.
-    Object.defineProperty(bag, keyNode.value, {
-      value: valueNode.type === 'string' ? valueNode.value : null,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(bag, keyNode.value, valueNode.type === 'string' ? valueNode.value : null);
   }
   return bag;
 };
@@ -251,12 +245,11 @@ const materialiseThresholdMap = (node: Node): Record<string, unknown> => {
     const keyNode = child.children?.[0];
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== 'string' || !valueNode) continue;
-    Object.defineProperty(bag, keyNode.value, {
-      value: valueNode.type === 'number' && typeof valueNode.value === 'number' ? valueNode.value : null,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(
+      bag,
+      keyNode.value,
+      valueNode.type === 'number' && typeof valueNode.value === 'number' ? valueNode.value : null,
+    );
   }
   return bag;
 };
@@ -715,12 +708,7 @@ const validateProviderIconsNode = (node: Node | undefined): ProviderIconsValidat
       };
     }
     if (!Object.hasOwn(icons, key)) count += 1;
-    Object.defineProperty(icons, key, {
-      value: valueNode.value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(icons, key, valueNode.value);
     if (count > MAX_PROVIDER_ICONS) {
       return {
         ok: false,
@@ -789,12 +777,7 @@ const validateLowQuotaThresholdsNode = (node: Node | undefined): LowQuotaThresho
       };
     }
     if (!Object.hasOwn(thresholds, key)) count += 1;
-    Object.defineProperty(thresholds, key, {
-      value: valueNode.value === 0 ? 0 : valueNode.value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(thresholds, key, valueNode.value === 0 ? 0 : valueNode.value);
     if (count > MAX_LOW_QUOTA_THRESHOLDS) {
       return {
         ok: false,

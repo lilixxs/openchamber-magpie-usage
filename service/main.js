@@ -77,6 +77,14 @@ var normaliseBaseUrl = (raw) => {
   return { ok: true, baseUrl: `${url.origin}${path}`, host: url.host, loopback };
 };
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var setOwn = (record, key, value) => {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+};
 var isControlOrSpace = /[\s\u0000-\u001f\u007f]/;
 var parseApiKeyValue = (raw) => {
   if (raw === undefined || raw === null)
@@ -204,12 +212,7 @@ var parseProviderIcons = (value) => {
     const raw = value[key];
     if (typeof raw !== "string" || raw === "" || raw.length > MAX_PROVIDER_ICON_LENGTH)
       continue;
-    Object.defineProperty(icons, key, {
-      value: raw,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    setOwn(icons, key, raw);
     count += 1;
   }
   return icons;
@@ -234,12 +237,7 @@ var parseLowQuotaThresholds = (value) => {
     if (typeof raw !== "number" || !Number.isFinite(raw) || raw < MIN_LOW_QUOTA_THRESHOLD || raw > MAX_LOW_QUOTA_THRESHOLD) {
       continue;
     }
-    Object.defineProperty(thresholds, key, {
-      value: raw === 0 ? 0 : raw,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    setOwn(thresholds, key, raw === 0 ? 0 : raw);
     count += 1;
   }
   return thresholds;
@@ -387,12 +385,7 @@ var validateConfigSettingsValues = (raw) => {
           message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
         };
       }
-      Object.defineProperty(providerIcons, name, {
-        value,
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
+      setOwn(providerIcons, name, value);
     }
   }
   const lowQuotaThresholds = {};
@@ -431,12 +424,7 @@ var validateConfigSettingsValues = (raw) => {
           message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
         };
       }
-      Object.defineProperty(lowQuotaThresholds, name, {
-        value: value === 0 ? 0 : value,
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
+      setOwn(lowQuotaThresholds, name, value === 0 ? 0 : value);
     }
   }
   return {
@@ -2130,7 +2118,6 @@ var JSONC_PARSE_OPTIONS = {
   disallowComments: false,
   allowEmptyContent: false
 };
-var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var splitLeadingBom = (text) => text.startsWith("\uFEFF") ? { body: text.slice(1), bom: true } : { body: text, bom: false };
 var offsetToLineColumn = (body, offset) => {
   const limit = Math.max(0, Math.min(offset, body.length));
@@ -2219,12 +2206,7 @@ var materialiseIconMap = (node) => {
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== "string" || !valueNode)
       continue;
-    Object.defineProperty(bag, keyNode.value, {
-      value: valueNode.type === "string" ? valueNode.value : null,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    setOwn(bag, keyNode.value, valueNode.type === "string" ? valueNode.value : null);
   }
   return bag;
 };
@@ -2272,12 +2254,7 @@ var materialiseThresholdMap = (node) => {
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== "string" || !valueNode)
       continue;
-    Object.defineProperty(bag, keyNode.value, {
-      value: valueNode.type === "number" && typeof valueNode.value === "number" ? valueNode.value : null,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    setOwn(bag, keyNode.value, valueNode.type === "number" && typeof valueNode.value === "number" ? valueNode.value : null);
   }
   return bag;
 };
@@ -2626,12 +2603,7 @@ var validateProviderIconsNode = (node) => {
     }
     if (!Object.hasOwn(icons, key))
       count += 1;
-    Object.defineProperty(icons, key, {
-      value: valueNode.value,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    setOwn(icons, key, valueNode.value);
     if (count > MAX_PROVIDER_ICONS) {
       return {
         ok: false,
@@ -2684,12 +2656,7 @@ var validateLowQuotaThresholdsNode = (node) => {
     }
     if (!Object.hasOwn(thresholds, key))
       count += 1;
-    Object.defineProperty(thresholds, key, {
-      value: valueNode.value === 0 ? 0 : valueNode.value,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    setOwn(thresholds, key, valueNode.value === 0 ? 0 : valueNode.value);
     if (count > MAX_LOW_QUOTA_THRESHOLDS) {
       return {
         ok: false,
@@ -2741,7 +2708,7 @@ var readCardOrderLenient = (text) => {
   const { body } = splitLeadingBom(text);
   const errors = [];
   const value = parse2(body, errors, JSONC_PARSE_OPTIONS);
-  if (!isRecord2(value))
+  if (!isRecord(value))
     return [];
   return parseCardOrder(Object.hasOwn(value, "cardOrder") ? value.cardOrder : undefined);
 };
@@ -3675,7 +3642,6 @@ var fail = (response, kind, extra = {}) => {
   };
   writeJson(response, statusFor(kind), body);
 };
-var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var readBody = (request, maxBytes = MAX_ORDER_BODY_BYTES) => new Promise((resolve, reject) => {
   const chunks = [];
   let size = 0;
@@ -3720,7 +3686,7 @@ var parseOrderBody = (text) => {
   } catch {
     return null;
   }
-  if (!isRecord3(value))
+  if (!isRecord(value))
     return null;
   return parseOrderArray(value.order, false);
 };
@@ -3733,7 +3699,7 @@ var parseCreateBody = (text) => {
   } catch {
     return null;
   }
-  if (!isRecord3(value))
+  if (!isRecord(value))
     return null;
   if (value.order === undefined)
     return [];
@@ -4157,7 +4123,7 @@ var createService = (options) => {
         } catch {
           parsed = undefined;
         }
-        if (!isRecord3(parsed)) {
+        if (!isRecord(parsed)) {
           fail(response, "bad-request", { message: "The test body must be a JSON object." });
           return;
         }
@@ -4260,7 +4226,7 @@ var createService = (options) => {
       } catch {
         value = undefined;
       }
-      if (!isRecord3(value)) {
+      if (!isRecord(value)) {
         fail(response, "bad-request", { message: "The save body must be a JSON object." });
         return;
       }

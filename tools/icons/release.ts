@@ -24,6 +24,7 @@ import {
   PANEL_GENERATED,
   SHARED_GENERATED,
   runIconSync,
+  setOwn,
   type SyncOptions,
   type SyncResult,
   type SyncStatus,
@@ -145,15 +146,6 @@ const skipSpace = (text: string, from: number, to: number): number => {
   let i = from;
   while (i < to && /\s/.test(text[i]!)) i += 1;
   return i;
-};
-
-const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
-  Object.defineProperty(record, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
 };
 
 const readPairs = (text: string, from: number, to: number): [string, string][] => {

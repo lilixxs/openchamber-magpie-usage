@@ -191,7 +191,7 @@ const escapeForSingleLine = (value: string): string => JSON.stringify(value);
 const formatPropertyKey = (key: string): string =>
   key === '__proto__' ? `[${escapeForSingleLine(key)}]` : escapeForSingleLine(key);
 
-const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
+export const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
   Object.defineProperty(record, key, {
     value,
     enumerable: true,
