@@ -584,15 +584,15 @@ export const parseProviderIcons = (value: unknown): Record<string, string> => {
 /**
  * Per-provider low-quota warning thresholds: remaining quota percentage at or
  * below which a window bar is marked low (`data-low="true"`). Providers without
- * an explicit override fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` (0.5%).
+ * an explicit override fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` (10%).
  */
-export const DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+export const DEFAULT_LOW_QUOTA_THRESHOLD = 10;
 export const MIN_LOW_QUOTA_THRESHOLD = 0;
 export const MAX_LOW_QUOTA_THRESHOLD = 100;
 export const MAX_LOW_QUOTA_THRESHOLDS = 200;
 export const MAX_LOW_QUOTA_PROVIDER_LENGTH = 80;
 
-/** The template's own default: no per-provider overrides (all providers use 0.5%). */
+/** The template's own default: no per-provider overrides (all providers use 10%). */
 export const DEFAULT_LOW_QUOTA_THRESHOLDS: Readonly<Record<string, number>> = Object.freeze({});
 
 /**
@@ -1223,6 +1223,8 @@ export type QuotaReport = {
   kept: boolean;
   /** True when a manual refresh was served from the throttle window. */
   throttled: boolean;
+  /** Remaining throttle cooldown in seconds when `throttled` is true. */
+  retryAfterSeconds?: number;
   /**
    * True when the cards are an earlier snapshot: the gateway's `kept=1` cache
    * was empty, or the manual refresh was throttled.
@@ -1358,6 +1360,7 @@ export type ServiceErrorKind =
   | 'internal'
   | 'upstream-unauthorized'
   | 'upstream-forbidden'
+  | 'upstream-rate-limited'
   | 'upstream-status'
   | 'upstream-timeout'
   | 'upstream-network'
@@ -1372,6 +1375,7 @@ export type ServiceErrorBody = {
     message: string;
     status?: number;
     endpoint?: string;
+    retryAfterSeconds?: number;
   };
 };
 
@@ -1400,6 +1404,8 @@ export const describeServiceError = (kind: ServiceErrorKind | undefined): string
       return 'The gateway rejected the API key (HTTP 401). Check apiKey in the config file.';
     case 'upstream-forbidden':
       return 'The gateway refused this key (HTTP 403). It is limited to other models or accounts.';
+    case 'upstream-rate-limited':
+      return 'The gateway is rate limiting requests (HTTP 429).';
     case 'upstream-status':
       return 'The gateway answered with an unexpected status.';
     case 'upstream-timeout':

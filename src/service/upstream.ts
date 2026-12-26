@@ -8,6 +8,7 @@ export type UpstreamFailure = {
   kind: UpstreamFailureKind;
   message: string;
   status?: number;
+  retryAfterSeconds?: number;
 };
 
 export type UpstreamAnswer = { ok: true; value: unknown } | { ok: false; error: UpstreamFailure };
@@ -21,9 +22,12 @@ export type UpstreamOptions = {
   fetchImpl: typeof fetch;
   /** Maximum upstream HTTP response body size in bytes. Defaults to 4 MiB. */
   maxResponseBytes?: number;
+  /** Clock seam for HTTP-date Retry-After parsing. Defaults to `Date.now`. */
+  now?: () => number;
 };
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const MAX_RETRY_AFTER_SECONDS = 3600;
 const MAX_REDIRECTS = 3;
 
 const joinPath = (baseUrl: string, path: string): string =>
@@ -35,11 +39,35 @@ const isAbort = (error: unknown): boolean => {
   return name === 'TimeoutError' || name === 'AbortError';
 };
 
-const failure = (kind: UpstreamFailureKind, status?: number): UpstreamFailure => ({
+const failure = (
+  kind: UpstreamFailureKind,
+  status?: number,
+  retryAfterSeconds?: number,
+): UpstreamFailure => ({
   kind,
   status,
+  ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
   message: describeServiceError(kind),
 });
+
+/**
+ * Parses an HTTP `Retry-After` header (non-negative integer seconds or HTTP-date)
+ * into whole seconds clamped to `[0, MAX_RETRY_AFTER_SECONDS]`.
+ */
+export const parseRetryAfterSeconds = (header: string | null, nowMs: number = Date.now()): number | undefined => {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (trimmed === '') return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return undefined;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, Math.floor(parsed)));
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) return undefined;
+  const deltaSeconds = Math.ceil((timestamp - nowMs) / 1000);
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, deltaSeconds));
+};
 
 const cancelBody = async (response: Response): Promise<void> => {
   await response.body?.cancel().catch(() => undefined);
@@ -100,6 +128,7 @@ export const requestUpstream = async (options: UpstreamOptions): Promise<Upstrea
     timeoutMs,
     fetchImpl,
     maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
+    now = Date.now,
   } = options;
 
   let target: URL;
@@ -168,6 +197,10 @@ export const requestUpstream = async (options: UpstreamOptions): Promise<Upstrea
       await cancelBody(response);
       if (response.status === 401) return { ok: false, error: failure('upstream-unauthorized', 401) };
       if (response.status === 403) return { ok: false, error: failure('upstream-forbidden', 403) };
+      if (response.status === 429) {
+        const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('retry-after'), now());
+        return { ok: false, error: failure('upstream-rate-limited', 429, retryAfterSeconds) };
+      }
       return { ok: false, error: failure('upstream-status', response.status) };
     }
 

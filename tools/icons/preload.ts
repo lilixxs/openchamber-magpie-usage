@@ -14,7 +14,6 @@ import { closeSync, existsSync, openSync, readFileSync, statSync, unlinkSync, wr
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-import { SYNC_LOCK } from './cache.ts';
 import {
   inspectGeneratedPair,
   runIconSync,
@@ -22,8 +21,6 @@ import {
   type SyncResult,
 } from './sync.ts';
 
-/** The CLI and the test preload contend for this one file. */
-export const DEFAULT_LOCK_PATH = SYNC_LOCK;
 export const DEFAULT_STALE_MS = 10 * 60 * 1000;
 export const PRELOAD_LOCK_WAIT_MS = 10 * 60 * 1000;
 
@@ -147,33 +144,6 @@ export const releaseLock = (handle: LockHandle | null): void => {
   } catch {
     // A lock that cannot be removed becomes stale and is reclaimed later.
   }
-};
-
-let installed: LockHandle | null | undefined;
-
-/**
- * Compatibility helper: take a lock once per process. The preload itself does
- * not call this; `runIconSync` owns the lock so it cannot deadlock itself.
- */
-export const installPreloadLock = (
-  path = DEFAULT_LOCK_PATH,
-  options: AcquireLockOptions = {},
-): LockHandle | null => {
-  if (installed !== undefined) return installed;
-  const warn = options.onWarning ?? ((message: string) => console.warn(`[icons] ${message}`));
-  try {
-    const handle = acquireLock(path, { ...options, onWarning: warn });
-    installed = handle;
-    if (handle) {
-      process.once('exit', () => releaseLock(handle));
-    } else {
-      warn(`preload lock busy at ${path}; continuing without it`);
-    }
-  } catch (error) {
-    installed = null;
-    warn(`preload lock failed: ${(error as Error).message}`);
-  }
-  return installed;
 };
 
 export type PreloadRun = (options: SyncOptions) => Promise<SyncResult>;

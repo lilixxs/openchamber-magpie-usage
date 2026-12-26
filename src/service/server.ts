@@ -112,7 +112,7 @@ const statusFor = (kind: ServiceErrorKind): number => {
 const fail = (
   response: ServerResponse,
   kind: ServiceErrorKind,
-  extra: { status?: number; endpoint?: string; message?: string } = {},
+  extra: { status?: number; endpoint?: string; message?: string; retryAfterSeconds?: number } = {},
 ): void => {
   const body: ServiceErrorBody = {
     error: {
@@ -120,6 +120,7 @@ const fail = (
       message: extra.message ?? 'The local service answered with an unknown error.',
       ...(extra.status === undefined ? {} : { status: extra.status }),
       ...(extra.endpoint === undefined ? {} : { endpoint: extra.endpoint }),
+      ...(extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }),
     },
   };
   writeJson(response, statusFor(kind), body);
@@ -267,6 +268,7 @@ export const createService = (options: ServiceOptions): LocalService => {
       query,
       timeoutMs: upstreamTimeoutMs,
       fetchImpl,
+      now,
       ...(maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }),
     });
 
@@ -274,6 +276,7 @@ export const createService = (options: ServiceOptions): LocalService => {
     kind: failure.kind,
     message: failure.message,
     ...(failure.status === undefined ? {} : { status: failure.status }),
+    ...(failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds }),
     endpoint,
   });
 
@@ -362,6 +365,10 @@ export const createService = (options: ServiceOptions): LocalService => {
 
     // Manual refresh, inside the throttle window: answer from the last read.
     if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((refreshMinIntervalMs - (current - lastFreshAt)) / 1000),
+      );
       return {
         ok: true,
         value: {
@@ -371,6 +378,7 @@ export const createService = (options: ServiceOptions): LocalService => {
           fetchedAt: new Date(current).toISOString(),
           kept: false,
           throttled: true,
+          retryAfterSeconds,
           stale: true,
           asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
           cards: lastGoodCards,

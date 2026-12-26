@@ -217,7 +217,7 @@ var parseProviderIcons = (value) => {
   }
   return icons;
 };
-var DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+var DEFAULT_LOW_QUOTA_THRESHOLD = 10;
 var MIN_LOW_QUOTA_THRESHOLD = 0;
 var MAX_LOW_QUOTA_THRESHOLD = 100;
 var MAX_LOW_QUOTA_THRESHOLDS = 200;
@@ -723,6 +723,8 @@ var describeServiceError = (kind) => {
       return "The gateway rejected the API key (HTTP 401). Check apiKey in the config file.";
     case "upstream-forbidden":
       return "The gateway refused this key (HTTP 403). It is limited to other models or accounts.";
+    case "upstream-rate-limited":
+      return "The gateway is rate limiting requests (HTTP 429).";
     case "upstream-status":
       return "The gateway answered with an unexpected status.";
     case "upstream-timeout":
@@ -3349,52 +3351,6 @@ var createOnce = async (path, order) => {
     throw error;
   }
 };
-var saveOnce = async (path, order, hooks) => {
-  let existing = assertReadable(await readConfigFile(path));
-  if (existing.kind === "missing") {
-    try {
-      await writeAtomic(path, renderConfigTemplate(order), 384, { exclusive: true });
-      return { order, recovery: null };
-    } catch (error) {
-      if (!(error instanceof ConfigWriteError) || error.code !== "conflict")
-        throw error;
-      existing = assertReadable(await readConfigFile(path));
-      if (existing.kind === "missing")
-        throw error;
-    }
-  }
-  const inspection = inspectConfigDocument(existing.text);
-  const mode = await modeOf(path);
-  if (inspection.state === "ok") {
-    const next = setCardOrderText(existing.text, order, inspection);
-    if (next === null) {
-      throw new ConfigWriteError("write-failed", "The config file could not be edited.");
-    }
-    await hooks?.beforePublish?.(path);
-    await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
-    return { order, recovery: null };
-  }
-  const at = new Date().toISOString();
-  const { body, bom } = splitLeadingBom(existing.text);
-  const recovered = recoverConfigValues(body);
-  const template = renderRebuiltConfig(body, order, recovered.values, at);
-  const rebuilt = bom ? `\uFEFF${template}` : template;
-  await hooks?.beforePublish?.(path);
-  await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
-  return { order, recovery: recoveryReport(at, recovered) };
-};
-var queue = Promise.resolve();
-var serialized = (work) => {
-  const next = queue.then(work, work);
-  queue = next.then(() => {
-    return;
-  }, () => {
-    return;
-  });
-  return next;
-};
-var createConfigFile = (path, order) => serialized(() => createOnce(path, order));
-var saveCardOrder = (path, order, hooks) => serialized(() => saveOnce(path, order, hooks));
 var resolveSaveBaseline = (existing, options) => {
   const { expectedText, expectedRevision } = options ?? {};
   if (expectedText === null || expectedRevision === null) {
@@ -3412,12 +3368,12 @@ var resolveSaveBaseline = (existing, options) => {
   return existing;
 };
 var requiresMissing = (options) => options?.expectedText === null || options?.expectedRevision === null;
-var saveFormOnce = async (path, values, options) => {
+var saveDocumentOnce = async (path, strategy, options) => {
   let existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
   if (existing.kind === "missing") {
     try {
-      await writeAtomic(path, renderConfigTemplate(values.cardOrder, values), 384, { exclusive: true });
-      return { recovery: null };
+      await writeAtomic(path, strategy.renderMissing(), 384, { exclusive: true });
+      return null;
     } catch (error) {
       if (!(error instanceof ConfigWriteError) || error.code !== "conflict")
         throw error;
@@ -3431,22 +3387,52 @@ var saveFormOnce = async (path, values, options) => {
   const inspection = inspectConfigDocument(existing.text);
   const mode = await modeOf(path);
   if (inspection.state === "ok") {
-    const next = setConfigValuesText(existing.text, values, inspection);
+    const next = strategy.editValid(existing.text, inspection);
     if (next === null) {
       throw new ConfigWriteError("write-failed", "The config file could not be edited.");
     }
     await options?.hooks?.beforePublish?.(path);
     await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
-    return { recovery: null };
+    return null;
   }
   const at = new Date().toISOString();
   const { body, bom } = splitLeadingBom(existing.text);
   const recovered = recoverConfigValues(body);
-  const template = renderRebuiltConfig(body, values.cardOrder, values, at);
+  const template = renderRebuiltConfig(body, strategy.rebuildOrder, strategy.rebuildValues(recovered), at);
   const rebuilt = bom ? `\uFEFF${template}` : template;
   await options?.hooks?.beforePublish?.(path);
   await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
-  return { recovery: recoveryReport(at, recovered) };
+  return recoveryReport(at, recovered);
+};
+var saveOnce = async (path, order, hooks) => {
+  const recovery = await saveDocumentOnce(path, {
+    renderMissing: () => renderConfigTemplate(order),
+    editValid: (text, inspection) => setCardOrderText(text, order, inspection),
+    rebuildOrder: order,
+    rebuildValues: (recovered) => recovered.values
+  }, hooks ? { hooks } : undefined);
+  return { order, recovery };
+};
+var queue = Promise.resolve();
+var serialized = (work) => {
+  const next = queue.then(work, work);
+  queue = next.then(() => {
+    return;
+  }, () => {
+    return;
+  });
+  return next;
+};
+var createConfigFile = (path, order) => serialized(() => createOnce(path, order));
+var saveCardOrder = (path, order, hooks) => serialized(() => saveOnce(path, order, hooks));
+var saveFormOnce = async (path, values, options) => {
+  const recovery = await saveDocumentOnce(path, {
+    renderMissing: () => renderConfigTemplate(values.cardOrder, values),
+    editValid: (text, inspection) => setConfigValuesText(text, values, inspection),
+    rebuildOrder: values.cardOrder,
+    rebuildValues: () => values
+  }, options);
+  return { recovery };
 };
 var saveRawOnce = async (path, text, options) => {
   const existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
@@ -3464,6 +3450,7 @@ var saveConfigRaw = (path, text, options) => serialized(() => saveRawOnce(path, 
 
 // src/service/upstream.ts
 var DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+var MAX_RETRY_AFTER_SECONDS = 3600;
 var MAX_REDIRECTS = 3;
 var joinPath = (baseUrl, path) => `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 var isAbort = (error) => {
@@ -3472,11 +3459,30 @@ var isAbort = (error) => {
   const name = error.name;
   return name === "TimeoutError" || name === "AbortError";
 };
-var failure = (kind, status) => ({
+var failure = (kind, status, retryAfterSeconds) => ({
   kind,
   status,
+  ...retryAfterSeconds === undefined ? {} : { retryAfterSeconds },
   message: describeServiceError(kind)
 });
+var parseRetryAfterSeconds = (header, nowMs = Date.now()) => {
+  if (header === null)
+    return;
+  const trimmed = header.trim();
+  if (trimmed === "")
+    return;
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed))
+      return;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, Math.floor(parsed)));
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp))
+    return;
+  const deltaSeconds = Math.ceil((timestamp - nowMs) / 1000);
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, deltaSeconds));
+};
 var cancelBody = async (response) => {
   await response.body?.cancel().catch(() => {
     return;
@@ -3538,7 +3544,8 @@ var requestUpstream = async (options) => {
     query,
     timeoutMs,
     fetchImpl,
-    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES
+    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
+    now = Date.now
   } = options;
   let target;
   try {
@@ -3605,6 +3612,10 @@ var requestUpstream = async (options) => {
         return { ok: false, error: failure("upstream-unauthorized", 401) };
       if (response.status === 403)
         return { ok: false, error: failure("upstream-forbidden", 403) };
+      if (response.status === 429) {
+        const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"), now());
+        return { ok: false, error: failure("upstream-rate-limited", 429, retryAfterSeconds) };
+      }
       return { ok: false, error: failure("upstream-status", response.status) };
     }
     const contentLength = parseContentLength(response.headers.get("content-length"));
@@ -3663,7 +3674,8 @@ var fail = (response, kind, extra = {}) => {
       kind,
       message: extra.message ?? "The local service answered with an unknown error.",
       ...extra.status === undefined ? {} : { status: extra.status },
-      ...extra.endpoint === undefined ? {} : { endpoint: extra.endpoint }
+      ...extra.endpoint === undefined ? {} : { endpoint: extra.endpoint },
+      ...extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }
     }
   };
   writeJson(response, statusFor(kind), body);
@@ -3783,12 +3795,14 @@ var createService = (options) => {
     query,
     timeoutMs: upstreamTimeoutMs,
     fetchImpl,
+    now,
     ...maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }
   });
   const upstreamError = (failure, endpoint) => ({
     kind: failure.kind,
     message: failure.message,
     ...failure.status === undefined ? {} : { status: failure.status },
+    ...failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds },
     endpoint
   });
   const buildConfigReport = (config, path) => {
@@ -3864,6 +3878,7 @@ var createService = (options) => {
     const { kept, refresh } = opts;
     const current = now();
     if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((refreshMinIntervalMs - (current - lastFreshAt)) / 1000));
       return {
         ok: true,
         value: {
@@ -3873,6 +3888,7 @@ var createService = (options) => {
           fetchedAt: new Date(current).toISOString(),
           kept: false,
           throttled: true,
+          retryAfterSeconds,
           stale: true,
           asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
           cards: lastGoodCards

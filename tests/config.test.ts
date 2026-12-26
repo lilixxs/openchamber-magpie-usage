@@ -720,7 +720,7 @@ describe('validateConfigSettingsValues', () => {
 
 describe('parseLowQuotaThresholds', () => {
   test('keeps valid 0..100 percentages and silently drops invalid entries', () => {
-    expect(DEFAULT_LOW_QUOTA_THRESHOLD).toBe(0.5);
+    expect(DEFAULT_LOW_QUOTA_THRESHOLD).toBe(10);
     const parsed = parseLowQuotaThresholds({
       claude: 15,
       codex: 0,
@@ -1052,11 +1052,19 @@ describe('apiKeyEnv parsing, validation, and fallback resolution', () => {
       const targetPath = join(dir, 'target.jsonc');
       writeFileSync(targetPath, '{}', 'utf8');
       const linkPath = join(dir, 'link.jsonc');
-      symlinkSync(targetPath, linkPath);
-      const linkResult = await readConfig(linkPath);
-      expect(linkResult.config.validity).toBe('unreadable');
-      expect(linkResult.config.issue?.code).toBe('config.fileNotRegular');
-      expect(linkResult.config.issues[0]?.code).toBe('config.fileNotRegular');
+      let symlinkCreated = false;
+      try {
+        symlinkSync(targetPath, linkPath);
+        symlinkCreated = true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'EPERM') throw err;
+      }
+      if (symlinkCreated) {
+        const linkResult = await readConfig(linkPath);
+        expect(linkResult.config.validity).toBe('unreadable');
+        expect(linkResult.config.issue?.code).toBe('config.fileNotRegular');
+        expect(linkResult.config.issues[0]?.code).toBe('config.fileNotRegular');
+      }
 
       if (process.getuid && process.getuid() !== 0) {
         const lockedPath = join(dir, 'locked.jsonc');

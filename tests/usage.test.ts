@@ -160,6 +160,64 @@ describe('upstream failures', () => {
     await gateway.close();
   });
 
+  test('429 with integer Retry-After is reported as upstream-rate-limited with retryAfterSeconds', async () => {
+    const gateway = await startGateway(() => ({
+      status: 429,
+      headers: { 'retry-after': '45' },
+      body: JSON.stringify({ error: 'slow down' }),
+    }));
+    const service = await serviceFor(gateway.url);
+    const answer = await call(service.url, '/v1/magpie/usage?period=today');
+    expect(answer.status).toBe(502);
+    const parsed = JSON.parse(answer.body);
+    expect(parsed.error.kind).toBe('upstream-rate-limited');
+    expect(parsed.error.status).toBe(429);
+    expect(parsed.error.retryAfterSeconds).toBe(45);
+    expect(parsed.error.endpoint).toBe(gateway.url);
+    await gateway.close();
+  });
+
+  test('429 with HTTP-date Retry-After parses delta seconds against service clock and clamps upper bound', async () => {
+    const fixedNow = Date.parse('2026-12-26T12:00:00.000Z');
+    const retryDate = new Date(fixedNow + 90_000).toUTCString();
+    const gateway = await startGateway(() => ({
+      status: 429,
+      headers: { 'retry-after': retryDate },
+      body: JSON.stringify({ error: 'rate limit' }),
+    }));
+    const service = await serviceFor(gateway.url, { now: () => fixedNow });
+    const answer = await call(service.url, '/v1/magpie/usage?period=today');
+    expect(answer.status).toBe(502);
+    const parsed = JSON.parse(answer.body);
+    expect(parsed.error.kind).toBe('upstream-rate-limited');
+    expect(parsed.error.status).toBe(429);
+    expect(parsed.error.retryAfterSeconds).toBe(90);
+    await gateway.close();
+
+    // Oversized Retry-After is clamped to 3600s; missing/invalid omits retryAfterSeconds.
+    const hugeGateway = await startGateway(() => ({
+      status: 429,
+      headers: { 'retry-after': '999999' },
+      body: '{}',
+    }));
+    const hugeService = await serviceFor(hugeGateway.url);
+    const hugeAns = JSON.parse((await call(hugeService.url, '/v1/magpie/usage?period=today')).body);
+    expect(hugeAns.error.kind).toBe('upstream-rate-limited');
+    expect(hugeAns.error.retryAfterSeconds).toBe(3600);
+    await hugeGateway.close();
+
+    const invalidGateway = await startGateway(() => ({
+      status: 429,
+      headers: { 'retry-after': 'not-a-date' },
+      body: '{}',
+    }));
+    const invalidService = await serviceFor(invalidGateway.url);
+    const invalidAns = JSON.parse((await call(invalidService.url, '/v1/magpie/usage?period=today')).body);
+    expect(invalidAns.error.kind).toBe('upstream-rate-limited');
+    expect(invalidAns.error.retryAfterSeconds).toBeUndefined();
+    await invalidGateway.close();
+  });
+
   test('another status is reported as a status failure', async () => {
     const gateway = await gatewayFor({ error: 'boom' }, 500);
     const service = await serviceFor(gateway.url);

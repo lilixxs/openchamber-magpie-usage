@@ -18,6 +18,7 @@ import {
   parseProviderIconsGenerated,
   readGeneratedIcons,
   runIconRelease,
+  runReleaseCli,
   type ReleaseOptions,
 } from '../tools/icons/release.ts';
 import type {
@@ -394,22 +395,56 @@ describe('release: driver', () => {
     expect(runtime.spawnCalls).toHaveLength(0);
   });
 
-  test('failed and locked syncs restore every snapshotted file', async () => {
-    for (const status of ['failed', 'locked'] as const) {
+  test('failed, locked, and fallback syncs restore every snapshotted file and omit clean github output', async () => {
+    for (const status of ['failed', 'locked', 'fallback'] as const) {
       const runtime = makeRuntime(seed());
       const result = await runIconRelease(releaseOptions(
         runtime,
-        syncReturning(status, async (options) => {
+        async (options) => {
           await runtime.writeText(options.sharedPath!, 'half-written');
-        }),
+          await runtime.writeText(options.panelPath!, 'half-written-panel');
+          return {
+            status,
+            sha: OLD_SHA,
+            built: false,
+            reason: `sync ${status}: upstream unavailable`,
+            warnings: [`keeping committed generated pair ${OLD_SHA}: upstream unavailable`],
+          };
+        },
       ));
       expect(result.changed).toBe(false);
       expect(result.status).toBe(status);
+      expect(result.reason).toContain(`sync ${status}: upstream unavailable`);
+      expect(result.warnings.some((w) => w.includes('upstream unavailable'))).toBe(true);
+      expect(runtime.files.has(OUTPUT)).toBe(false);
+      expect(runtime.files.has(NOTES)).toBe(false);
       expect(textOf(runtime.files.get(SHARED)!)).toBe(sharedFixture);
       expect(textOf(runtime.files.get(PANEL)!)).toBe(panelFixture);
       expect(textOf(runtime.files.get(MANIFEST)!)).toBe(manifest);
       expect(runtime.files.get(BUNDLE)).toEqual(new Uint8Array([1, 2, 3]));
       expect(runtime.files.get(SERVICE)).toEqual(new Uint8Array([4, 5]));
+    }
+  });
+
+  test('CLI exits with code 1 when runIconSync returns fallback, failed, or locked', async () => {
+    for (const status of ['fallback', 'failed', 'locked'] as const) {
+      const runtime = makeRuntime(seed());
+      const exitCode = await runReleaseCli(
+        ['--github-output', OUTPUT, '--notes-file', NOTES],
+        releaseOptions(runtime, async (options) => {
+          await runtime.writeText(options.sharedPath!, 'mutated');
+          return {
+            status,
+            sha: OLD_SHA,
+            built: false,
+            reason: `sync ${status}: rate limited`,
+            warnings: [`warning: ${status}`],
+          };
+        }),
+      );
+      expect(exitCode).toBe(1);
+      expect(runtime.files.has(OUTPUT)).toBe(false);
+      expect(textOf(runtime.files.get(SHARED)!)).toBe(sharedFixture);
     }
   });
 
