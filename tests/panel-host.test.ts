@@ -7493,3 +7493,162 @@ describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direct
     expect(rule('.settings-close')).not.toContain('margin: -4px -4px 0 0;');
   });
 });
+
+describe('shared requestJson GET and POST error handling', () => {
+  test('GET reports non-200 unstructured JSON by HTTP status without leaking body text', async () => {
+    const host = makeHost(usageOnly(json({ detail: 'UPSTREAM_TEXT_SECRET' }, 503)));
+    start(host);
+    await drain();
+
+    expect(banner().hidden).toBe(false);
+    expect(text(bannerText())).toBe('The local service answered HTTP 503.');
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+  });
+
+  test('POST /config/save maps host errors, non-JSON, unstructured HTTP errors, and whitelisted service errors', async () => {
+    let nextSaveReply: Reply = new HostRequestError('REQUEST_FAILED', 'UPSTREAM_TEXT_SECRET');
+    const host = makeHost((request) => {
+      if (request.method === 'POST' && request.path === '/config/save') return nextSaveReply;
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    // Mark the form dirty so Save submits /config/save.
+    setAndFire(formInput('#settings-refresh'), '45');
+    await tick();
+
+    const saveButton = (): HTMLButtonElement => buttonWith('Save') as HTMLButtonElement;
+
+    // Host exception
+    saveButton().click();
+    await drain();
+    expect(actionStatusText()).toBe(REQUEST_FAILED);
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+
+    // Non-JSON response
+    nextSaveReply = { status: 502, body: '<html>UPSTREAM_TEXT_SECRET</html>' };
+    saveButton().click();
+    await drain();
+    expect(actionStatusText()).toBe('The local service answered HTTP 502 with something that is not JSON.');
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+
+    // Non-200 unstructured JSON body
+    nextSaveReply = json({ detail: 'UPSTREAM_TEXT_SECRET' }, 503);
+    saveButton().click();
+    await drain();
+    expect(actionStatusText()).toBe('The local service answered HTTP 503.');
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+
+    // Whitelisted bad-request message is surfaced verbatim
+    nextSaveReply = json(
+      { error: { kind: 'bad-request', message: 'Field refreshSeconds must be between 15 and 3600.' } },
+      400,
+    );
+    saveButton().click();
+    await drain();
+    expect(actionStatusText()).toBe('Field refreshSeconds must be between 15 and 3600.');
+
+    // Whitelisted internal message is surfaced verbatim
+    nextSaveReply = json(
+      { error: { kind: 'internal', message: 'The config file could not be written.' } },
+      500,
+    );
+    saveButton().click();
+    await drain();
+    expect(actionStatusText()).toBe('The config file could not be written.');
+
+    // Non-whitelisted service error kind never leaks upstream text
+    nextSaveReply = json(
+      { error: { kind: 'upstream-status', message: 'UPSTREAM_TEXT_SECRET' } },
+      502,
+    );
+    saveButton().click();
+    await drain();
+    expect(actionStatusText()).toBe('The gateway answered with an unexpected status.');
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+  });
+
+  test('POST /config/test maps host errors, non-JSON, unstructured HTTP errors, and whitelisted service errors', async () => {
+    let nextTestReply: Reply = new HostRequestError('SERVICE_FAILED', 'UPSTREAM_TEXT_SECRET');
+    const host = makeHost((request) => {
+      if (request.method === 'POST' && request.path === '/config/test') return nextTestReply;
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const testBtn = root.querySelector('#settings-test-connection') as HTMLButtonElement;
+    const resultCard = root.querySelector('#settings-test-result') as HTMLElement;
+
+    // Host exception
+    testBtn.click();
+    await drain();
+    expect(resultCard.hidden).toBe(false);
+    expect(resultCard.dataset.tone).toBe('error');
+    expect(text(resultCard)).toContain(SERVICE_FAILED);
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+
+    // Non-JSON response
+    nextTestReply = { status: 502, body: '<html>UPSTREAM_TEXT_SECRET</html>' };
+    testBtn.click();
+    await drain();
+    expect(text(resultCard)).toContain('The local service answered HTTP 502 with something that is not JSON.');
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+
+    // Non-200 unstructured JSON body
+    nextTestReply = json({ detail: 'UPSTREAM_TEXT_SECRET' }, 503);
+    testBtn.click();
+    await drain();
+    expect(text(resultCard)).toContain('The local service answered HTTP 503.');
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+
+    // Whitelisted bad-request message is surfaced verbatim
+    nextTestReply = json(
+      { error: { kind: 'bad-request', message: 'Invalid baseUrl draft.' } },
+      400,
+    );
+    testBtn.click();
+    await drain();
+    expect(text(resultCard)).toContain('Invalid baseUrl draft.');
+
+    // Whitelisted internal message is surfaced verbatim
+    nextTestReply = json(
+      { error: { kind: 'internal', message: 'Connection test runner failed.' } },
+      500,
+    );
+    testBtn.click();
+    await drain();
+    expect(text(resultCard)).toContain('Connection test runner failed.');
+
+    // Non-whitelisted service error kind never leaks upstream text
+    nextTestReply = json(
+      { error: { kind: 'upstream-status', message: 'UPSTREAM_TEXT_SECRET' } },
+      502,
+    );
+    testBtn.click();
+    await drain();
+    expect(text(resultCard)).toContain('The gateway answered with an unexpected status.');
+    expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
+  });
+
+  test('POST /config/order does not surface bad-request messages verbatim', async () => {
+    const host = makeHost((request) =>
+      request.path === '/config/order'
+        ? json({ error: { kind: 'bad-request', message: 'UPSTREAM_TEXT_SECRET' } }, 400)
+        : respondOk(request),
+    );
+    start(host);
+    await drain();
+
+    pressKey(0, 'ArrowDown');
+    await drain();
+
+    const note = root.querySelector('.stamp-error') as HTMLElement;
+    expect(note.hidden).toBe(false);
+    expect(note.title).toBe('The panel asked for something the service does not serve.');
+    expect(note.title).not.toContain('UPSTREAM_TEXT_SECRET');
+  });
+});
