@@ -34,6 +34,12 @@ export type IconMergeInput = {
   movedCards?: readonly IconPair[];
   /** Provider ids a market plugin signs in to, with the plugin's icon. */
   market: readonly IconPair[];
+  /**
+   * Declarative fallback overrides for verified indirect upstream agents.
+   * Merged last so any parsed upstream source wins. Optional so callers
+   * written before overrides existed keep their exact `counts` shape.
+   */
+  overrides?: readonly IconPair[];
 };
 
 export type IconConflict = {
@@ -54,6 +60,8 @@ export type MergedIcons = {
     /** Present only when `movedCards` was supplied. */
     movedCards?: number;
     market: number;
+    /** Present only when `overrides` was supplied. */
+    overrides?: number;
   };
 };
 
@@ -337,9 +345,9 @@ const resolveFieldString = (
 };
 
 /**
- * Read a pair whose icon must be a string literal. An id may be a literal or a
- * package constant; an unresolved identifier (`id`, `live.ID`) is not an icon
- * mapping and is skipped.
+ * Read a pair whose id and icon are each a string literal or a package
+ * constant; an unresolved identifier (`id`, `live.ID`, `live.Icon`) is not an
+ * icon mapping and is skipped.
  */
 const pairFrom = (
   fields: Map<string, FieldValue>,
@@ -349,10 +357,11 @@ const pairFrom = (
 ): IconPair | null => {
   const id = fields.get(idKey);
   const icon = fields.get(iconKey);
-  if (!id || !icon || icon.kind !== 'string') return null;
+  if (!id || !icon) return null;
   const idValue = resolveFieldString(id, constants);
-  if (!idValue) return null;
-  return { id: idValue, icon: icon.value };
+  const iconValue = resolveFieldString(icon, constants);
+  if (!idValue || !iconValue) return null;
+  return { id: idValue, icon: iconValue };
 };
 
 const isExportedGoIdent = (name: string): boolean => /^[A-Z]/.test(name);
@@ -861,7 +870,7 @@ export const parseAgentIcons = (
     const instances = structLiterals?.get(structType);
     if (!instances || instances.length === 0) continue;
 
-    const fixedIcon = iconField.kind === 'string' ? iconField.value : undefined;
+    const fixedIcon = resolveFieldString(iconField, constants);
     const iconFieldName =
       iconField.kind === 'selector' && iconField.object === idField.object
         ? iconField.field
@@ -1276,10 +1285,11 @@ const mergePairs = (
 };
 
 /**
- * Merge the six upstream sources. More specific faces win over presets, and a
- * real mark wins over `generic`; otherwise the first mapping is kept and the
- * conflict is reported. `movedCards` is optional: when it is omitted the
- * result is byte-for-byte the previous merge, including the `counts` keys.
+ * Merge the upstream sources (and optional declarative fallback overrides).
+ * More specific faces win over presets, parsed upstream sources win over
+ * overrides, and a real mark wins over `generic`; otherwise the first mapping
+ * is kept and the conflict is reported. `movedCards` and `overrides` are
+ * optional: when omitted the result keeps the legacy `counts` keys.
  */
 export const mergeProviderIcons = (input: IconMergeInput): MergedIcons => {
   const icons = new Map<string, string>();
@@ -1293,6 +1303,9 @@ export const mergeProviderIcons = (input: IconMergeInput): MergedIcons => {
     presets: mergePairs(icons, input.presets, 'preset', conflicts),
     agents: mergePairs(icons, input.agents, 'agent', conflicts),
     market: mergePairs(icons, input.market, 'market', conflicts),
+    ...(input.overrides !== undefined
+      ? { overrides: mergePairs(icons, input.overrides, 'override', conflicts) }
+      : {}),
   };
   return { icons: Object.fromEntries(icons), conflicts, counts };
 };

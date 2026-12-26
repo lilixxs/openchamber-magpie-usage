@@ -54,6 +54,7 @@ import {
   runIconSync,
   bundleFromArchive,
   PROVIDER_ICONS_JS,
+  UPSTREAM_AGENT_OVERRIDES,
   normalizeSvgViewBox,
   hasNonNeutralSvgColor,
   optimizeSvg,
@@ -630,6 +631,7 @@ const syncOptions = (
   cachePath: CACHE,
   lockPath: LOCK,
   lockWaitMs: 0,
+  agentOverrides: [],
   ...overrides,
 });
 
@@ -1161,6 +1163,76 @@ describe('synthetic upstream: shapes and merge rule', () => {
       'export const MORE_ICONS = ["real-icon"];',
     ].join('\n');
     expect(parseMoreIcons(jsWithDecoys)).toEqual(['real-icon']);
+  });
+
+  test('parseAgentIcons resolves package-level constant Icon (ocr.go shape) and skips unresolved Icon identifiers', () => {
+    const ocrSource = [
+      'package agent',
+      '',
+      'const ocrID = "open-code-review"',
+      '',
+      'func ocrIn(at place) *Agent {',
+      '\treturn atomic(&Agent{',
+      '\t\tID: ocrID, Name: "Open Code Review", Icon: ocrID, Spelled: prefixed, NoNames: true,',
+      '\t\tUA: []string{ocrID},',
+      '\t})',
+      '}',
+      '',
+      'func unresolvedIcon(icon string) *Agent {',
+      '\treturn &Agent{ID: "ghost", Icon: icon}',
+      '}',
+    ].join('\n');
+
+    const constants = parseStringConstants([ocrSource]);
+    expect(constants.get('ocrID')).toBe('open-code-review');
+    expect(parseAgentIcons(ocrSource, constants)).toEqual([
+      { id: 'open-code-review', icon: 'open-code-review' },
+    ]);
+    // Without constants, the constant-referenced Icon/ID cannot resolve.
+    expect(parseAgentIcons(ocrSource)).toEqual([]);
+  });
+
+  test('mergeProviderIcons merges overrides at lowest priority so parsed upstream icons win', () => {
+    const merged = mergeProviderIcons({
+      accountCards: [],
+      googleApps: [],
+      presets: [{ id: 'alma', icon: 'alma-upstream' }],
+      agents: [
+        { id: 'vscode', icon: 'vscode' },
+        { id: 'vscodium', icon: 'generic' },
+      ],
+      market: [],
+      overrides: UPSTREAM_AGENT_OVERRIDES,
+    });
+
+    expect(merged.icons).toEqual({
+      alma: 'alma-upstream',
+      vscode: 'vscode',
+      'vscode-insiders': 'vscode',
+      vscodium: 'vscode',
+      'claude-science': 'claude-color',
+    });
+    expect(merged.counts).toEqual({
+      accountCards: 0,
+      googleApps: 0,
+      presets: 1,
+      agents: 2,
+      market: 0,
+      overrides: UPSTREAM_AGENT_OVERRIDES.length,
+    });
+    // Only `alma` differed from its override; identical `vscode` and upgraded `generic` produce no conflicts.
+    expect(merged.conflicts).toEqual([
+      { id: 'alma', kept: 'alma-upstream', discarded: 'alma', source: 'override' },
+    ]);
+
+    const withoutOverrides = mergeProviderIcons({
+      accountCards: [],
+      googleApps: [],
+      presets: [],
+      agents: [],
+      market: [],
+    });
+    expect('overrides' in withoutOverrides.counts).toBe(false);
   });
 });
 
@@ -2482,5 +2554,73 @@ describe('sync engine: movedCards and MORE_ICONS', () => {
     const byKey = new Map(sharedEntries(readGenerated(runtime, SHARED)));
     expect(byKey.get('arc')).toBe('arc-mark');
     expect(byKey.has('nested-only')).toBe(false);
+  });
+
+  test('runIconSync with default overrides resolves ocr.go constant Icon and merges UPSTREAM_AGENT_OVERRIDES', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 74 });
+    const { upstream } = fixture;
+    upstream.files['internal/agent/ocr.go'] = [
+      'package agent',
+      '',
+      'const ocrID = "open-code-review"',
+      '',
+      'func ocrIn(at place) *Agent {',
+      '\treturn atomic(&Agent{',
+      '\t\tID: ocrID, Name: "Open Code Review", Icon: ocrID,',
+      '\t})',
+      '}',
+      '',
+    ].join('\n');
+    upstream.orders['internal/agent']!.push({
+      type: 'file',
+      name: 'ocr.go',
+      path: 'internal/agent/ocr.go',
+    });
+    upstream.icons['open-code-review.svg'] = svgBytes('open-code-review');
+    upstream.icons['alma.svg'] = svgBytes('alma');
+    upstream.icons['vscode.svg'] = svgBytes('vscode');
+
+    const { transport } = makeTransport(upstream, { kind: 'ok' });
+    const runtime = makeRuntime(base);
+    // Pass `agentOverrides: undefined` to exercise runIconSync's default UPSTREAM_AGENT_OVERRIDES.
+    const result = await runIconSync(
+      syncOptions(runtime, transport, { agentOverrides: undefined }),
+    );
+    expect(result.status).toBe('updated');
+    expect(result.warnings).toEqual([]);
+
+    const byKey = new Map(sharedEntries(readGenerated(runtime, SHARED)));
+    expect(byKey.get('open-code-review')).toBe('open-code-review');
+    expect(byKey.get('alma')).toBe('alma');
+    expect(byKey.get('vscode')).toBe('vscode');
+    expect(byKey.get('vscode-insiders')).toBe('vscode');
+    expect(byKey.get('vscodium')).toBe('vscode');
+    expect(byKey.get('claude-science')).toBe('claude-color');
+  });
+
+  test('override icons still go through downloadIcons asset validation and drop stale names on 404', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 75 });
+    const { upstream } = fixture;
+    upstream.icons['alma.svg'] = svgBytes('alma');
+    // `vscode` is intentionally missing (404) so downloadIcons must catch and drop it.
+    upstream.icons['vscode.svg'] = 'missing';
+    upstream.icons['vscode.png'] = 'missing';
+
+    const { transport } = makeTransport(upstream, { kind: 'ok' });
+    const runtime = makeRuntime(base);
+    const result = await runIconSync(
+      syncOptions(runtime, transport, { agentOverrides: undefined }),
+    );
+    expect(result.status).toBe('updated');
+    expect(result.warnings).toEqual([
+      'missing upstream icons (their provider mappings were dropped): vscode',
+    ]);
+
+    const byKey = new Map(sharedEntries(readGenerated(runtime, SHARED)));
+    expect(byKey.get('alma')).toBe('alma');
+    expect(byKey.get('claude-science')).toBe('claude-color');
+    expect(byKey.has('vscode')).toBe(false);
+    expect(byKey.has('vscode-insiders')).toBe(false);
+    expect(byKey.has('vscodium')).toBe(false);
   });
 });

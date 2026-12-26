@@ -64,6 +64,25 @@ export const BUILD_TIMEOUT_MS = 120_000;
  */
 const REQUIRED_ICONS = ['claude-color', 'codex-color', 'magpie'] as const;
 
+/**
+ * Declarative fallback mappings for verified upstream indirect agents whose
+ * IDs come from helper structs or cross-package constants. Merged at lowest
+ * priority so direct upstream parses always win, and validated through the
+ * normal `downloadIcons` pipeline so stale icon names are caught automatically.
+ */
+export const UPSTREAM_AGENT_OVERRIDES: readonly IconPair[] = [
+  // internal/agent/alma.go:L1280 (`ID: s.id`, `almaHere.id = "alma"`)
+  { id: 'alma', icon: 'alma' },
+  // internal/agent/vscode.go:L114-L116, L419 (`ID: k.id`, `vscodeStable`)
+  { id: 'vscode', icon: 'vscode' },
+  // internal/agent/vscode.go:L114-L116, L419 (`ID: k.id`, `vscodeInsiders`)
+  { id: 'vscode-insiders', icon: 'vscode' },
+  // internal/agent/vscode.go:L114-L116, L419 (`ID: k.id`, `vscodiumKind`)
+  { id: 'vscodium', icon: 'vscode' },
+  // internal/agent/claudescience.go:L50, L628 (`ID: h.id`, `ScienceID = gateway.ScienceID`)
+  { id: 'claude-science', icon: 'claude-color' },
+] as const;
+
 export type SyncStatus =
   | 'skipped'
   | 'updated'
@@ -117,6 +136,8 @@ export type SyncOptions = {
   onWarning?: (message: string) => void;
   /** Progress lines; the test preload silences them. */
   onLog?: (message: string) => void;
+  /** Low-priority fallback agent overrides; defaults to UPSTREAM_AGENT_OVERRIDES. */
+  agentOverrides?: readonly IconPair[];
 };
 
 type Logger = (message: string) => void;
@@ -1271,6 +1292,7 @@ const fullSync = async (args: {
   concurrency: number;
   snapshot?: SourceBundle;
   token?: string;
+  agentOverrides: readonly IconPair[];
   log: Logger;
   warn: (message: string) => void;
 }): Promise<{
@@ -1314,7 +1336,15 @@ const fullSync = async (args: {
   );
   const market = parseMarketIcons(marketSource);
   const moreIcons = parseMoreIcons(providerIconsSource);
-  const merged = mergeProviderIcons({ presets, agents, googleApps, accountCards, movedCards, market });
+  const merged = mergeProviderIcons({
+    presets,
+    agents,
+    googleApps,
+    accountCards,
+    movedCards,
+    market,
+    overrides: args.agentOverrides,
+  });
 
   if (presets.length < 40) throw new SelfCheckError(`self-check: presets ${presets.length} < 40`);
   if (agents.length < 30) throw new SelfCheckError(`self-check: agents ${agents.length} < 30`);
@@ -1519,6 +1549,7 @@ const runIconSyncImpl = async (
   const lockPath = options.lockPath ?? SYNC_LOCK;
   const buildCommand = options.buildCommand ?? ['bun', 'run', 'build:panel'];
   const githubToken = runtime.env.GITHUB_TOKEN?.trim() || runtime.env.GH_TOKEN?.trim() || undefined;
+  const agentOverrides = options.agentOverrides ?? UPSTREAM_AGENT_OVERRIDES;
   const log: Logger = options.onLog ?? ((message) => console.log(`[icons] ${message}`));
 
   let lock: { token: string } | null = null;
@@ -1630,6 +1661,7 @@ const runIconSyncImpl = async (
         concurrency,
         snapshot,
         token: githubToken,
+        agentOverrides,
         log,
         warn,
       });
