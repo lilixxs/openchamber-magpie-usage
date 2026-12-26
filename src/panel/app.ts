@@ -109,6 +109,9 @@ const RAW_HELP_URL_EN =
 const RAW_HELP_URL_ZH =
   'https://github.com/lilixxs/openchamber-magpie-usage/blob/main/README.zh-CN.md#%E9%85%8D%E7%BD%AE';
 
+const USAGE_HEADING_ID = 'usage-heading';
+const QUOTAS_HEADING_ID = 'quotas-heading';
+const QUOTAS_ERROR_HEADING_ID = 'quotas-error-heading';
 const SETTINGS_LAYER_ID = 'settings-layer';
 const SETTINGS_TITLE_ID = 'settings-title';
 const SETTINGS_FORM_TAB_ID = 'settings-form-tab';
@@ -247,9 +250,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   banner.setAttribute('role', 'status');
 
   const usageCard = el('section', 'card');
+  usageCard.setAttribute('aria-labelledby', USAGE_HEADING_ID);
   const usageHead = el('div', 'card-head');
   const usageStamp = el('span', 'stamp', '—');
-  const usageLabel = el('span', 'label', t('usage.title'));
+  const usageLabel = el('h2', 'label', t('usage.title'));
+  usageLabel.id = USAGE_HEADING_ID;
   usageHead.append(usageLabel, usageStamp);
   const kpis = el('div', 'kpis');
 
@@ -285,13 +290,15 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   usageCard.append(usageHead, kpis, chart, chartLegend, sinceLine);
 
   const quotaCard = el('section', 'card');
+  quotaCard.setAttribute('aria-labelledby', QUOTAS_HEADING_ID);
   const quotaHead = el('div', 'card-head');
   const quotaStamp = el('span', 'stamp', '');
   const quotaOrderNote = el('span', 'stamp stamp-error', '');
   quotaOrderNote.hidden = true;
   const quotaStampSlot = el('span', 'stamp-slot');
   quotaStampSlot.append(quotaOrderNote, quotaStamp);
-  const quotaLabel = el('span', 'label', t('quotas.title'));
+  const quotaLabel = el('h2', 'label', t('quotas.title'));
+  quotaLabel.id = QUOTAS_HEADING_ID;
   quotaHead.append(quotaLabel, quotaStampSlot);
   const quotaList = el('div', 'quotas');
   const quotaLive = el('p', 'quota-live');
@@ -299,9 +306,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   quotaLive.setAttribute('aria-live', 'polite');
   quotaCard.append(quotaHead, quotaList, quotaLive);
 
-  const footer = el('p', 'footer', t('footer.data'));
+  const main = el('main', 'main');
+  main.append(toolbar, banner, usageCard, quotaCard);
 
-  root.append(header, toolbar, banner, usageCard, quotaCard, footer);
+  const footer = el('footer', 'footer', t('footer.data'));
+
+  root.append(header, main, footer);
 
 
   let badgeKey = 'badge.starting';
@@ -1213,8 +1223,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     quotaListSignature = null;
     clear(quotaList);
     const node = el('section', 'quo-card quo-error');
+    node.setAttribute('aria-labelledby', QUOTAS_ERROR_HEADING_ID);
     const head = el('div', 'quo-head');
-    head.append(el('span', 'quo-name', t('quotas.unavailable')));
+    const heading = el('h3', 'quo-name', t('quotas.unavailable'));
+    heading.id = QUOTAS_ERROR_HEADING_ID;
+    head.append(heading);
     node.append(head, el('p', 'quota-err', message));
     quotaList.append(node);
     setText(quotaStamp, '—');
@@ -1531,13 +1544,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return body;
   };
 
-  /** Card body ids, unique per render so `aria-controls` always resolves. */
+  /** Card body and heading ids, unique per render so ARIA references always resolve. */
   let bodySeq = 0;
+  let headingSeq = 0;
 
   const buildQuotaCard = (entry: OrderedCard, now: number): HTMLElement => {
     const { card, key } = entry;
     const cardName = card.name !== '' ? card.name : t('quota.unnamed');
+    headingSeq += 1;
+    const headingId = `quo-heading-${headingSeq}`;
     const node = el('section', 'quo-card');
+    node.setAttribute('aria-labelledby', headingId);
     node.dataset.key = key;
     node.dataset.provider = card.provider ?? '';
     const collapsible = card.error === null;
@@ -1554,7 +1571,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     handle.append(logoNode(card));
 
     if (!collapsible) {
-      head.append(handle, el('span', 'quo-name', cardName));
+      const cardHeading = el('h3', 'quo-name', cardName);
+      cardHeading.id = headingId;
+      head.append(handle, cardHeading);
       node.append(head, el('p', 'quota-err', card.error ?? ''));
       const foot = cardFoot(card, now);
       if (foot) node.append(el('div', 'quo-foot', foot));
@@ -1568,6 +1587,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     body.id = `quo-body-${bodySeq}`;
 
     const open = state.openCards.has(key);
+    const cardHeading = el('h3', 'quo-heading');
+    cardHeading.id = headingId;
     const summary = el('button', 'quo-summary');
     summary.type = 'button';
     summary.setAttribute('aria-controls', body.id);
@@ -1577,6 +1598,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const chevron = el('span', 'quo-chev');
     chevron.setAttribute('aria-hidden', 'true');
     summary.append(chevron);
+    cardHeading.append(summary);
 
     const applyOpen = (next: boolean): void => {
       node.dataset.open = next ? 'true' : 'false';
@@ -1594,7 +1616,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       syncQuotaListSignature();
     });
 
-    head.append(handle, summary);
+    head.append(handle, cardHeading);
     node.append(head, body);
     bindDrag(handle, key, cardName);
     return node;
@@ -1839,6 +1861,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       quotaList.append(el('p', 'note', t('quotas.none')));
     } else {
       bodySeq = 0;
+      headingSeq = 0;
       for (const entry of ordered) quotaList.append(buildQuotaCard(entry, now));
     }
 
@@ -3778,7 +3801,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsLoading = false;
     settingsOpen = false;
     settingsLayer.hidden = true;
-    for (const node of [header, toolbar, banner, usageCard, quotaCard, footer]) {
+    for (const node of [header, main, footer]) {
       node.removeAttribute('inert');
       (node as HTMLElement & { inert?: boolean }).inert = false;
     }
@@ -4027,7 +4050,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsLoadSeq += 1;
     settingsOpen = true;
     settingsLayer.hidden = false;
-    for (const node of [header, toolbar, banner, usageCard, quotaCard, footer]) {
+    for (const node of [header, main, footer]) {
       node.setAttribute('inert', '');
       (node as HTMLElement & { inert?: boolean }).inert = true;
     }
