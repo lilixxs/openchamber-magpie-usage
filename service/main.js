@@ -2734,7 +2734,7 @@ var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
   ].join(`
 `);
 };
-var API_KEY_GAP = `(?:[ \\t\\r\\n]+|\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)*`;
+var API_KEY_GAP = `[ \\t\\r\\n]*(?:(?:\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)[ \\t\\r\\n]*)*`;
 var DOUBLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|(?=\\r|\\n|$))`, "g");
 var SINGLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})'(?:[^'\\\\\\r\\n]|\\\\.)*(?:'|(?=\\r|\\n|$))`, "g");
 var redactApiKeysInText = (text) => text.replace(DOUBLE_QUOTED_API_KEY, '$1"[REDACTED]"').replace(SINGLE_QUOTED_API_KEY, "$1'[REDACTED]'");

@@ -104,7 +104,7 @@ export const renderConfigTemplate = (
   ].join('\n');
 };
 
-const API_KEY_GAP = `(?:[ \\t\\r\\n]+|\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)*`;
+const API_KEY_GAP = `[ \\t\\r\\n]*(?:(?:\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)[ \\t\\r\\n]*)*`;
 const DOUBLE_QUOTED_API_KEY = new RegExp(
   `(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|(?=\\r|\\n|$))`,
   'g',

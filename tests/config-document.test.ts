@@ -918,6 +918,49 @@ describe('rebuild comment redaction', () => {
     const inspection = inspectConfigDocument(rebuilt);
     expect(inspection.state).toBe('ok');
   });
+
+  test('redactApiKeysInText handles long whitespace runs in linear time without backtracking stalls', () => {
+    const doubleSecret = 'secret-linear-double-1234';
+    const singleSecret = 'secret-linear-single-5678';
+    const cases = [100, 300, 1000].flatMap((spaces) => {
+      const gap = ' '.repeat(spaces);
+      return [
+        {
+          input: `{\n  "apiKey"${gap}:${gap}null,\n  "apiKeyEnv": "MAGPIE_API_KEY"\n}\n`,
+          expected: `{\n  "apiKey"${gap}:${gap}null,\n  "apiKeyEnv": "MAGPIE_API_KEY"\n}\n`,
+          leaked: null,
+        },
+        {
+          input: `{\n  "apiKey"${gap}\n  "baseUrl": "https://magpie.example.com"\n`,
+          expected: `{\n  "apiKey"${gap}\n  "baseUrl": "https://magpie.example.com"\n`,
+          leaked: null,
+        },
+        {
+          input: `{\n  "apiKey"${gap}// line comment\n${gap}:${gap}/* block */${gap}"${doubleSecret}",\n  "apiKeyEnv": "MAGPIE_API_KEY"\n}\n`,
+          expected: `{\n  "apiKey"${gap}// line comment\n${gap}:${gap}/* block */${gap}"[REDACTED]",\n  "apiKeyEnv": "MAGPIE_API_KEY"\n}\n`,
+          leaked: doubleSecret,
+        },
+        {
+          input: `{\n  'apiKey'${gap}/* block */${gap}:${gap}// line comment\n${gap}'${singleSecret}',\n  "apiKeyEnv": "MAGPIE_API_KEY"\n}\n`,
+          expected: `{\n  'apiKey'${gap}/* block */${gap}:${gap}// line comment\n${gap}'[REDACTED]',\n  "apiKeyEnv": "MAGPIE_API_KEY"\n}\n`,
+          leaked: singleSecret,
+        },
+      ];
+    });
+
+    const start = performance.now();
+    for (const entry of cases) {
+      const redacted = redactApiKeysInText(entry.input);
+      expect(redacted).toBe(entry.expected);
+      if (entry.leaked !== null) {
+        expect(redacted).not.toContain(entry.leaked);
+      }
+    }
+    const elapsedMs = performance.now() - start;
+    // The previous nested-quantifier regex stalled for >1s on just 24 spaces;
+    // linear execution across all 100–1000-space cases should finish in a few ms.
+    expect(elapsedMs).toBeLessThan(100);
+  });
 });
 
 describe('AST reuse and provider map limits', () => {

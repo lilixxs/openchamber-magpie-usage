@@ -9,7 +9,17 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { usagePayload } from './fixtures.ts';
-import { call, makeTempDir, post, startGateway, startService, stopAll, writeConfig, type TempDir } from './harness.ts';
+import {
+  call,
+  makeTempDir,
+  post,
+  startGateway,
+  startService,
+  stopAll,
+  writeConfig,
+  writeConfigText,
+  type TempDir,
+} from './harness.ts';
 
 const root = join(import.meta.dir, '..');
 const SENTINEL = 'sk-LEAK-CANARY-4f7a19c2e5';
@@ -164,5 +174,63 @@ describe('the API key stays inside the service process, out of /config, /v1/magp
     expect(captured.join('\n').includes(ENV_SENTINEL)).toBe(false);
 
     await gateway.close();
+  });
+
+  test('rebuilding a damaged config with long whitespace runs around apiKey neither leaks secrets nor stalls the service', async () => {
+    const gap = ' '.repeat(500);
+    const damaged = [
+      '{',
+      '  "baseUrl": "http://127.0.0.1:3425",',
+      `  "apiKey"${gap}:${gap}null,`,
+      `  "apiKey"${gap}`,
+      `  "apiKey"${gap}:${gap}"${SENTINEL}",`,
+      `  'apiKey'${gap}:${gap}'${SENTINEL}-single',`,
+      '  "refreshSeconds": 60,',
+      '',
+    ].join('\n');
+
+    const orderConfigPath = writeConfigText(tempDir(), damaged);
+    const orderService = await startService({ configPath: orderConfigPath });
+
+    const orderStart = performance.now();
+    const orderReply = await post(orderService.url, '/config/order', { order: ['openai'] });
+    const orderElapsedMs = performance.now() - orderStart;
+    expect(orderReply.status).toBe(200);
+    expect(orderElapsedMs).toBeLessThan(1000);
+    expect(orderReply.body.includes(SENTINEL)).toBe(false);
+
+    const rebuiltAfterOrder = readFileSync(orderConfigPath, 'utf8');
+    expect(rebuiltAfterOrder.includes(SENTINEL)).toBe(false);
+    expect(rebuiltAfterOrder).toContain('"[REDACTED]"');
+    expect(rebuiltAfterOrder).toContain("'[REDACTED]'");
+
+    const saveConfigPath = writeConfigText(tempDir(), damaged);
+    const saveService = await startService({ configPath: saveConfigPath });
+
+    const saveStart = performance.now();
+    const saveReply = await post(saveService.url, '/config/save', {
+      mode: 'form',
+      values: {
+        baseUrl: 'http://127.0.0.1:3425',
+        apiKey: null,
+        apiKeyEnv: 'MAGPIE_API_KEY',
+        refreshSeconds: 60,
+        fontScale: 100,
+        language: 'auto',
+        cardOrder: ['openai'],
+        providerIcons: {},
+        lowQuotaThresholds: {},
+      },
+    });
+    const saveElapsedMs = performance.now() - saveStart;
+    expect(saveReply.status).toBe(200);
+    expect(saveElapsedMs).toBeLessThan(1000);
+    expect(saveReply.body.includes(SENTINEL)).toBe(false);
+
+    const rebuiltAfterSave = readFileSync(saveConfigPath, 'utf8');
+    expect(rebuiltAfterSave.includes(SENTINEL)).toBe(false);
+    expect(rebuiltAfterSave).toContain('"[REDACTED]"');
+    expect(rebuiltAfterSave).toContain("'[REDACTED]'");
+    expect(captured.join('\n').includes(SENTINEL)).toBe(false);
   });
 });
