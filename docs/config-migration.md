@@ -38,7 +38,7 @@ Do this while the old file is still the one you use:
    ~/.config/openchamber-magpie-usage/config.jsonc
    ```
 
-3. Move or copy these six fields into it (and optionally add `apiKeyEnv`, which defaults to `null` both when omitted and in a newly generated template and is checked before `apiKey`, `providerIcons`, which defaults to `{}` when omitted or `{"~keys": "magpie"}` in a newly generated template, and `lowQuotaThresholds`, which defaults to `{}` both when omitted and in a newly generated template, with unconfigured providers falling back to `0.5%`):
+3. Move or copy these six fields into it (and optionally add `apiKeyEnv`, which defaults to `null` both when omitted and in a newly generated template and is checked before `apiKey`, `providerIcons`, which defaults to `{}` when omitted or `{"~keys": "magpie"}` in a newly generated template, and `lowQuotaThresholds`, which defaults to `{}` both when omitted and in a newly generated template, with unconfigured providers falling back to `10%`):
 
    | Field | Default if you leave it out |
    | --- | --- |
@@ -118,7 +118,7 @@ $XDG_CONFIG_HOME/openchamber-magpie-usage/config.jsonc
    ~/.config/openchamber-magpie-usage/config.jsonc
    ```
 
-3. 把这六个字段搬过去（也可以按需加上 `apiKeyEnv`——缺省与新建模板均默认 `null`，优先于 `apiKey` 读取——`providerIcons`——缺省时生效值为 `{}`，新建模板默认带 `{"~keys": "magpie"}`——以及 `lowQuotaThresholds`——缺省与新建模板均默认 `{}`，未配置供应商回退 `0.5%`）：
+3. 把这六个字段搬过去（也可以按需加上 `apiKeyEnv`——缺省与新建模板均默认 `null`，优先于 `apiKey` 读取——`providerIcons`——缺省时生效值为 `{}`，新建模板默认带 `{"~keys": "magpie"}`——以及 `lowQuotaThresholds`——缺省与新建模板均默认 `{}`，未配置供应商回退 `10%`）：
 
    | 字段 | 缺省时的默认值 |
    | --- | --- |

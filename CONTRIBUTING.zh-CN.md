@@ -4,7 +4,7 @@
 
 ## 范围
 
-本仓库是 OpenChamber guest 扩展：一个沙箱面板加一个本地 Node 服务。改动必须保持面板与服务契约同步。面板只能使用 `host.*`；不能 `fetch`、不能用 XHR、不能碰 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，也不能直连本地服务。它只通过 `host.storage` 存两个实例作用域的值：首开标记与 Token 口径（见[配置文件](#配置文件)）。
+本仓库是 OpenChamber guest 扩展：一个沙箱面板加一个本地 Node 服务。改动必须保持面板与服务契约同步。面板只能使用 `host.*`；不能 `fetch`、不能用 XHR、不能碰 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，也不能直连本地服务。它只通过 `host.storage` 存三个实例作用域的值：首开标记、Token 口径与已展开额度卡键集合（见[配置文件](#配置文件)）。
 
 ## 本地环境
 
@@ -94,7 +94,7 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 创建与存储：
 
 - 首次打开：文件确实缺失且实例作用域的宿主存储标记 `openchamber-magpie-usage:v1:config-initialized` 不存在时，面板调用一次 `POST /config/create`，拿到完整的双语模板。标记已存在而文件后来被删除时，面板不会重建，设置弹窗改为显示创建按钮。
-- 面板仅通过 `host.storage` 保存两个实例作用域键：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径偏好 `openchamber-magpie-usage:v1:tokens-with-cache`。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，两者都绝不存配置、路径、密钥、顺序或折叠状态。首开标记读写失败时，面板既不自动创建，也不当作首次安装；设置弹窗里的手动按钮照常可用。Token 口径偏好读写失败时，面板静默回退默认值（默认含缓存），不阻塞使用。
+- 面板仅通过 `host.storage` 保存三个实例作用域键：首开标记 `openchamber-magpie-usage:v1:config-initialized`、Token 口径偏好 `openchamber-magpie-usage:v1:tokens-with-cache` 与已展开额度卡键集合 `openchamber-magpie-usage:v1:open-cards`。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie；`open-cards` 仅保存已展开的卡片键集合，三者都绝不存配置内容、路径、API 密钥或卡片排序。首开标记读写失败时，面板既不自动创建，也不当作首次安装；设置弹窗里的手动按钮照常可用。Token 口径偏好读写失败时，面板静默回退默认值（默认含缓存），不阻塞使用。`open-cards` 读写失败时，面板静默回退默认行为（默认展开前 2 张卡片），不阻塞面板使用。
 - 文件缺失时重排卡片或保存设置是明确的例外：它们会按当前顺序/设置创建模板。
 - 面板读取 `/config` 失败（服务错误或结构异常）时，设置弹窗状态显示 `config.status.unchecked`（`Unable to check`/「无法检查」，warning 色调，且顶部齿轮按钮显示提示圆点）而不是文件 `invalid`；`config.loadFailed` 显示原因，不回显上游原文。失败优先于上一次的有效性：旧的 `Valid` 不会存活到证明它的失败之后，下一轮读取成功即恢复真实状态。usage/quotas 请求失败不会把有效配置变成 `Unable to check`；失败期间不写存储、不触发创建，也不用陈旧的 `missing` 报告发起创建。
 
@@ -117,8 +117,8 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 
 低配额预警阈值（`lowQuotaThresholds`）：
 
-- 根级宽松映射：键是 provider 名最后一个 `/` 之后的部分，值是剩余配额低额度预警百分比（`0` 到 `100` 的有限数值，支持小数）；未单独配置的供应商回退 `0.5%`。最多 200 项，单键不超过 80 字符；键可以是任意 own 字符串键（`__proto__`、`constructor` 只作普通映射），宽松读取时非对象整体丢弃、坏项静默丢弃且不产生新的 `invalid`，而在表单或原始配置严格校验时会拒绝非法项。
-- 新建文件的九字段模板默认带 `{}`。已有有效文件不会被自动加上该字段，缺该字段时生效值为 `{}`（所有供应商使用 `0.5%`）。结构损坏重建时，`lowQuotaThresholds` 只从可证明完整的根级对象恢复并保留其中的有效数值项，无法恢复时回退模板默认 `{}`。
+- 根级宽松映射：键是 provider 名最后一个 `/` 之后的部分，值是剩余配额低额度预警百分比（`0` 到 `100` 的有限数值，支持小数）；未单独配置的供应商回退 `10%`。最多 200 项，单键不超过 80 字符；键可以是任意 own 字符串键（`__proto__`、`constructor` 只作普通映射），宽松读取时非对象整体丢弃、坏项静默丢弃且不产生新的 `invalid`，而在表单或原始配置严格校验时会拒绝非法项。
+- 新建文件的九字段模板默认带 `{}`。已有有效文件不会被自动加上该字段，缺该字段时生效值为 `{}`（所有供应商使用 `10%`）。结构损坏重建时，`lowQuotaThresholds` 只从可证明完整的根级对象恢复并保留其中的有效数值项，无法恢复时回退模板默认 `{}`。
 - `GET /config` 回报 `lowQuotaThresholds`，内容不含任何由密钥推导的信息。
 
 覆盖：`tests/config.test.ts`（`providerIcons` 宽松对象解析）、`tests/config-document.test.ts`（检查、恢复、`setCardOrderText`、`setConfigValuesText`、`validateRawConfigDocument`）、`tests/icons-parse.test.ts`（图标同步：Go/JSON 五源的解析夹具（`tests/fixtures/icons/`），外加 `movedCards`、`MORE_ICONS` 的内联夹具、`parseStringConstants` 包级与跨包字符串常量解析及 `parsePackageAgentIcons` 跨文件 `internal/agent/*.go` 辅助结构体/工厂函数/字段赋值解析、Contents API 1,000 项截断切换 `git/trees` 的回退、HTTP 与归档安全上限（`DEFAULT_FETCH_MAX_BYTES` 16 MiB、`MAX_ARCHIVE_UNCOMPRESSED_BYTES` 32 MiB、`MAX_TAR_ENTRIES` 10,000、`MAX_TAR_ENTRY_BYTES` 8 MiB）、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、可复现性）、`tests/icons-release.test.ts`（发版驱动：语义 diff、semver、双语说明、快照恢复、dry-run、构建失败回滚；离线内存运行时）、`tests/service.test.ts`（`GET /config` 密钥来源上报、`GET /config/raw`、`POST /config/create`、`POST /config/order`、`POST /config/test`、`POST /config/save` 含 `apiKeyEnv` 缓存失效）、`tests/service-bundle.test.ts`（真实 Node 启动产物后的 `/config`、`/config/raw`、创建、顺序写盘与 `/config/save`）、`tests/quotas-view.test.ts`（`logoFor` 五步图标解析链与 `icon` 解码）、`tests/panel-bundle.test.ts`（面板产物断言）、`tests/panel-host.test.ts`（顶部设置触发器与弹窗、面板配置与配置代码双视图、键名气泡、密钥来源状态栏与连接测试按钮/结果卡片、`cardOrder` 图标按钮、帮助链接与校验结果卡片、保存与立即生效、冲突与创建流程、读取失败状态与面板时序）。
@@ -159,7 +159,7 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 | `tests/usage.test.ts` | 周期与密钥转发、缺省周期、非法周期、缺失字段不产生 NaN、401/403/500/超时/连不上/非 JSON/结构不符，以及并发请求单飞合并（并发 `/usage` 与 `/snapshot` 请求合并且不做顺序请求缓存、不同 `period` 隔离、401 与超时错误合并及重试恢复、配置保存切换 `baseUrl` 或 `apiKey` 时的在途隔离）。 |
 | `tests/quotas.test.ts` | 全部卡片变体、`kept`/`refresh` 转发、节流、并发请求单飞合并（含配置变更时的旧在途响应隔离）、空缓存回退、跨源重定向拒绝、同源重定向跟随。 |
 | `tests/secret.test.ts` | 密钥不出现在 `/config`、`/config/test`、`/v1/magpie/*`、日志与构建产物，环境变量来源的密钥亦不泄露到 `/config`、`/config/raw`、`/config/test`、`/v1/magpie/*` 或日志；源码无密钥字面量（`/config/raw` 与 `/config/save` 为授权设置接口，按设计携带 `apiKey` 供设置弹窗编辑，`/config/test` 仅在当次探测中接收草稿凭据且不回传密钥，均由服务测试覆盖）。 |
-| `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存首开标记与 Token 口径（绝不存配置、路径、密钥、顺序或折叠状态）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、包体积不超 1.5 MiB（`1536 * 1024` 字节）上限、两列网格与容器查询存在。 |
+| `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存三个键（`config-initialized`、`tokens-with-cache` 与 `open-cards`，后者仅保存展开的卡片键集合，三者绝不存配置内容、路径、API 密钥或卡片排序）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、包体积不超 1.5 MiB（`1536 * 1024` 字节）上限、两列网格与容器查询存在。 |
 | `tests/panel-host.test.ts` | 用 fake host 挂载面板：首屏 `/config`、usage、`kept=1` 请求与 KPI/额度卡；Token 口径的含缓存与不含缓存数值及其保存的选择；`HostRequestError` 各 code、服务错误词汇表、非 JSON 与响应形状错误且不回显上游原文；周期切换只重拉 usage；手动刷新带 `refresh=1`；throttled/stale 文案；键盘排序写入 `/config/order`、写失败显示 `order not saved`、展开/折叠；重复 `onReady` 不重复挂载、`serviceStatus` 四种徽章；`language` 与宿主 locale 的选择、回退与 `languageInvalid`；阿拉伯语回退英文且 `dir=ltr`；重复 ready 后的根字号；无效 `fontScale` 提示；图表标签：MM-DD 与 HH 文本、固定数量、各标签所在格，以及与 `fontScale` 无关；顶部设置齿轮触发器（含提示圆点）与模态设置弹窗（替换旧版底部配置卡、状态头只看文件有效性、路径复制按钮的成功与失败反馈、恢复详情、面板配置与配置代码双视图切换（面板配置用键名气泡标注 9 个字段、`apiKeyEnv` 校验/保存、展示 `env`/`config`/`none`/草稿密钥来源状态栏、提供调用 `POST /config/test` 验证未保存草稿并在编辑时清空的可访问连接测试按钮与结果卡片，并用图标按钮控制 `cardOrder` 上移/下移/移除、排版精简；配置代码视图上方提供通过 `host.openUrl` 打开的 GitHub 帮助链接与「校验」按钮并在最下方弹出通过/完整错误结果卡片，附简洁复制/粘贴引导）、掩码 `apiKey` 显示/隐藏/清除并在关闭/取消/保存/销毁时清零、底部仅保留保存与取消按钮、`expectedRevision` 与 409 冲突提示、保存后立即生效且端点/密钥/`apiKeyEnv` 变化时重拉）；配置创建（首开只创建一次并记住、已有文件绝不覆盖、存储失败既不自动创建也不挡住手动按钮、确认/取消流程只发意图与顺序、创建失败可重试、标记写入失败绝不回滚文件）；配置读取失败（`/config` 失败或结构异常时状态显示 `Unable to check`/`无法检查` 而不是 `Invalid`/`Checking`，`config.loadFailed` 显示原因且不回显上游原文，下一轮读取成功后恢复真实有效性，usage/quotas 失败不会把有效配置变成 `Unable to check`，失败期间不写存储、不触发创建）；单次往返 `/v1/magpie/snapshot` 刷新（首屏与自动刷新带 `kept=1`，手动刷新及端点/密钥变更或数据缺失时的保存后刷新带 `refresh=1`，已有数据时的纯本地设置保存仅请求 `/config`）、单路 `usage` 或 `quotas` 失败时的局部错误渲染，以及 `404` 时平滑回退到 `/config`、`/v1/magpie/usage` 与 `/v1/magpie/quotas`；可见性轮询节流与延迟重绘（`effectiveRefreshSeconds` 计算、`visibilitychange` 前后台轮询周期切换、隐藏态更新内存快照并延迟 DOM 重绘、恢复可见时立即渲染缓存与过期补刷、配置变更后按可见性重调度，以及 `dispose` 清理 `visibilitychange` 监听与定时器）。 |
 | `tests/health.test.ts` | 面板与服务共用的 `/health` 契约。 |
 | `tests/manifest.test.ts` | 清单路径、必需构建产物与包元数据。 |
