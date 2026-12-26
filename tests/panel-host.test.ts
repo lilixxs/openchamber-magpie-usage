@@ -287,29 +287,40 @@ const makeHost = (reply: Responder = respondSnapshot): FakeHost => {
 
 const json = (value: unknown, status = 200): Reply => ({ status, body: JSON.stringify(value) });
 
-const configReport = (overrides: Partial<ConfigReport> = {}): ConfigReport => ({
-  configPath: '/home/tester/.config/openchamber-magpie-usage/config.jsonc',
-  baseUrl: 'https://magpie.test',
-  host: 'magpie.test',
-  loopback: false,
-  apiKeyConfigured: true,
-  refreshSeconds: 60,
-  fontScale: 100,
-  fontScaleInvalid: false,
-  cardOrder: [],
-  cardOrderInvalid: false,
-  language: 'auto',
-  languageInvalid: false,
-  providerIcons: {},
-  lowQuotaThresholds: {},
-  recovery: null,
-  source: 'file',
-  present: true,
-  validity: 'valid',
-  issue: null,
-  issues: [],
-  ...overrides,
-});
+const configReport = (overrides: Partial<ConfigReport> = {}): ConfigReport => {
+  const apiKeyEnv = overrides.apiKeyEnv ?? null;
+  const apiKeyConfigured = overrides.apiKeyConfigured ?? true;
+  const apiKeyEnvPresent = overrides.apiKeyEnvPresent ?? (apiKeyEnv !== null);
+  const apiKeySource =
+    overrides.apiKeySource ??
+    (apiKeyEnv !== null && apiKeyEnvPresent ? 'env' : apiKeyConfigured ? 'config' : 'none');
+  return {
+    configPath: '/home/tester/.config/openchamber-magpie-usage/config.jsonc',
+    baseUrl: 'https://magpie.test',
+    host: 'magpie.test',
+    loopback: false,
+    apiKeyConfigured,
+    apiKeyEnv,
+    apiKeySource,
+    apiKeyEnvPresent,
+    refreshSeconds: 60,
+    fontScale: 100,
+    fontScaleInvalid: false,
+    cardOrder: [],
+    cardOrderInvalid: false,
+    language: 'auto',
+    languageInvalid: false,
+    providerIcons: {},
+    lowQuotaThresholds: {},
+    recovery: null,
+    source: 'file',
+    present: true,
+    validity: 'valid',
+    issue: null,
+    issues: [],
+    ...overrides,
+  };
+};
 
 /** The plaintext sample key the fake `/config/raw` carries; never a real secret. */
 const SAMPLE_KEY = 'sk-test-sample';
@@ -318,13 +329,14 @@ const SAMPLE_KEY = 'sk-test-sample';
 const revisionOf = (rawText: string): string =>
   createHash('sha256').update(rawText, 'utf8').digest('hex');
 
-/** A config.jsonc text matching a report: one comment, one unknown key, the eight values. */
+/** A config.jsonc text matching a report: one comment, one unknown key, the values. */
 const rawTextFor = (config: ConfigReport): string =>
   [
     '{',
     '  // fake host config used by the panel tests',
     `  "baseUrl": ${JSON.stringify(config.baseUrl)},`,
-    `  "apiKey": ${JSON.stringify(config.apiKeyConfigured ? SAMPLE_KEY : null)},`,
+    `  "apiKey": ${JSON.stringify(config.apiKeyConfigured && config.apiKeySource !== 'env' ? SAMPLE_KEY : null)},`,
+    `  "apiKeyEnv": ${JSON.stringify(config.apiKeyEnv ?? null)},`,
     '  "unknownKeep": { "note": "kept verbatim" },',
     `  "refreshSeconds": ${config.refreshSeconds ?? 60},`,
     `  "fontScale": ${config.fontScale ?? 100},`,
@@ -343,6 +355,7 @@ const rawTextFor = (config: ConfigReport): string =>
  */
 const rawReport = (config: ConfigReport): ConfigRawReport => {
   const rawText = rawTextFor(config);
+  const rawApiKey = config.apiKeyConfigured && config.apiKeySource !== 'env' ? SAMPLE_KEY : null;
   return {
     configPath: config.configPath,
     present: config.present,
@@ -353,9 +366,12 @@ const rawReport = (config: ConfigReport): ConfigRawReport => {
     rawText,
     fromFile: config.present,
     revision: config.present ? revisionOf(rawText) : null,
+    apiKeySource: config.apiKeySource,
+    apiKeyEnvPresent: config.apiKeyEnvPresent,
     values: {
       baseUrl: config.baseUrl,
-      apiKey: config.apiKeyConfigured ? SAMPLE_KEY : null,
+      apiKey: rawApiKey,
+      apiKeyEnv: config.apiKeyEnv ?? null,
       refreshSeconds: config.refreshSeconds ?? 60,
       fontScale: config.fontScale ?? 100,
       cardOrder: config.cardOrder ?? [],
@@ -3125,18 +3141,19 @@ describe('settings modal form', () => {
     expect((orderGroup().querySelector('.empty-state') as HTMLElement).hidden).toBe(false);
   });
 
-  test('the eight config keys carry field-key pills; count notes stay meta text', async () => {
+  test('the nine config keys carry field-key pills; count notes stay meta text', async () => {
     const host = makeHost();
     start(host);
     await drain();
     await openSettings();
 
-    // One pill per key, in form order: the four field labels, the language
+    // One pill per key, in form order: the five field labels, the language
     // field, and the three group headings.
     const keys = [...root.querySelectorAll('.field-key')].map((node) => text(node));
     expect(keys).toEqual([
       'baseUrl',
       'apiKey',
+      'apiKeyEnv',
       'refreshSeconds',
       'fontScale',
       'language',
@@ -4863,6 +4880,188 @@ describe('snapshot endpoint and fallback', () => {
       ['POST', '/config/save', undefined],
       ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
     ]);
+  });
+});
+
+describe('settings modal: apiKeyEnv, active key source, and connection test', () => {
+  test('displays active key source for env, config fallback, env missing, unsaved draft, and none', async () => {
+    const cfg = configReport({
+      apiKeyConfigured: true,
+      apiKeyEnv: 'MAGPIE_API_KEY',
+      apiKeySource: 'env',
+      apiKeyEnvPresent: true,
+    });
+    const host = makeHost((req) => {
+      if (req.path === '/config') return json(cfg);
+      if (req.path === '/config/raw') {
+        const raw = rawReport(cfg);
+        raw.values.apiKey = 'sk-fallback-key';
+        return json(raw);
+      }
+      if (req.path === '/v1/magpie/snapshot') {
+        return json(snapshotReport({ config: cfg }));
+      }
+      return respondOk(req);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const sourceEl = () => root.querySelector('#settings-key-source') as HTMLElement;
+    const envInput = () => formInput('#settings-api-key-env');
+    const keyInput = () => formInput('#settings-api-key');
+
+    // Initial: active from env var.
+    expect(envInput().value).toBe('MAGPIE_API_KEY');
+    expect(text(sourceEl())).toContain('MAGPIE_API_KEY');
+    expect(sourceEl().dataset.source).toBe('env');
+
+    // Typing an unsaved new env var name shows unsaved-env draft notice.
+    setAndFire(envInput(), 'OTHER_API_KEY');
+    await tick();
+    expect(text(sourceEl())).toContain('OTHER_API_KEY');
+    expect(sourceEl().dataset.source).toBe('draft');
+
+    // Clearing env var falls back to config apiKey.
+    setAndFire(envInput(), '');
+    await tick();
+    expect(sourceEl().dataset.source).toBe('config');
+    expect(text(sourceEl())).toContain('apiKey');
+
+    // Clearing apiKey too shows none.
+    setAndFire(keyInput(), '');
+    await tick();
+    expect(sourceEl().dataset.source).toBe('none');
+  });
+
+  test('shows fallback notice when saved apiKeyEnv is unset and apiKey is present', async () => {
+    const cfg = configReport({
+      apiKeyConfigured: true,
+      apiKeyEnv: 'MISSING_VAR',
+      apiKeySource: 'config',
+      apiKeyEnvPresent: false,
+    });
+    const host = makeHost((req) => {
+      if (req.path === '/config') return json(cfg);
+      if (req.path === '/config/raw') return json(rawReport(cfg));
+      if (req.path === '/v1/magpie/snapshot') return json(snapshotReport({ config: cfg }));
+      return respondOk(req);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const sourceEl = root.querySelector('#settings-key-source') as HTMLElement;
+    expect(sourceEl.dataset.source).toBe('config');
+    expect(text(sourceEl)).toContain('MISSING_VAR');
+  });
+
+  test('validates apiKeyEnv on form save and saves valid apiKeyEnv cleanly', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const envInput = formInput('#settings-api-key-env');
+    setAndFire(envInput, 'BAD-ENV-NAME');
+    await tick();
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+    expect(text(root.querySelector('#settings-api-key-env-error')!)).not.toBe('');
+    expect(host.requests.some((r) => r.method === 'POST' && r.path === '/config/save')).toBe(false);
+
+    setAndFire(envInput, 'MAGPIE_LIVE_KEY');
+    await tick();
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const saveReq = host.requests.find((r) => r.method === 'POST' && r.path === '/config/save');
+    expect(saveReq).toBeDefined();
+    expect(JSON.parse(saveReq?.body ?? '{}').values.apiKeyEnv).toBe('MAGPIE_LIVE_KEY');
+  });
+
+  test('connection test sends unsaved draft values, renders distinct result states, and clears on edit', async () => {
+    let nextReply: Reply = json({
+      ok: true,
+      status: 'ok',
+      endpoint: 'https://draft.test',
+      keySource: 'env',
+      apiKeyEnv: 'MAGPIE_API_KEY',
+      envMissing: false,
+      message: 'Connected.',
+    });
+    const testBodies: string[] = [];
+
+    const host = makeHost((req) => {
+      if (req.method === 'POST' && req.path === '/config/test') {
+        testBodies.push(req.body ?? '');
+        return nextReply;
+      }
+      return respondOk(req);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const testBtn = root.querySelector('#settings-test-connection') as HTMLButtonElement;
+    const resultCard = root.querySelector('#settings-test-result') as HTMLElement;
+
+    // Edit unsaved draft values and click Test connection.
+    setAndFire(formInput('#settings-base-url'), 'https://draft.test');
+    setAndFire(formInput('#settings-api-key-env'), 'MAGPIE_API_KEY');
+    await tick();
+
+    testBtn.click();
+    await drain();
+
+    expect(JSON.parse(testBodies.at(-1) ?? '{}')).toEqual({
+      baseUrl: 'https://draft.test',
+      apiKey: SAMPLE_KEY,
+      apiKeyEnv: 'MAGPIE_API_KEY',
+    });
+    expect(resultCard.hidden).toBe(false);
+    expect(resultCard.dataset.tone).toBe('success');
+    expect(text(resultCard)).toContain('MAGPIE_API_KEY');
+
+    // Editing apiKeyEnv clears the stale test result.
+    setAndFire(formInput('#settings-api-key-env'), 'FALLBACK_ENV');
+    await tick();
+    expect(resultCard.hidden).toBe(true);
+
+    // Fallback success state mentions fallback.
+    nextReply = json({
+      ok: true,
+      status: 'ok',
+      endpoint: 'https://draft.test',
+      keySource: 'config',
+      apiKeyEnv: 'FALLBACK_ENV',
+      envMissing: true,
+      message: 'Connected via fallback.',
+    });
+    testBtn.click();
+    await drain();
+    expect(resultCard.dataset.tone).toBe('success');
+    expect(text(resultCard)).toContain('FALLBACK_ENV');
+
+    // Distinct error states: env-missing, auth-failed, unreachable, timeout.
+    for (const [status, tone, extra] of [
+      ['env-missing', 'warning', { keySource: 'none', apiKeyEnv: 'FALLBACK_ENV', envMissing: true, message: 'not set' }],
+      ['auth-failed', 'error', { keySource: 'config', apiKeyEnv: null, envMissing: false, httpStatus: 401, message: '401' }],
+      ['unreachable', 'error', { keySource: 'config', apiKeyEnv: null, envMissing: false, message: 'ECONNREFUSED' }],
+      ['timeout', 'error', { keySource: 'config', apiKeyEnv: null, envMissing: false, message: 'timed out' }],
+    ] as const) {
+      nextReply = json({
+        ok: false,
+        status,
+        endpoint: 'https://draft.test',
+        ...extra,
+      });
+      testBtn.click();
+      await drain();
+      expect(resultCard.hidden).toBe(false);
+      expect(resultCard.dataset.tone).toBe(tone);
+    }
   });
 });
 

@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 
-import { usagePayload, sparseUsagePayload } from './fixtures.ts';
+import { quotaPayload, sparseUsagePayload, usagePayload } from './fixtures.ts';
 import {
   call,
   deadPortUrl,
   makeTempDir,
+  post,
   startGateway,
   startService,
   stopAll,
@@ -211,5 +212,291 @@ describe('upstream failures', () => {
     const answer = await call(service.url, '/v1/magpie/usage?period=today');
     expect(kindOf(answer.body)).toBe('upstream-schema');
     await gateway.close();
+  });
+});
+
+describe('in-flight usage coalescing', () => {
+  test('coalesces 10 concurrent usage requests into one upstream call without caching sequential refreshes', async () => {
+    const gateway = await startGateway(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { status: 200, body: JSON.stringify(usagePayload) };
+    });
+    const service = await serviceFor(gateway.url);
+
+    try {
+      const burst = await Promise.all(
+        Array.from({ length: 10 }, () => call(service.url, '/v1/magpie/usage?period=today')),
+      );
+      expect(gateway.requests).toHaveLength(1);
+      expect(gateway.requests[0]?.path).toBe('/v1/magpie/usage');
+      expect(gateway.requests[0]?.query).toEqual({ period: 'today' });
+      for (const answer of burst) {
+        expect(answer.status).toBe(200);
+        const body = JSON.parse(answer.body);
+        expect(body.totals.calls).toBe(6274);
+        expect(body.endpoint).toBe(gateway.url);
+      }
+
+      // A sequential request after settlement must hit upstream again (no TTL cache).
+      const next = await call(service.url, '/v1/magpie/usage?period=today');
+      expect(next.status).toBe(200);
+      expect(gateway.requests).toHaveLength(2);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('coalesces 10 concurrent snapshot requests into one upstream usage call', async () => {
+    const gateway = await startGateway(async (req) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      if (req.path === '/v1/magpie/quotas') {
+        return { status: 200, body: JSON.stringify(quotaPayload) };
+      }
+      return { status: 200, body: JSON.stringify(usagePayload) };
+    });
+    const service = await serviceFor(gateway.url);
+
+    try {
+      const burst = await Promise.all(
+        Array.from({ length: 10 }, () => call(service.url, '/v1/magpie/snapshot?period=today&kept=1')),
+      );
+      const usageReqs = gateway.requests.filter((r) => r.path === '/v1/magpie/usage');
+      const quotaReqs = gateway.requests.filter((r) => r.path === '/v1/magpie/quotas');
+      expect(usageReqs).toHaveLength(1);
+      expect(quotaReqs).toHaveLength(1);
+      for (const answer of burst) {
+        expect(answer.status).toBe(200);
+        const body = JSON.parse(answer.body);
+        expect(body.usage.ok).toBe(true);
+        expect(body.usage.value.totals.calls).toBe(6274);
+        expect(body.quotas.ok).toBe(true);
+        expect(body.quotas.value.cards).toHaveLength(7);
+      }
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('shares one upstream usage call across concurrent /usage and /snapshot requests for the same period', async () => {
+    const gateway = await startGateway(async (req) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      if (req.path === '/v1/magpie/quotas') {
+        return { status: 200, body: JSON.stringify(quotaPayload) };
+      }
+      return { status: 200, body: JSON.stringify(usagePayload) };
+    });
+    const service = await serviceFor(gateway.url);
+
+    try {
+      const [usageRes, snapshotRes] = await Promise.all([
+        call(service.url, '/v1/magpie/usage?period=today'),
+        call(service.url, '/v1/magpie/snapshot?period=today&kept=1'),
+      ]);
+      expect(usageRes.status).toBe(200);
+      expect(snapshotRes.status).toBe(200);
+      const usageReqs = gateway.requests.filter((r) => r.path === '/v1/magpie/usage');
+      expect(usageReqs).toHaveLength(1);
+      expect(JSON.parse(usageRes.body).totals.calls).toBe(6274);
+      expect(JSON.parse(snapshotRes.body).usage.value.totals.calls).toBe(6274);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('isolates concurrent requests for different periods (today, 7d, 30d)', async () => {
+    const gateway = await startGateway(async (req) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const period = req.query.period ?? 'today';
+      const callsByPeriod: Record<string, number> = { today: 10, '7d': 70, '30d': 300 };
+      return {
+        status: 200,
+        body: JSON.stringify({ ...usagePayload, period, calls: callsByPeriod[period] ?? 0 }),
+      };
+    });
+    const service = await serviceFor(gateway.url);
+
+    try {
+      const [todayRes, weekRes, monthRes] = await Promise.all([
+        call(service.url, '/v1/magpie/usage?period=today'),
+        call(service.url, '/v1/magpie/usage?period=7d'),
+        call(service.url, '/v1/magpie/usage?period=30d'),
+      ]);
+      expect(gateway.requests).toHaveLength(3);
+      expect(JSON.parse(todayRes.body).totals.calls).toBe(10);
+      expect(JSON.parse(weekRes.body).totals.calls).toBe(70);
+      expect(JSON.parse(monthRes.body).totals.calls).toBe(300);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('coalesces concurrent 401 failures and allows an immediate retry to succeed', async () => {
+    let shouldFail = true;
+    const gateway = await startGateway(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      if (shouldFail) return { status: 401, body: '{}' };
+      return { status: 200, body: JSON.stringify(usagePayload) };
+    });
+    const service = await serviceFor(gateway.url);
+
+    try {
+      const failed = await Promise.all(
+        Array.from({ length: 5 }, () => call(service.url, '/v1/magpie/usage?period=today')),
+      );
+      expect(gateway.requests).toHaveLength(1);
+      for (const answer of failed) {
+        expect(answer.status).toBe(502);
+        expect(JSON.parse(answer.body).error.kind).toBe('upstream-unauthorized');
+      }
+
+      shouldFail = false;
+      const retry = await call(service.url, '/v1/magpie/usage?period=today');
+      expect(retry.status).toBe(200);
+      expect(JSON.parse(retry.body).totals.calls).toBe(6274);
+      expect(gateway.requests).toHaveLength(2);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('coalesces concurrent upstream timeouts and allows an immediate retry to succeed', async () => {
+    let shouldTimeout = true;
+    const gateway = await startGateway(async () => {
+      if (shouldTimeout) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return { status: 200, body: JSON.stringify(usagePayload) };
+    });
+    const service = await serviceFor(gateway.url, { upstreamTimeoutMs: 50 });
+
+    try {
+      const timedOut = await Promise.all(
+        Array.from({ length: 5 }, () => call(service.url, '/v1/magpie/usage?period=today')),
+      );
+      expect(gateway.requests).toHaveLength(1);
+      for (const answer of timedOut) {
+        expect(answer.status).toBe(504);
+        expect(JSON.parse(answer.body).error.kind).toBe('upstream-timeout');
+      }
+
+      shouldTimeout = false;
+      const retry = await call(service.url, '/v1/magpie/usage?period=today');
+      expect(retry.status).toBe(200);
+      expect(JSON.parse(retry.body).totals.calls).toBe(6274);
+      expect(gateway.requests).toHaveLength(2);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('config save switching baseUrl during an in-flight usage request isolates the new gateway', async () => {
+    let releaseGatewayA!: () => void;
+    const gatewayAGate = new Promise<void>((resolve) => {
+      releaseGatewayA = resolve;
+    });
+    let gatewayAReceived!: () => void;
+    const gatewayAStarted = new Promise<void>((resolve) => {
+      gatewayAReceived = resolve;
+    });
+
+    const gatewayA = await startGateway(async () => {
+      gatewayAReceived();
+      await gatewayAGate;
+      return { status: 200, body: JSON.stringify({ ...usagePayload, calls: 111 }) };
+    });
+    const gatewayB = await startGateway(() => ({
+      status: 200,
+      body: JSON.stringify({ ...usagePayload, calls: 222 }),
+    }));
+    const service = await serviceFor(gatewayA.url);
+
+    try {
+      const inFlightA = call(service.url, '/v1/magpie/usage?period=today');
+      await gatewayAStarted;
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'raw',
+        text: JSON.stringify({ baseUrl: gatewayB.url }),
+      });
+      expect(save.status).toBe(200);
+
+      // While A is still in flight, a request to B runs immediately against B without coalescing with A.
+      const answerB = await call(service.url, '/v1/magpie/usage?period=today');
+      expect(answerB.status).toBe(200);
+      const bodyB = JSON.parse(answerB.body);
+      expect(bodyB.endpoint).toBe(gatewayB.url);
+      expect(bodyB.totals.calls).toBe(222);
+
+      releaseGatewayA();
+      const answerA = await inFlightA;
+      expect(answerA.status).toBe(200);
+      const bodyA = JSON.parse(answerA.body);
+      expect(bodyA.endpoint).toBe(gatewayA.url);
+      expect(bodyA.totals.calls).toBe(111);
+      expect(gatewayA.requests).toHaveLength(1);
+      expect(gatewayB.requests).toHaveLength(1);
+    } finally {
+      releaseGatewayA();
+      await gatewayA.close();
+      await gatewayB.close();
+    }
+  });
+
+  test('config save switching apiKey during an in-flight usage request isolates the new credential', async () => {
+    let releaseOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    let oldReceived!: () => void;
+    const oldStarted = new Promise<void>((resolve) => {
+      oldReceived = resolve;
+    });
+
+    const gateway = await startGateway(async (req) => {
+      if (req.authorization === 'Bearer old-key') {
+        oldReceived();
+        await oldGate;
+        return { status: 200, body: JSON.stringify({ ...usagePayload, calls: 11 }) };
+      }
+      return { status: 200, body: JSON.stringify({ ...usagePayload, calls: 22 }) };
+    });
+    const dir = tempDir();
+    const configPath = writeConfig(dir, { baseUrl: gateway.url, apiKey: 'old-key' });
+    const service = await startService({ configPath });
+
+    try {
+      const inFlightOld = call(service.url, '/v1/magpie/usage?period=today');
+      await oldStarted;
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'form',
+        values: {
+          baseUrl: gateway.url,
+          apiKey: 'new-key',
+          refreshSeconds: 60,
+          fontScale: 100,
+          cardOrder: [],
+          language: 'auto',
+          providerIcons: {},
+          lowQuotaThresholds: {},
+        },
+      });
+      expect(save.status).toBe(200);
+
+      // While old-key is still in flight, new-key issues an independent request and gets its own response.
+      const answerNew = await call(service.url, '/v1/magpie/usage?period=today');
+      expect(answerNew.status).toBe(200);
+      expect(JSON.parse(answerNew.body).totals.calls).toBe(22);
+
+      releaseOld();
+      const answerOld = await inFlightOld;
+      expect(answerOld.status).toBe(200);
+      expect(JSON.parse(answerOld.body).totals.calls).toBe(11);
+      expect(gateway.requests).toHaveLength(2);
+      expect(gateway.requests.map((r) => r.authorization).sort()).toEqual(['Bearer new-key', 'Bearer old-key']);
+    } finally {
+      releaseOld();
+      await gateway.close();
+    }
   });
 });

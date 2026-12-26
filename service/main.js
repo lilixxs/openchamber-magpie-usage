@@ -23,6 +23,7 @@ var fallbackConfig = () => ({
   host: "127.0.0.1:3425",
   loopback: true,
   apiKey: null,
+  apiKeyEnv: null,
   refreshSeconds: DEFAULT_REFRESH_SECONDS,
   fontScale: DEFAULT_FONT_SCALE,
   fontScaleInvalid: false,
@@ -84,6 +85,46 @@ var parseApiKeyValue = (raw) => {
     return { ok: false, message: "apiKey must not contain whitespace or control characters." };
   }
   return { ok: true, value: key };
+};
+var MAX_API_KEY_ENV_LENGTH = 128;
+var ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var parseApiKeyEnvValue = (raw) => {
+  if (raw === undefined || raw === null)
+    return { ok: true, value: null };
+  if (typeof raw !== "string")
+    return { ok: false, message: "apiKeyEnv must be a string." };
+  const name = raw.trim();
+  if (name === "")
+    return { ok: false, message: "apiKeyEnv is empty; remove the field or set it to null instead." };
+  if (name.length > MAX_API_KEY_ENV_LENGTH) {
+    return { ok: false, message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.` };
+  }
+  if (!ENV_VAR_NAME.test(name)) {
+    return {
+      ok: false,
+      message: "apiKeyEnv must be a valid environment variable name (letters, digits, and underscores, not starting with a digit)."
+    };
+  }
+  return { ok: true, value: name };
+};
+var resolveEffectiveApiKey = (config, env) => {
+  const envName = config.apiKeyEnv ?? null;
+  if (envName !== null) {
+    const raw = Object.prototype.hasOwnProperty.call(env, envName) ? env[envName] : undefined;
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    const parsedEnv = trimmed !== "" ? parseApiKeyValue(trimmed) : null;
+    if (parsedEnv?.ok && parsedEnv.value !== null) {
+      return { apiKey: parsedEnv.value, source: "env", envName, envPresent: true, envMissing: false };
+    }
+    if (config.apiKey !== null) {
+      return { apiKey: config.apiKey, source: "config", envName, envPresent: false, envMissing: true };
+    }
+    return { apiKey: null, source: "none", envName, envPresent: false, envMissing: true };
+  }
+  if (config.apiKey !== null) {
+    return { apiKey: config.apiKey, source: "config", envName: null, envPresent: false, envMissing: false };
+  }
+  return { apiKey: null, source: "none", envName: null, envPresent: false, envMissing: false };
 };
 var parseRefreshSecondsValue = (raw) => {
   if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw)) {
@@ -206,6 +247,9 @@ var validateConfigSettingsValues = (raw) => {
   const apiKey = parseApiKeyValue(raw.apiKey);
   if (!apiKey.ok)
     return { ok: false, message: apiKey.message };
+  const apiKeyEnv = parseApiKeyEnvValue(raw.apiKeyEnv);
+  if (!apiKeyEnv.ok)
+    return { ok: false, message: apiKeyEnv.message };
   const refreshSeconds = parseRefreshSecondsValue(raw.refreshSeconds);
   if (!refreshSeconds.ok)
     return { ok: false, message: refreshSeconds.message };
@@ -303,6 +347,7 @@ var validateConfigSettingsValues = (raw) => {
     value: {
       baseUrl: baseUrl.baseUrl,
       apiKey: apiKey.value,
+      apiKeyEnv: apiKeyEnv.value,
       refreshSeconds: refreshSeconds.value,
       fontScale: fontScale.value,
       language: language.value,
@@ -331,6 +376,9 @@ var parseConfigObject = (value) => {
   const apiKeyResult = parseApiKeyValue(own("apiKey"));
   if (!apiKeyResult.ok)
     return { ok: false, field: "apiKey", message: apiKeyResult.message };
+  const apiKeyEnvResult = parseApiKeyEnvValue(own("apiKeyEnv"));
+  if (!apiKeyEnvResult.ok)
+    return { ok: false, field: "apiKeyEnv", message: apiKeyEnvResult.message };
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
   const rawRefreshSeconds = own("refreshSeconds");
   if (rawRefreshSeconds !== undefined) {
@@ -378,6 +426,7 @@ var parseConfigObject = (value) => {
       host,
       loopback,
       apiKey: apiKeyResult.value,
+      apiKeyEnv: apiKeyEnvResult.value,
       refreshSeconds,
       fontScale,
       fontScaleInvalid,
@@ -2112,6 +2161,7 @@ var parseConfigText = (text) => {
 var RECOVERABLE_FIELDS = [
   "baseUrl",
   "apiKey",
+  "apiKeyEnv",
   "refreshSeconds",
   "fontScale",
   "language",
@@ -2122,6 +2172,7 @@ var allDefaulted = () => ({
   values: {
     baseUrl: DEFAULT_BASE_URL,
     apiKey: null,
+    apiKeyEnv: null,
     refreshSeconds: DEFAULT_REFRESH_SECONDS,
     fontScale: DEFAULT_FONT_SCALE,
     language: DEFAULT_LANGUAGE,
@@ -2169,15 +2220,18 @@ var recoverConfigValues = (text) => {
   const result = allDefaulted();
   const restored = new Set;
   const defaulted = new Set;
-  const groupDuplicated = (properties.get("baseUrl")?.length ?? 0) > 1 || (properties.get("apiKey")?.length ?? 0) > 1;
+  const groupDuplicated = (properties.get("baseUrl")?.length ?? 0) > 1 || (properties.get("apiKey")?.length ?? 0) > 1 || (properties.get("apiKeyEnv")?.length ?? 0) > 1;
   if (groupDuplicated) {
     defaulted.add("baseUrl");
     defaulted.add("apiKey");
+    defaulted.add("apiKeyEnv");
   } else {
     const rawBase = provableValue("baseUrl");
     const rawKey = provableValue("apiKey");
+    const rawKeyEnv = provableValue("apiKeyEnv");
     const basePresent = has("baseUrl");
     const keyPresent = has("apiKey");
+    const keyEnvPresent = has("apiKeyEnv");
     if (basePresent && typeof rawBase === "string") {
       const endpoint = normaliseBaseUrl(rawBase);
       if (endpoint.ok) {
@@ -2194,13 +2248,26 @@ var recoverConfigValues = (text) => {
             defaulted.add("apiKey");
           }
         }
+        if (!keyEnvPresent) {
+          defaulted.add("apiKeyEnv");
+        } else {
+          const parsedKeyEnv = parseApiKeyEnvValue(rawKeyEnv);
+          if (parsedKeyEnv.ok && parsedKeyEnv.value !== null) {
+            result.values.apiKeyEnv = parsedKeyEnv.value;
+            restored.add("apiKeyEnv");
+          } else {
+            defaulted.add("apiKeyEnv");
+          }
+        }
       } else {
         defaulted.add("baseUrl");
         defaulted.add("apiKey");
+        defaulted.add("apiKeyEnv");
       }
     } else {
       defaulted.add("baseUrl");
       defaulted.add("apiKey");
+      defaulted.add("apiKeyEnv");
     }
   }
   const scalar = (key, parseValue, accept, assign) => {
@@ -2423,6 +2490,7 @@ var setConfigValuesText = (text, values, inspection) => {
   const entries = [
     ["baseUrl", values.baseUrl],
     ["apiKey", values.apiKey],
+    ["apiKeyEnv", values.apiKeyEnv ?? null],
     ["refreshSeconds", values.refreshSeconds],
     ["fontScale", values.fontScale],
     ["language", values.language],
@@ -2463,6 +2531,7 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
   const validated = validateConfigSettingsValues({
     baseUrl: ownOrDefault("baseUrl", defaultBaseUrl),
     apiKey: ownOrDefault("apiKey", null),
+    apiKeyEnv: ownOrDefault("apiKeyEnv", null),
     refreshSeconds: ownOrDefault("refreshSeconds", DEFAULT_REFRESH_SECONDS),
     fontScale: ownOrDefault("fontScale", DEFAULT_FONT_SCALE),
     cardOrder: ownOrDefault("cardOrder", []),
@@ -2600,6 +2669,7 @@ var readConfig = async (path) => {
 var TEMPLATE_DEFAULTS = {
   baseUrl: "http://127.0.0.1:3425",
   apiKey: null,
+  apiKeyEnv: null,
   refreshSeconds: 60,
   fontScale: 100,
   language: "auto",
@@ -2611,6 +2681,7 @@ var orderBlock = (order) => JSON.stringify(order, null, 2).split(`
 `);
 var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
   const key = values.apiKey === null ? "null" : JSON.stringify(values.apiKey);
+  const keyEnv = values.apiKeyEnv === undefined || values.apiKeyEnv === null ? "null" : JSON.stringify(values.apiKeyEnv);
   return [
     "{",
     "  // baseUrl: absolute http(s) URL of the magpie gateway. Plain http is accepted only for a loopback host.",
@@ -2621,6 +2692,11 @@ var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
     "  // apiKey：网关密钥。仅由本地服务发往网关，可在面板设置弹窗中查看与编辑。",
     '  // Example / 示例: "apiKey": "replace-with-your-gateway-key"',
     `  "apiKey": ${key},`,
+    "",
+    "  // apiKeyEnv: environment variable name holding the gateway key. Checked first; falls back to apiKey when unset or empty.",
+    "  // apiKeyEnv：存放网关密钥的环境变量名。优先读取；当环境变量未设置或为空时，自动回退使用 apiKey。",
+    '  // Example / 示例: "apiKeyEnv": "MAGPIE_API_KEY"',
+    `  "apiKeyEnv": ${keyEnv},`,
     "",
     "  // refreshSeconds: integer from 5 to 3600.",
     "  // refreshSeconds：5 到 3600 的整数。",
@@ -2658,6 +2734,10 @@ var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
   ].join(`
 `);
 };
+var API_KEY_GAP = `(?:[ \\t\\r\\n]+|\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)*`;
+var DOUBLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|(?=\\r|\\n|$))`, "g");
+var SINGLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})'(?:[^'\\\\\\r\\n]|\\\\.)*(?:'|(?=\\r|\\n|$))`, "g");
+var redactApiKeysInText = (text) => text.replace(DOUBLE_QUOTED_API_KEY, '$1"[REDACTED]"').replace(SINGLE_QUOTED_API_KEY, "$1'[REDACTED]'");
 var commentPreviousText = (text) => {
   const lines = text.split(/\r\n|\n|\r/);
   if (lines.length > 1 && lines[lines.length - 1] === "")
@@ -2668,7 +2748,7 @@ var commentPreviousText = (text) => {
 var renderRebuiltConfig = (previousText, order, values, at) => {
   const active = renderConfigTemplate(order, values);
   const marker = [
-    "// --- Previous config text, kept as comments / 旧配置原文（保留为注释）---",
+    "// --- Previous config text, kept as comments (apiKey redacted) / 旧配置原文（保留为注释，apiKey 已脱敏）---",
     `// Rebuilt on ${at} after a syntax, duplicate-key, or root-shape error.`,
     `// 因语法、重复键或根结构错误，已于 ${at} 重建。`,
     "// The active settings above are the template defaults plus any field that could be",
@@ -2678,7 +2758,7 @@ var renderRebuiltConfig = (previousText, order, values, at) => {
   ].join(`
 `);
   return `${active}
-${marker}${commentPreviousText(previousText)}
+${marker}${commentPreviousText(redactApiKeysInText(previousText))}
 `;
 };
 var recoveryReport = (at, recovered) => ({
@@ -3175,9 +3255,9 @@ var parseCreateBody = (text) => {
 };
 var digestAuthHeader = (value) => createHash2("sha256").update(value, "utf8").digest();
 var quotaModeFor = (kept, refresh) => refresh ? "refresh" : kept ? "kept" : "plain";
-var inFlightKeyFor = (baseUrl, apiKey, mode) => {
+var inFlightKeyFor = (baseUrl, apiKey, scope) => {
   const keyDigest = apiKey === null ? "none" : `key:${createHash2("sha256").update(apiKey, "utf8").digest("hex")}`;
-  return JSON.stringify([mode, baseUrl, keyDigest]);
+  return JSON.stringify([scope, baseUrl, keyDigest]);
 };
 var createService = (options) => {
   const {
@@ -3189,7 +3269,8 @@ var createService = (options) => {
     refreshMinIntervalMs = DEFAULT_REFRESH_MIN_INTERVAL_MS,
     beforeConfigPublish,
     now = Date.now,
-    fetchImpl = fetch
+    fetchImpl = fetch,
+    env = process.env
   } = options;
   const expectedAuthDigest = digestAuthHeader(`Bearer ${token}`);
   const isAuthorized = (header) => {
@@ -3204,15 +3285,18 @@ var createService = (options) => {
   let lastFreshAt = null;
   let quotaCacheGeneration = 0;
   const inFlightQuotas = new Map;
+  const inFlightUsage = new Map;
   const invalidateQuotaCache = () => {
     quotaCacheGeneration += 1;
     inFlightQuotas.clear();
+    inFlightUsage.clear();
     lastGoodCards = null;
     lastGoodAt = null;
     lastFreshAt = null;
   };
   let recoveryNotice = null;
   const loadConfig = async () => readConfig(configPath);
+  const resolveKey = (config) => resolveEffectiveApiKey(config, env);
   const callUpstream = (baseUrl, apiKey, path, query) => requestUpstream({
     baseUrl,
     apiKey,
@@ -3228,53 +3312,74 @@ var createService = (options) => {
     ...failure.status === undefined ? {} : { status: failure.status },
     endpoint
   });
-  const buildConfigReport = (config, path) => ({
-    configPath: path,
-    baseUrl: config.baseUrl,
-    host: config.host,
-    loopback: config.loopback,
-    apiKeyConfigured: config.apiKey !== null,
-    refreshSeconds: config.refreshSeconds,
-    fontScale: config.fontScale,
-    fontScaleInvalid: config.fontScaleInvalid,
-    cardOrder: config.cardOrder,
-    cardOrderInvalid: config.cardOrderInvalid,
-    language: config.language,
-    languageInvalid: config.languageInvalid,
-    providerIcons: config.providerIcons,
-    lowQuotaThresholds: config.lowQuotaThresholds,
-    recovery: recoveryNotice,
-    source: config.source,
-    present: config.present,
-    validity: config.validity,
-    issue: config.issue,
-    issues: config.issues
-  });
-  const fetchUsage = async (config, period) => {
-    const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/usage", { period });
-    if (!answer.ok) {
-      return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
-    }
-    const decoded = decodeUsage(answer.value);
-    if (!decoded.ok) {
-      return {
-        ok: false,
-        error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
-      };
-    }
+  const buildConfigReport = (config, path) => {
+    const resolved = resolveKey(config);
     return {
-      ok: true,
-      value: {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(now()).toISOString(),
-        period: decoded.value.period,
-        since: decoded.value.since,
-        totals: decoded.value.totals,
-        series: decoded.value.series
-      }
+      configPath: path,
+      baseUrl: config.baseUrl,
+      host: config.host,
+      loopback: config.loopback,
+      apiKeyConfigured: resolved.apiKey !== null,
+      apiKeyEnv: config.apiKeyEnv,
+      apiKeySource: resolved.source,
+      apiKeyEnvPresent: resolved.envPresent,
+      refreshSeconds: config.refreshSeconds,
+      fontScale: config.fontScale,
+      fontScaleInvalid: config.fontScaleInvalid,
+      cardOrder: config.cardOrder,
+      cardOrderInvalid: config.cardOrderInvalid,
+      language: config.language,
+      languageInvalid: config.languageInvalid,
+      providerIcons: config.providerIcons,
+      lowQuotaThresholds: config.lowQuotaThresholds,
+      recovery: recoveryNotice,
+      source: config.source,
+      present: config.present,
+      validity: config.validity,
+      issue: config.issue,
+      issues: config.issues
     };
+  };
+  const fetchUsage = async (config, period) => {
+    const resolved = resolveKey(config);
+    const key = inFlightKeyFor(config.baseUrl, resolved.apiKey, period);
+    let pending = inFlightUsage.get(key);
+    if (!pending) {
+      const runUsageFetch = async () => {
+        const answer = await callUpstream(config.baseUrl, resolved.apiKey, "/v1/magpie/usage", { period });
+        if (!answer.ok) {
+          return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
+        }
+        const decoded = decodeUsage(answer.value);
+        if (!decoded.ok) {
+          return {
+            ok: false,
+            error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
+          };
+        }
+        return {
+          ok: true,
+          value: {
+            endpoint: config.baseUrl,
+            host: config.host,
+            loopback: config.loopback,
+            fetchedAt: new Date(now()).toISOString(),
+            period: decoded.value.period,
+            since: decoded.value.since,
+            totals: decoded.value.totals,
+            series: decoded.value.series
+          }
+        };
+      };
+      const created = runUsageFetch().finally(() => {
+        if (inFlightUsage.get(key) === created) {
+          inFlightUsage.delete(key);
+        }
+      });
+      inFlightUsage.set(key, created);
+      pending = created;
+    }
+    return pending;
   };
   const fetchQuotas = async (config, opts) => {
     const { kept, refresh } = opts;
@@ -3296,12 +3401,13 @@ var createService = (options) => {
       };
     }
     const mode = quotaModeFor(kept, refresh);
-    const key = inFlightKeyFor(config.baseUrl, config.apiKey, mode);
+    const effectiveApiKey = resolveKey(config).apiKey;
+    const key = inFlightKeyFor(config.baseUrl, effectiveApiKey, mode);
     let pending = inFlightQuotas.get(key);
     if (!pending) {
       const generation = quotaCacheGeneration;
       const runQuotaFetch = async () => {
-        const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", kept && !refresh ? { kept: "1" } : {});
+        const answer = await callUpstream(config.baseUrl, effectiveApiKey, "/v1/magpie/quotas", kept && !refresh ? { kept: "1" } : {});
         if (!answer.ok) {
           return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
         }
@@ -3323,7 +3429,7 @@ var createService = (options) => {
             stale = true;
             asOf = lastGoodAt ?? current;
           } else {
-            const full = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", {});
+            const full = await callUpstream(config.baseUrl, effectiveApiKey, "/v1/magpie/quotas", {});
             if (!full.ok) {
               return { ok: false, error: upstreamError(full.error, config.baseUrl) };
             }
@@ -3390,6 +3496,7 @@ var createService = (options) => {
           values = {
             baseUrl: config.baseUrl,
             apiKey: config.apiKey,
+            apiKeyEnv: config.apiKeyEnv,
             refreshSeconds: config.refreshSeconds,
             fontScale: config.fontScale,
             cardOrder: config.cardOrder,
@@ -3403,6 +3510,7 @@ var createService = (options) => {
             cardOrder: readCardOrderLenient(file.text)
           };
         }
+        const resolved = resolveKey(config);
         const report = {
           configPath,
           present: true,
@@ -3413,6 +3521,8 @@ var createService = (options) => {
           rawText: file.text,
           fromFile: true,
           revision: createHash2("sha256").update(file.text, "utf8").digest("hex"),
+          apiKeySource: resolved.source,
+          apiKeyEnvPresent: resolved.envPresent,
           values
         };
         writeJson(response, 200, report);
@@ -3430,6 +3540,8 @@ var createService = (options) => {
           rawText: renderConfigTemplate([]),
           fromFile: false,
           revision: null,
+          apiKeySource: "none",
+          apiKeyEnvPresent: false,
           values: defaults
         };
         writeJson(response, 200, report);
@@ -3446,6 +3558,8 @@ var createService = (options) => {
         rawText: renderConfigTemplate([]),
         fromFile: false,
         revision: null,
+        apiKeySource: "none",
+        apiKeyEnvPresent: false,
         values: defaults
       };
       writeJson(response, 200, report);
@@ -3532,6 +3646,111 @@ var createService = (options) => {
       }
       return;
     }
+    if (pathname === "/config/test") {
+      let value = {};
+      if (body.text.trim() !== "") {
+        let parsed;
+        try {
+          parsed = JSON.parse(body.text);
+        } catch {
+          parsed = undefined;
+        }
+        if (!isRecord3(parsed)) {
+          fail(response, "bad-request", { message: "The test body must be a JSON object." });
+          return;
+        }
+        value = parsed;
+      }
+      const { config: current } = await loadConfig();
+      let baseUrl = current.baseUrl;
+      if (value.baseUrl !== undefined) {
+        if (typeof value.baseUrl !== "string") {
+          fail(response, "bad-request", { message: "baseUrl must be a string." });
+          return;
+        }
+        const endpoint = normaliseBaseUrl(value.baseUrl);
+        if (!endpoint.ok) {
+          fail(response, "bad-request", { message: endpoint.message });
+          return;
+        }
+        baseUrl = endpoint.baseUrl;
+      }
+      let apiKey = current.apiKey;
+      if (value.apiKey !== undefined) {
+        const parsedKey = parseApiKeyValue(value.apiKey);
+        if (!parsedKey.ok) {
+          fail(response, "bad-request", { message: parsedKey.message });
+          return;
+        }
+        apiKey = parsedKey.value;
+      }
+      let apiKeyEnv = current.apiKeyEnv;
+      if (value.apiKeyEnv !== undefined) {
+        const parsedEnv = parseApiKeyEnvValue(value.apiKeyEnv);
+        if (!parsedEnv.ok) {
+          fail(response, "bad-request", { message: parsedEnv.message });
+          return;
+        }
+        apiKeyEnv = parsedEnv.value;
+      }
+      const resolved = resolveKey({ apiKey, apiKeyEnv });
+      if (resolved.envMissing && resolved.apiKey === null) {
+        const report = {
+          ok: false,
+          status: "env-missing",
+          endpoint: baseUrl,
+          keySource: "none",
+          apiKeyEnv: resolved.envName,
+          envMissing: true,
+          message: `Environment variable ${resolved.envName} is not set or is empty.`
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+      const answer = await callUpstream(baseUrl, resolved.apiKey, "/v1/magpie/usage", { period: "today" });
+      if (!answer.ok) {
+        const status = answer.error.kind === "upstream-unauthorized" || answer.error.kind === "upstream-forbidden" ? "auth-failed" : answer.error.kind === "upstream-timeout" ? "timeout" : answer.error.kind === "upstream-network" ? "unreachable" : "upstream-error";
+        const report = {
+          ok: false,
+          status,
+          endpoint: baseUrl,
+          keySource: resolved.source,
+          apiKeyEnv: resolved.envName,
+          envMissing: resolved.envMissing,
+          ...answer.error.status === undefined ? {} : { httpStatus: answer.error.status },
+          errorKind: answer.error.kind,
+          message: answer.error.message
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+      const decoded = decodeUsage(answer.value);
+      if (!decoded.ok) {
+        const report = {
+          ok: false,
+          status: "upstream-error",
+          endpoint: baseUrl,
+          keySource: resolved.source,
+          apiKeyEnv: resolved.envName,
+          envMissing: resolved.envMissing,
+          errorKind: "upstream-schema",
+          message: decoded.message
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+      const report = {
+        ok: true,
+        status: "ok",
+        endpoint: baseUrl,
+        keySource: resolved.source,
+        apiKeyEnv: resolved.envName,
+        envMissing: resolved.envMissing,
+        message: "Connected to the gateway."
+      };
+      writeJson(response, 200, report);
+      return;
+    }
     if (pathname === "/config/save") {
       let value;
       try {
@@ -3563,7 +3782,7 @@ var createService = (options) => {
           }
           const before = await loadConfig();
           saved = await saveConfigForm(configPath, validated.value, { expectedText, expectedRevision, hooks });
-          if (validated.value.baseUrl !== before.config.baseUrl || validated.value.apiKey !== before.config.apiKey) {
+          if (validated.value.baseUrl !== before.config.baseUrl || validated.value.apiKey !== before.config.apiKey || (validated.value.apiKeyEnv ?? null) !== before.config.apiKeyEnv) {
             invalidateQuotaCache();
           }
         } else if (value.mode === "raw") {
@@ -3578,7 +3797,7 @@ var createService = (options) => {
           }
           const before = await loadConfig();
           saved = await saveConfigRaw(configPath, value.text, { expectedText, expectedRevision, hooks });
-          if (validated.values.baseUrl !== before.config.baseUrl || validated.values.apiKey !== before.config.apiKey) {
+          if (validated.values.baseUrl !== before.config.baseUrl || validated.values.apiKey !== before.config.apiKey || (validated.values.apiKeyEnv ?? null) !== before.config.apiKeyEnv) {
             invalidateQuotaCache();
           }
         } else {
@@ -3640,7 +3859,7 @@ var createService = (options) => {
           });
           return;
         }
-        if (method === "POST" && (url.pathname === "/config/order" || url.pathname === "/config/create" || url.pathname === "/config/save")) {
+        if (method === "POST" && (url.pathname === "/config/order" || url.pathname === "/config/create" || url.pathname === "/config/save" || url.pathname === "/config/test")) {
           handleConfigWrite(url.pathname, request, response).catch(() => {
             if (!response.headersSent)
               fail(response, "internal");

@@ -12,6 +12,7 @@ import { requestUpstream } from '../src/service/upstream.ts';
 import {
   TOKEN,
   call,
+  deadPortUrl,
   makeTempDir,
   post,
   request,
@@ -23,6 +24,7 @@ import {
   type Answer,
   type TempDir,
 } from './harness.ts';
+import { quotaPayload as sampleQuotas, usagePayload as sampleUsage } from './fixtures.ts';
 
 const parseDocumentText = (text: string): Record<string, unknown> => {
   const inspection = inspectConfigDocument(text);
@@ -611,6 +613,9 @@ describe('/config', () => {
       host: '127.0.0.1:3425',
       loopback: true,
       apiKeyConfigured: false,
+      apiKeyEnv: null,
+      apiKeySource: 'none',
+      apiKeyEnvPresent: false,
       refreshSeconds: 60,
       fontScale: 100,
       fontScaleInvalid: false,
@@ -839,6 +844,7 @@ describe('GET /config/raw', () => {
     expect(body.values).toEqual({
       baseUrl: 'http://127.0.0.1:3425',
       apiKey: null,
+      apiKeyEnv: null,
       refreshSeconds: 60,
       fontScale: 100,
       cardOrder: [],
@@ -876,6 +882,7 @@ describe('GET /config/raw', () => {
     expect(body.values).toEqual({
       baseUrl: 'https://magpie.example.com',
       apiKey: key,
+      apiKeyEnv: null,
       refreshSeconds: 90,
       fontScale: 150,
       cardOrder: ['a|b|'],
@@ -920,6 +927,7 @@ describe('GET /config/raw', () => {
     expect(body.values).toEqual({
       baseUrl: 'https://magpie.example.com',
       apiKey: 'sk-recovered-1a2b',
+      apiKeyEnv: null,
       refreshSeconds: 90,
       fontScale: 100,
       cardOrder: [],
@@ -2240,5 +2248,239 @@ describe('GET /v1/magpie/snapshot', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('apiKeyEnv runtime resolution and fallback', () => {
+  test('prefers apiKeyEnv when present, falls back to apiKey when unset or empty, and reflects dynamic env changes', async () => {
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };
+      return { status: 200, body: JSON.stringify(sampleQuotas) };
+    });
+    const env: Record<string, string | undefined> = { MAGPIE_API_KEY: '  env-live-key  ' };
+    const configPath = writeConfig(tempDir(), {
+      baseUrl: gateway.url,
+      apiKey: 'config-fallback-key',
+      apiKeyEnv: 'MAGPIE_API_KEY',
+    });
+    const service = await startService({ configPath, env });
+
+    // 1. Env var is set -> env wins.
+    const cfg1 = JSON.parse((await call(service.url, '/config')).body);
+    expect(cfg1.apiKeyConfigured).toBe(true);
+    expect(cfg1.apiKeyEnv).toBe('MAGPIE_API_KEY');
+    expect(cfg1.apiKeySource).toBe('env');
+    expect(cfg1.apiKeyEnvPresent).toBe(true);
+
+    const raw1 = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(raw1.apiKeySource).toBe('env');
+    expect(raw1.apiKeyEnvPresent).toBe(true);
+    expect(raw1.values.apiKeyEnv).toBe('MAGPIE_API_KEY');
+
+    await call(service.url, '/v1/magpie/usage?period=today');
+    expect(gateway.requests.at(-1)?.authorization).toBe('Bearer env-live-key');
+
+    // 2. Env var becomes whitespace-only without touching config.jsonc -> falls back to apiKey immediately.
+    env.MAGPIE_API_KEY = '   ';
+    const cfg2 = JSON.parse((await call(service.url, '/config')).body);
+    expect(cfg2.apiKeyConfigured).toBe(true);
+    expect(cfg2.apiKeySource).toBe('config');
+    expect(cfg2.apiKeyEnvPresent).toBe(false);
+
+    await call(service.url, '/v1/magpie/usage?period=today');
+    expect(gateway.requests.at(-1)?.authorization).toBe('Bearer config-fallback-key');
+
+    // 3. Env var unset and config apiKey removed -> none, no Authorization header.
+    delete env.MAGPIE_API_KEY;
+    const rawBefore = JSON.parse((await call(service.url, '/config/raw')).body);
+    const save = await post(service.url, '/config/save', {
+      mode: 'form',
+      expectedRevision: rawBefore.revision,
+      values: {
+        ...rawBefore.values,
+        apiKey: null,
+      },
+    });
+    expect(save.status).toBe(200);
+    const cfg3 = JSON.parse((await call(service.url, '/config')).body);
+    expect(cfg3.apiKeyConfigured).toBe(false);
+    expect(cfg3.apiKeySource).toBe('none');
+    expect(cfg3.apiKeyEnvPresent).toBe(false);
+
+    await call(service.url, '/v1/magpie/usage?period=today');
+    expect(gateway.requests.at(-1)?.authorization).toBeNull();
+  });
+
+  test('changing apiKeyEnv via /config/save invalidates the quota cache', async () => {
+    let quotaCalls = 0;
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/quotas') {
+        quotaCalls += 1;
+        return { status: 200, body: JSON.stringify(sampleQuotas) };
+      }
+      return { status: 200, body: JSON.stringify(sampleUsage) };
+    });
+    const env = { KEY_A: 'token-a', KEY_B: 'token-b' };
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url, apiKeyEnv: 'KEY_A' });
+    const service = await startService({ configPath, env });
+
+    await call(service.url, '/v1/magpie/quotas?refresh=1');
+    expect(quotaCalls).toBe(1);
+    expect(gateway.requests.at(-1)?.authorization).toBe('Bearer token-a');
+
+    // Throttled/cached while unchanged within refreshMinIntervalMs.
+    const throttled = JSON.parse((await call(service.url, '/v1/magpie/quotas?refresh=1')).body);
+    expect(throttled.throttled).toBe(true);
+    expect(quotaCalls).toBe(1);
+
+    // Save a different apiKeyEnv -> quota cache & throttle window invalidated.
+    const raw = JSON.parse((await call(service.url, '/config/raw')).body);
+    const save = await post(service.url, '/config/save', {
+      mode: 'form',
+      expectedRevision: raw.revision,
+      values: { ...raw.values, apiKeyEnv: 'KEY_B' },
+    });
+    expect(save.status).toBe(200);
+
+    const fresh = JSON.parse((await call(service.url, '/v1/magpie/quotas?refresh=1')).body);
+    expect(fresh.throttled).toBe(false);
+    expect(quotaCalls).toBe(2);
+    expect(gateway.requests.at(-1)?.authorization).toBe('Bearer token-b');
+  });
+});
+
+describe('POST /config/test', () => {
+  test('requires authorization token', async () => {
+    const configPath = writeConfig(tempDir(), { baseUrl: 'http://127.0.0.1:3425' });
+    const service = await startService({ configPath });
+    const answer = await post(service.url, '/config/test', {}, null);
+    expect(answer.status).toBe(401);
+  });
+
+  test('tests saved and unsaved draft credentials with env priority, fallback, and env-missing detection', async () => {
+    const gateway = await startGateway((req) => {
+      if (req.authorization === 'Bearer env-secret-1' || req.authorization === 'Bearer fallback-secret-2' || req.authorization === null) {
+        return { status: 200, body: JSON.stringify(sampleUsage) };
+      }
+      return { status: 401, body: JSON.stringify({ error: 'invalid key' }) };
+    });
+    const env: Record<string, string | undefined> = { LIVE_ENV_KEY: 'env-secret-1', EMPTY_ENV_KEY: '   ' };
+    const configPath = writeConfig(tempDir(), {
+      baseUrl: gateway.url,
+      apiKey: 'fallback-secret-2',
+      apiKeyEnv: 'LIVE_ENV_KEY',
+    });
+    const service = await startService({ configPath, env });
+
+    // 1. Saved config uses LIVE_ENV_KEY.
+    const r1 = JSON.parse((await post(service.url, '/config/test', {})).body);
+    expect(r1.ok).toBe(true);
+    expect(r1.status).toBe('ok');
+    expect(r1.keySource).toBe('env');
+    expect(r1.apiKeyEnv).toBe('LIVE_ENV_KEY');
+    expect(r1.envMissing).toBe(false);
+    expect(gateway.requests.at(-1)?.authorization).toBe('Bearer env-secret-1');
+
+    // 2. Unsaved draft with missing env var and no apiKey -> env-missing without calling gateway.
+    const countBefore = gateway.requests.length;
+    const r2 = JSON.parse(
+      (await post(service.url, '/config/test', { baseUrl: gateway.url, apiKey: null, apiKeyEnv: 'EMPTY_ENV_KEY' })).body,
+    );
+    expect(r2.status).toBe('env-missing');
+    expect(r2.keySource).toBe('none');
+    expect(r2.apiKeyEnv).toBe('EMPTY_ENV_KEY');
+    expect(r2.envMissing).toBe(true);
+    expect(gateway.requests.length).toBe(countBefore);
+
+    // 3. Unsaved draft with missing env var + fallback apiKey -> ok with keySource=config and envMissing=true.
+    const r3 = JSON.parse(
+      (
+        await post(service.url, '/config/test', {
+          baseUrl: gateway.url,
+          apiKey: 'fallback-secret-2',
+          apiKeyEnv: 'MISSING_ENV_VAR',
+        })
+      ).body,
+    );
+    expect(r3.status).toBe('ok');
+    expect(r3.keySource).toBe('config');
+    expect(r3.apiKeyEnv).toBe('MISSING_ENV_VAR');
+    expect(r3.envMissing).toBe(true);
+    expect(gateway.requests.at(-1)?.authorization).toBe('Bearer fallback-secret-2');
+
+    // 4. Unsaved draft with wrong key -> auth-failed (401).
+    const r4 = JSON.parse(
+      (await post(service.url, '/config/test', { baseUrl: gateway.url, apiKey: 'wrong-key', apiKeyEnv: null })).body,
+    );
+    expect(r4.status).toBe('auth-failed');
+    expect(r4.httpStatus).toBe(401);
+    expect(r4.keySource).toBe('config');
+    expect(r4.envMissing).toBe(false);
+
+    // 5. No key at all on loopback -> ok with keySource=none.
+    const r5 = JSON.parse(
+      (await post(service.url, '/config/test', { baseUrl: gateway.url, apiKey: null, apiKeyEnv: null })).body,
+    );
+    expect(r5.status).toBe('ok');
+    expect(r5.keySource).toBe('none');
+  });
+
+  test('classifies unreachable, timeout, upstream-error, and invalid draft payloads', async () => {
+    const deadUrl = await deadPortUrl();
+    const slowGateway = await startGateway(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      return { status: 200, body: JSON.stringify(sampleUsage) };
+    });
+    const errorGateway = await startGateway(() => ({ status: 500, body: JSON.stringify({ error: 'boom' }) }));
+    const configPath = writeConfig(tempDir(), { baseUrl: deadUrl });
+    const service = await startService({ configPath, upstreamTimeoutMs: 60 });
+
+    const unreachable = JSON.parse((await post(service.url, '/config/test', { baseUrl: deadUrl })).body);
+    expect(unreachable.status).toBe('unreachable');
+
+    const timedOut = JSON.parse((await post(service.url, '/config/test', { baseUrl: slowGateway.url })).body);
+    expect(timedOut.status).toBe('timeout');
+
+    const upstreamErr = JSON.parse((await post(service.url, '/config/test', { baseUrl: errorGateway.url })).body);
+    expect(upstreamErr.status).toBe('upstream-error');
+    expect(upstreamErr.httpStatus).toBe(500);
+
+    const badUrl = await post(service.url, '/config/test', { baseUrl: 'http://remote.example.com' });
+    expect(badUrl.status).toBe(400);
+
+    const badEnv = await post(service.url, '/config/test', { baseUrl: deadUrl, apiKeyEnv: 'NOT-VALID' });
+    expect(badEnv.status).toBe(400);
+  });
+});
+
+describe('structural rebuild comment redaction on disk', () => {
+  test('rebuilding a damaged config via /config/save or /config/order redacts old plaintext apiKey on disk and in /config/raw', async () => {
+    const oldSecret = 'old-plaintext-secret-7744';
+    const damaged = `{\n  "baseUrl": "https://magpie.example.com",\n  "apiKey": "${oldSecret}",\n  "refreshSeconds": 90\n`;
+    const configPath = writeConfigText(tempDir(), damaged);
+    const service = await startService({ configPath });
+
+    const rawBefore = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(rawBefore.validity).toBe('invalid');
+
+    const saved = await post(service.url, '/config/save', {
+      mode: 'form',
+      expectedRevision: rawBefore.revision,
+      values: {
+        ...rawBefore.values,
+        apiKey: null,
+        apiKeyEnv: 'MAGPIE_API_KEY',
+      },
+    });
+    expect(saved.status).toBe(200);
+
+    const onDisk = readFileSync(configPath, 'utf8');
+    expect(onDisk).not.toContain(oldSecret);
+    expect(onDisk).toContain('"[REDACTED]"');
+    expect(onDisk).toContain('"apiKeyEnv": "MAGPIE_API_KEY"');
+
+    const rawAfter = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(rawAfter.rawText).not.toContain(oldSecret);
+    expect(rawAfter.rawText).toContain('"[REDACTED]"');
   });
 });

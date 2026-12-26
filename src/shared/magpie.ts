@@ -59,12 +59,39 @@ export type ConfigField =
   | 'document'
   | 'baseUrl'
   | 'apiKey'
+  | 'apiKeyEnv'
   | 'refreshSeconds'
   | 'fontScale'
   | 'cardOrder'
   | 'language'
   | 'providerIcons'
   | 'lowQuotaThresholds';
+
+/** Where the runtime API key is currently coming from. */
+export type ApiKeySource = 'env' | 'config' | 'none';
+
+/** Structured status returned by `POST /config/test`. */
+export type ConnectionTestStatus =
+  | 'ok'
+  | 'env-missing'
+  | 'auth-failed'
+  | 'timeout'
+  | 'unreachable'
+  | 'upstream-error';
+
+/** What `POST /config/test` answers. Never contains the secret value or upstream body. */
+export type ConnectionTestReport = {
+  ok: boolean;
+  status: ConnectionTestStatus;
+  endpoint: string;
+  keySource: ApiKeySource;
+  apiKeyEnv: string | null;
+  /** True when `apiKeyEnv` was configured but the environment variable was unset or empty. */
+  envMissing: boolean;
+  httpStatus?: number;
+  errorKind?: ServiceErrorKind;
+  message: string;
+};
 
 /** One safe, displayable problem. Never carries the key or the file text. */
 export type ConfigFieldIssue = {
@@ -109,6 +136,8 @@ export type ServiceConfig = {
   host: string;
   loopback: boolean;
   apiKey: string | null;
+  /** Environment variable name holding the gateway key; checked before `apiKey`. */
+  apiKeyEnv: string | null;
   refreshSeconds: number;
   /** Panel type scale in percent; 100 renders the 14px base. */
   fontScale: number;
@@ -152,6 +181,12 @@ export type ConfigReport = {
   host: string;
   loopback: boolean;
   apiKeyConfigured: boolean;
+  /** Configured environment variable name (never its value), or `null`. */
+  apiKeyEnv: string | null;
+  /** Currently effective API key source (`env`, `config`, or `none`). */
+  apiKeySource: ApiKeySource;
+  /** True when `apiKeyEnv` is configured and currently non-empty in the service environment. */
+  apiKeyEnvPresent: boolean;
   refreshSeconds: number;
   fontScale: number;
   fontScaleInvalid: boolean;
@@ -183,6 +218,7 @@ export type ConfigReport = {
 export type ConfigSettingsValues = {
   baseUrl: string;
   apiKey: string | null;
+  apiKeyEnv?: string | null;
   refreshSeconds: number;
   fontScale: number;
   cardOrder: string[];
@@ -192,7 +228,7 @@ export type ConfigSettingsValues = {
 };
 
 /**
- * `GET /config/raw`: the current file text plus the same eight values in a
+ * `GET /config/raw`: the current file text plus the editable values in a
  * shape the Settings modal can populate a form with. `fromFile` is false when
  * the file is missing or unreadable, so the panel can warn before a raw save.
  */
@@ -211,6 +247,10 @@ export type ConfigRawReport = {
    * read without shipping the text itself as a precondition.
    */
   revision: string | null;
+  /** Effective API key source for the currently saved config in the service environment. */
+  apiKeySource: ApiKeySource;
+  /** True when the saved `apiKeyEnv` is configured and currently non-empty in the service environment. */
+  apiKeyEnvPresent: boolean;
   values: ConfigSettingsValues;
 };
 
@@ -219,6 +259,7 @@ export const fallbackConfig = (): ServiceConfig => ({
   host: '127.0.0.1:3425',
   loopback: true,
   apiKey: null,
+  apiKeyEnv: null,
   refreshSeconds: DEFAULT_REFRESH_SECONDS,
   fontScale: DEFAULT_FONT_SCALE,
   fontScaleInvalid: false,
@@ -298,6 +339,64 @@ export const parseApiKeyValue = (raw: unknown): FieldParse<string | null> => {
     return { ok: false, message: 'apiKey must not contain whitespace or control characters.' };
   }
   return { ok: true, value: key };
+};
+
+export const MAX_API_KEY_ENV_LENGTH = 128;
+const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Validates `apiKeyEnv` as a safe environment variable identifier, or `null`. */
+export const parseApiKeyEnvValue = (raw: unknown): FieldParse<string | null> => {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== 'string') return { ok: false, message: 'apiKeyEnv must be a string.' };
+  const name = raw.trim();
+  if (name === '') return { ok: false, message: 'apiKeyEnv is empty; remove the field or set it to null instead.' };
+  if (name.length > MAX_API_KEY_ENV_LENGTH) {
+    return { ok: false, message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.` };
+  }
+  if (!ENV_VAR_NAME.test(name)) {
+    return {
+      ok: false,
+      message: 'apiKeyEnv must be a valid environment variable name (letters, digits, and underscores, not starting with a digit).',
+    };
+  }
+  return { ok: true, value: name };
+};
+
+export type ResolvedApiKey = {
+  apiKey: string | null;
+  source: ApiKeySource;
+  envName: string | null;
+  envPresent: boolean;
+  envMissing: boolean;
+};
+
+/**
+ * Resolves the runtime API key with strict priority:
+ * 1. `apiKeyEnv` (when configured and non-empty after trimming in `env`)
+ * 2. `apiKey` from config (fallback when `apiKeyEnv` is unset or empty)
+ * 3. `null` (not configured)
+ */
+export const resolveEffectiveApiKey = (
+  config: { apiKey: string | null; apiKeyEnv?: string | null },
+  env: Record<string, string | undefined>,
+): ResolvedApiKey => {
+  const envName = config.apiKeyEnv ?? null;
+  if (envName !== null) {
+    const raw = Object.prototype.hasOwnProperty.call(env, envName) ? env[envName] : undefined;
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    const parsedEnv = trimmed !== '' ? parseApiKeyValue(trimmed) : null;
+    if (parsedEnv?.ok && parsedEnv.value !== null) {
+      return { apiKey: parsedEnv.value, source: 'env', envName, envPresent: true, envMissing: false };
+    }
+    if (config.apiKey !== null) {
+      return { apiKey: config.apiKey, source: 'config', envName, envPresent: false, envMissing: true };
+    }
+    return { apiKey: null, source: 'none', envName, envPresent: false, envMissing: true };
+  }
+  if (config.apiKey !== null) {
+    return { apiKey: config.apiKey, source: 'config', envName: null, envPresent: false, envMissing: false };
+  }
+  return { apiKey: null, source: 'none', envName: null, envPresent: false, envMissing: false };
 };
 
 export const parseRefreshSecondsValue = (raw: unknown): FieldParse<number> => {
@@ -499,6 +598,9 @@ export const validateConfigSettingsValues = (
   const apiKey = parseApiKeyValue(raw.apiKey);
   if (!apiKey.ok) return { ok: false, message: apiKey.message };
 
+  const apiKeyEnv = parseApiKeyEnvValue(raw.apiKeyEnv);
+  if (!apiKeyEnv.ok) return { ok: false, message: apiKeyEnv.message };
+
   const refreshSeconds = parseRefreshSecondsValue(raw.refreshSeconds);
   if (!refreshSeconds.ok) return { ok: false, message: refreshSeconds.message };
 
@@ -604,6 +706,7 @@ export const validateConfigSettingsValues = (
     value: {
       baseUrl: baseUrl.baseUrl,
       apiKey: apiKey.value,
+      apiKeyEnv: apiKeyEnv.value,
       refreshSeconds: refreshSeconds.value,
       fontScale: fontScale.value,
       language: language.value,
@@ -648,6 +751,9 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
 
   const apiKeyResult = parseApiKeyValue(own('apiKey'));
   if (!apiKeyResult.ok) return { ok: false, field: 'apiKey', message: apiKeyResult.message };
+
+  const apiKeyEnvResult = parseApiKeyEnvValue(own('apiKeyEnv'));
+  if (!apiKeyEnvResult.ok) return { ok: false, field: 'apiKeyEnv', message: apiKeyEnvResult.message };
 
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
   const rawRefreshSeconds = own('refreshSeconds');
@@ -709,6 +815,7 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
       host,
       loopback,
       apiKey: apiKeyResult.value,
+      apiKeyEnv: apiKeyEnvResult.value,
       refreshSeconds,
       fontScale,
       fontScaleInvalid,

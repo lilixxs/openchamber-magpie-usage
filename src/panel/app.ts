@@ -33,6 +33,7 @@ import {
   isServiceError,
   isServiceErrorBody,
   normaliseBaseUrl,
+  parseApiKeyEnvValue,
   parseApiKeyValue,
   parseFontScaleValue,
   parseRefreshSecondsValue,
@@ -40,6 +41,7 @@ import {
   type ConfigRawReport,
   type ConfigReport,
   type ConfigSettingsValues,
+  type ConnectionTestReport,
   type OrderedCard,
   type Period,
   type QuotaCard,
@@ -692,7 +694,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         // names the field that failed validation, which the modal shows verbatim.
         const surface =
           parsed.error.kind === 'internal' ||
-          (path === '/config/save' && parsed.error.kind === 'bad-request');
+          ((path === '/config/save' || path === '/config/test') && parsed.error.kind === 'bad-request');
         return {
           ok: false,
           kind: parsed.error.kind,
@@ -1920,6 +1922,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   type FormField =
     | 'baseUrl'
     | 'apiKey'
+    | 'apiKeyEnv'
     | 'refreshSeconds'
     | 'fontScale'
     | 'language'
@@ -1963,6 +1966,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const cloneValues = (values: ConfigSettingsValues): ConfigSettingsValues => ({
     baseUrl: values.baseUrl,
     apiKey: values.apiKey,
+    apiKeyEnv: values.apiKeyEnv ?? null,
     refreshSeconds: values.refreshSeconds,
     fontScale: values.fontScale,
     cardOrder: [...values.cardOrder],
@@ -1975,6 +1979,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (!isRecord(value)) return false;
     if (typeof value.baseUrl !== 'string') return false;
     if (value.apiKey !== null && typeof value.apiKey !== 'string') return false;
+    if (value.apiKeyEnv !== undefined && value.apiKeyEnv !== null && typeof value.apiKeyEnv !== 'string') {
+      return false;
+    }
     if (typeof value.refreshSeconds !== 'number') return false;
     if (typeof value.fontScale !== 'number') return false;
     if (typeof value.language !== 'string') return false;
@@ -1998,6 +2005,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const emptySettingsValues = (): ConfigSettingsValues => ({
     baseUrl: state.config?.baseUrl ?? PANEL_DEFAULT_BASE_URL,
     apiKey: null,
+    apiKeyEnv: null,
     refreshSeconds: DEFAULT_REFRESH_SECONDS,
     fontScale: DEFAULT_FONT_SCALE,
     cardOrder: [],
@@ -2124,6 +2132,46 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   apiKeyError.id = 'settings-api-key-error';
   apiKeyError.hidden = true;
   apiKeyField.append(apiKeyLabel, apiKeyControls, apiKeyError);
+
+  const apiKeyEnvField = el('div', 'field');
+  const apiKeyEnvLabel = el('label', 'field-label');
+  apiKeyEnvLabel.htmlFor = 'settings-api-key-env';
+  const apiKeyEnvLabelText = el('span', '', t('settings.apiKeyEnv'));
+  apiKeyEnvLabel.append(apiKeyEnvLabelText, el('span', 'field-key', 'apiKeyEnv'));
+  const apiKeyEnvControls = el('div', 'field-control secret-controls');
+  const apiKeyEnvInput = el('input', 'text-input');
+  apiKeyEnvInput.type = 'text';
+  apiKeyEnvInput.id = 'settings-api-key-env';
+  apiKeyEnvInput.autocomplete = 'off';
+  apiKeyEnvInput.autocapitalize = 'off';
+  apiKeyEnvInput.spellcheck = false;
+  apiKeyEnvInput.placeholder = 'MAGPIE_API_KEY';
+  apiKeyEnvInput.setAttribute('aria-describedby', 'settings-api-key-env-hint settings-api-key-env-error');
+  const apiKeyEnvClear = el('button', 'small-button secondary', t('settings.apiKeyEnv.clear'));
+  apiKeyEnvClear.type = 'button';
+  apiKeyEnvControls.append(apiKeyEnvInput, apiKeyEnvClear);
+  const apiKeyEnvHint = el('p', 'field-hint', t('settings.apiKeyEnv.hint'));
+  apiKeyEnvHint.id = 'settings-api-key-env-hint';
+  const apiKeyEnvError = el('p', 'field-error');
+  apiKeyEnvError.id = 'settings-api-key-env-error';
+  apiKeyEnvError.hidden = true;
+  apiKeyEnvField.append(apiKeyEnvLabel, apiKeyEnvControls, apiKeyEnvHint, apiKeyEnvError);
+
+  const connectionTestBlock = el('div', 'connection-test-block');
+  const connectionTestBar = el('div', 'connection-test-bar');
+  const keySourceStatus = el('p', 'key-source-status', t('settings.apiKeySource.none'));
+  keySourceStatus.id = 'settings-key-source';
+  keySourceStatus.dataset.source = 'none';
+  const testConnectionButton = el('button', 'small-button', t('settings.test.button'));
+  testConnectionButton.type = 'button';
+  testConnectionButton.id = 'settings-test-connection';
+  connectionTestBar.append(keySourceStatus, testConnectionButton);
+  const testResultCard = el('div', 'connection-test-card');
+  testResultCard.id = 'settings-test-result';
+  testResultCard.hidden = true;
+  testResultCard.setAttribute('role', 'status');
+  testResultCard.setAttribute('aria-live', 'polite');
+  connectionTestBlock.append(connectionTestBar, testResultCard);
 
   const refreshField = el('div', 'field');
   const refreshLabel = el('label', 'field-label');
@@ -2309,6 +2357,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   settingsForm.append(
     baseUrlField,
     apiKeyField,
+    apiKeyEnvField,
+    connectionTestBlock,
     refreshField,
     fontField,
     languageField,
@@ -2392,6 +2442,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   let settingsLoading = false;
   let settingsSaving = false;
   let settingsCreating = false;
+  let settingsTesting = false;
+  let settingsTestSeq = 0;
+  let lastTestReport: ConnectionTestReport | null = null;
+  let lastTestRequestError: string | null = null;
+  /** Observed presence of env var names in the service environment (never their values). */
+  const knownEnvPresence = new Map<string, boolean>();
   let settingsCreateConfirm = false;
   let settingsLoadError: string | null = null;
   let settingsConflict = false;
@@ -2513,6 +2569,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     for (const node of [
       baseUrlError,
       apiKeyError,
+      apiKeyEnvError,
       refreshError,
       fontError,
       languageError,
@@ -2525,6 +2582,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     for (const node of [
       baseUrlInput,
       apiKeyInput,
+      apiKeyEnvInput,
       refreshInput,
       fontNumber,
       fontRange,
@@ -2548,8 +2606,117 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const updateApiKeyIndicator = (): void => {
     const configured = apiKeyInput.value.trim() !== '';
+    const envName = apiKeyEnvInput.value.trim();
     setText(apiKeyStatus, t(configured ? 'config.configured' : 'config.notConfigured'));
     apiKeyClear.disabled = !configured || settingsLoading || settingsSaving || settingsCreating;
+    apiKeyEnvClear.disabled = envName === '' || settingsLoading || settingsSaving || settingsCreating;
+
+    if (envName !== '') {
+      const present = knownEnvPresence.get(envName);
+      if (present === true) {
+        setText(keySourceStatus, t('settings.apiKeySource.env', { name: envName }));
+        keySourceStatus.dataset.source = 'env';
+      } else if (present === false) {
+        if (configured) {
+          setText(keySourceStatus, t('settings.apiKeySource.configFallback', { name: envName }));
+          keySourceStatus.dataset.source = 'config';
+        } else {
+          setText(keySourceStatus, t('settings.apiKeySource.envMissing', { name: envName }));
+          keySourceStatus.dataset.source = 'none';
+        }
+      } else {
+        setText(keySourceStatus, t('settings.apiKeySource.envDraft', { name: envName }));
+        keySourceStatus.dataset.source = 'draft';
+      }
+      return;
+    }
+
+    if (configured) {
+      setText(keySourceStatus, t('settings.apiKeySource.config'));
+      keySourceStatus.dataset.source = 'config';
+    } else {
+      setText(keySourceStatus, t('settings.apiKeySource.none'));
+      keySourceStatus.dataset.source = 'none';
+    }
+  };
+
+  const testKeySourceText = (report: ConnectionTestReport): string => {
+    if (report.keySource === 'env' && report.apiKeyEnv) {
+      return t('settings.test.source.env', { name: report.apiKeyEnv });
+    }
+    if (report.keySource === 'config') {
+      if (report.envMissing && report.apiKeyEnv) {
+        return t('settings.test.source.configFallback', { name: report.apiKeyEnv });
+      }
+      return t('settings.test.source.config');
+    }
+    return t('settings.test.source.none');
+  };
+
+  const renderConnectionTestResult = (): void => {
+    clear(testResultCard);
+    if (settingsTesting) {
+      testResultCard.hidden = false;
+      testResultCard.dataset.tone = 'loading';
+      const line = el('div', 'loading-line');
+      const spinner = el('span', 'spinner');
+      spinner.setAttribute('aria-hidden', 'true');
+      line.append(spinner, el('span', '', t('settings.test.loading')));
+      testResultCard.append(line);
+      return;
+    }
+    if (lastTestRequestError !== null) {
+      testResultCard.hidden = false;
+      testResultCard.dataset.tone = 'error';
+      testResultCard.append(
+        el('p', 'connection-test-title', t('settings.test.requestFailed', { message: lastTestRequestError })),
+      );
+      return;
+    }
+    if (!lastTestReport) {
+      testResultCard.hidden = true;
+      delete testResultCard.dataset.tone;
+      return;
+    }
+    const report = lastTestReport;
+    testResultCard.hidden = false;
+    let tone: 'success' | 'warning' | 'error' = 'error';
+    let titleText = '';
+    if (report.status === 'ok') {
+      tone = 'success';
+      titleText = t('settings.test.ok');
+    } else if (report.status === 'env-missing') {
+      tone = 'warning';
+      titleText = t('settings.test.envMissing', { name: report.apiKeyEnv ?? '' });
+    } else if (report.status === 'auth-failed') {
+      tone = 'error';
+      titleText =
+        report.httpStatus !== undefined
+          ? t('settings.test.authFailedStatus', { status: report.httpStatus })
+          : t('settings.test.authFailed');
+    } else if (report.status === 'timeout') {
+      tone = 'error';
+      titleText = t('settings.test.timeout');
+    } else if (report.status === 'unreachable') {
+      tone = 'error';
+      titleText = t('settings.test.unreachable');
+    } else {
+      tone = 'error';
+      titleText = report.errorKind ? serviceErrorText(report.errorKind) : t('settings.test.upstreamError');
+    }
+    testResultCard.dataset.tone = tone;
+    testResultCard.append(
+      el('p', 'connection-test-title', titleText),
+      el('p', 'connection-test-detail', testKeySourceText(report)),
+    );
+  };
+
+  const resetConnectionTest = (): void => {
+    settingsTestSeq += 1;
+    settingsTesting = false;
+    lastTestReport = null;
+    lastTestRequestError = null;
+    renderConnectionTestResult();
   };
 
   const updateBaseUrlHint = (): void => {
@@ -2956,6 +3123,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const setFormValues = (values: ConfigSettingsValues): void => {
     baseUrlInput.value = values.baseUrl;
     apiKeyInput.value = values.apiKey ?? '';
+    apiKeyEnvInput.value = values.apiKeyEnv ?? '';
     apiKeyInput.type = 'password';
     apiKeyToggle.setAttribute('aria-pressed', 'false');
     setText(apiKeyToggle, t('settings.apiKey.show'));
@@ -2999,9 +3167,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       });
     }
     const keyText = apiKeyInput.value;
+    const keyEnvText = apiKeyEnvInput.value.trim();
     return {
       baseUrl: baseUrlInput.value,
       apiKey: keyText.trim() === '' ? null : keyText,
+      apiKeyEnv: keyEnvText === '' ? null : keyEnvText,
       refreshSeconds: refreshInput.valueAsNumber,
       fontScale: fontNumber.valueAsNumber,
       cardOrder: [...draft.cardOrder],
@@ -3020,6 +3190,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const keyValue = apiKeyInput.value.trim() === '' ? null : apiKeyInput.value;
     if (!parseApiKeyValue(keyValue).ok) {
       issues.push({ field: 'apiKey', message: t('settings.error.apiKey'), focus: apiKeyInput });
+    }
+    const keyEnvValue = apiKeyEnvInput.value.trim() === '' ? null : apiKeyEnvInput.value.trim();
+    if (!parseApiKeyEnvValue(keyEnvValue).ok) {
+      issues.push({ field: 'apiKeyEnv', message: t('settings.error.apiKeyEnv'), focus: apiKeyEnvInput });
     }
     if (!parseRefreshSecondsValue(refreshInput.valueAsNumber).ok) {
       issues.push({
@@ -3156,6 +3330,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const map: Record<FormField, HTMLElement> = {
       baseUrl: baseUrlError,
       apiKey: apiKeyError,
+      apiKeyEnv: apiKeyEnvError,
       refreshSeconds: refreshError,
       fontScale: fontError,
       language: languageError,
@@ -3176,6 +3351,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const invalid: Array<[FormField, HTMLElement]> = [
       ['baseUrl', baseUrlInput],
       ['apiKey', apiKeyInput],
+      ['apiKeyEnv', apiKeyEnvInput],
       ['refreshSeconds', refreshInput],
       ['fontScale', fontNumber],
       ['language', languageSelect],
@@ -3592,6 +3768,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsClose.disabled = busy;
     addMappingButton.disabled = blocked || busy || mappingRows.length >= MAX_PROVIDER_ICONS;
     addThresholdButton.disabled = blocked || busy || thresholdRows.length >= MAX_LOW_QUOTA_THRESHOLDS;
+    testConnectionButton.disabled =
+      settingsLoading ||
+      settingsSaving ||
+      settingsCreating ||
+      settingsTesting ||
+      settingsRaw === null ||
+      settingsLoadError !== null;
+    testConnectionButton.textContent = settingsTesting
+      ? t('settings.test.busy')
+      : t('settings.test.button');
     saveButton.textContent = settingsSaving ? t('settings.save.busy') : t('settings.save');
     settingsModal.setAttribute('aria-busy', blocked || busy ? 'true' : 'false');
     renderOrderList();
@@ -3619,6 +3805,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
     setText(baseUrlLabelText, t('settings.baseUrl'));
     setText(apiKeyLabelText, t('config.apiKey'));
+    setText(apiKeyEnvLabelText, t('settings.apiKeyEnv'));
+    setText(apiKeyEnvHint, t('settings.apiKeyEnv.hint'));
+    setText(apiKeyEnvClear, t('settings.apiKeyEnv.clear'));
+    setText(testConnectionButton, t(settingsTesting ? 'settings.test.busy' : 'settings.test.button'));
     setText(refreshLabelText, t('settings.refresh'));
     setText(fontLabelText, t('config.fontScale'));
     setText(languageLabelText, t('settings.language'));
@@ -3667,6 +3857,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     setText(saveButton, t(settingsSaving ? 'settings.save.busy' : 'settings.save'));
     updateBaseUrlHint();
     updateApiKeyIndicator();
+    renderConnectionTestResult();
     renderOrderList();
     if (settingsOpen) {
       renderSettingsHeader();
@@ -3699,6 +3890,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       (node as HTMLElement & { inert?: boolean }).inert = false;
     }
     apiKeyInput.value = '';
+    apiKeyEnvInput.value = '';
+    knownEnvPresence.clear();
+    resetConnectionTest();
     draft = emptySettingsValues();
     draftRaw = '';
     rawEditor.value = '';
@@ -3758,6 +3952,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       return false;
     }
     settingsRaw = value as unknown as ConfigRawReport;
+    knownEnvPresence.clear();
+    if (typeof value.values.apiKeyEnv === 'string' && value.values.apiKeyEnv !== '') {
+      knownEnvPresence.set(value.values.apiKeyEnv, value.apiKeyEnvPresent === true);
+    }
+    resetConnectionTest();
     settingsBaselineText = value.rawText;
     settingsBaselineRevision = typeof value.revision === 'string' ? value.revision : null;
     // The textarea API normalises CRLF to LF; restore the file's own line ending
@@ -3879,6 +4078,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
     const beforeBase = report.values.baseUrl;
     const beforeKey = report.values.apiKey;
+    const beforeKeyEnv = report.values.apiKeyEnv ?? null;
     settingsSaving = true;
     setActionStatus(t('settings.save.busy'));
     renderSettingsSurface();
@@ -3902,7 +4102,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
 
     const endpointChanged =
-      nextValues.baseUrl !== beforeBase || (nextValues.apiKey ?? null) !== (beforeKey ?? null);
+      nextValues.baseUrl !== beforeBase ||
+      (nextValues.apiKey ?? null) !== (beforeKey ?? null) ||
+      (nextValues.apiKeyEnv ?? null) !== beforeKeyEnv;
     const scale = nextValues.fontScale;
     const seconds = nextValues.refreshSeconds;
     setActionStatus('');
@@ -3963,10 +4165,82 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     void loadSettingsRaw();
   };
 
+  const isConnectionTestReport = (value: unknown): value is ConnectionTestReport => {
+    if (!isRecord(value)) return false;
+    if (typeof value.ok !== 'boolean') return false;
+    if (typeof value.status !== 'string') return false;
+    if (typeof value.endpoint !== 'string') return false;
+    if (value.keySource !== 'env' && value.keySource !== 'config' && value.keySource !== 'none') return false;
+    if (value.apiKeyEnv !== null && typeof value.apiKeyEnv !== 'string') return false;
+    if (typeof value.envMissing !== 'boolean') return false;
+    if (typeof value.message !== 'string') return false;
+    return true;
+  };
+
+  const runConnectionTest = async (): Promise<void> => {
+    if (settingsBusy() || settingsTesting || settingsRaw === null || settingsLoadError !== null) return;
+    const issues: FormIssue[] = [];
+    const endpoint = normaliseBaseUrl(baseUrlInput.value);
+    if (!endpoint.ok) {
+      issues.push({ field: 'baseUrl', message: t('settings.error.baseUrl'), focus: baseUrlInput });
+    }
+    const keyValue = apiKeyInput.value.trim() === '' ? null : apiKeyInput.value;
+    if (!parseApiKeyValue(keyValue).ok) {
+      issues.push({ field: 'apiKey', message: t('settings.error.apiKey'), focus: apiKeyInput });
+    }
+    const keyEnvValue = apiKeyEnvInput.value.trim() === '' ? null : apiKeyEnvInput.value.trim();
+    if (!parseApiKeyEnvValue(keyEnvValue).ok) {
+      issues.push({ field: 'apiKeyEnv', message: t('settings.error.apiKeyEnv'), focus: apiKeyEnvInput });
+    }
+    if (issues.length > 0) {
+      showFormIssues(issues);
+      return;
+    }
+    clearFormErrors();
+
+    const sessionSeq = settingsSessionSeq;
+    const testSeq = ++settingsTestSeq;
+    settingsTesting = true;
+    lastTestReport = null;
+    lastTestRequestError = null;
+    renderConnectionTestResult();
+    renderSettingsControls();
+
+    const answer = await postJson('/config/test', {
+      baseUrl: endpoint.ok ? endpoint.baseUrl : baseUrlInput.value,
+      apiKey: keyValue,
+      apiKeyEnv: keyEnvValue,
+    });
+    if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq || testSeq !== settingsTestSeq) {
+      return;
+    }
+    settingsTesting = false;
+    if (!answer.ok) {
+      lastTestRequestError = answer.message;
+      renderConnectionTestResult();
+      renderSettingsControls();
+      return;
+    }
+    if (!isConnectionTestReport(answer.value)) {
+      lastTestRequestError = t('settings.test.upstreamError');
+      renderConnectionTestResult();
+      renderSettingsControls();
+      return;
+    }
+    lastTestReport = answer.value;
+    if (answer.value.apiKeyEnv !== null) {
+      knownEnvPresence.set(answer.value.apiKeyEnv, !answer.value.envMissing);
+    }
+    updateApiKeyIndicator();
+    renderConnectionTestResult();
+    renderSettingsControls();
+  };
+
   settingsTrigger.addEventListener('click', openSettings);
   settingsClose.addEventListener('click', () => closeSettings());
   cancelButton.addEventListener('click', () => closeSettings());
   saveButton.addEventListener('click', () => void saveSettings());
+  testConnectionButton.addEventListener('click', () => void runConnectionTest());
   rawValidateButton.addEventListener('click', validateRawDraft);
   rawHelpLink.addEventListener('click', (event) => {
     const url = rawHelpLink.href;
@@ -4002,11 +4276,27 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     formEdited = true;
     updateDirtyLabel();
     updateBaseUrlHint();
+    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
   });
   apiKeyInput.addEventListener('input', () => {
     formEdited = true;
     updateDirtyLabel();
     updateApiKeyIndicator();
+    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
+  });
+  apiKeyEnvInput.addEventListener('input', () => {
+    formEdited = true;
+    updateDirtyLabel();
+    updateApiKeyIndicator();
+    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
+  });
+  apiKeyEnvClear.addEventListener('click', () => {
+    apiKeyEnvInput.value = '';
+    formEdited = true;
+    updateDirtyLabel();
+    updateApiKeyIndicator();
+    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
+    apiKeyEnvInput.focus();
   });
   apiKeyToggle.addEventListener('click', () => {
     const show = apiKeyInput.type === 'password';
