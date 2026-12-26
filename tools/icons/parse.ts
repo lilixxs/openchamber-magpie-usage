@@ -424,6 +424,54 @@ const readConstRhs = (tokens: readonly Token[], eqIndex: number): ConstRhs => {
   return { kind: 'skip', next: eqIndex + 1 };
 };
 
+const scanConstDeclaration = (
+  tokens: readonly Token[],
+  constIndex: number,
+  limit: number,
+  record: (name: string, eqIndex: number) => number,
+): number => {
+  if (constIndex + 1 >= limit) return constIndex;
+  const next = tokens[constIndex + 1];
+  if (!next) return constIndex;
+  if (next.kind === 'ident') {
+    let j = constIndex + 2;
+    if (j < limit && tokens[j]?.kind === 'ident') j += 1; // `const X string = "..."`.
+    if (j < limit && tokens[j]?.value === '=') {
+      record(next.value, j);
+    }
+    return constIndex;
+  }
+  if (next.kind === 'punct' && next.value === '(') {
+    let j = constIndex + 2;
+    let parenDepth = 0;
+    while (j < limit) {
+      const cur = tokens[j]!;
+      if (cur.kind === 'punct' && cur.value === '(') {
+        parenDepth += 1;
+        j += 1;
+        continue;
+      }
+      if (cur.kind === 'punct' && cur.value === ')') {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+        j += 1;
+        continue;
+      }
+      if (parenDepth === 0 && cur.kind === 'ident') {
+        let k = j + 1;
+        if (k < limit && tokens[k]?.kind === 'ident') k += 1;
+        if (k < limit && tokens[k]?.value === '=') {
+          j = record(cur.value, k);
+          continue;
+        }
+      }
+      j += 1;
+    }
+    return j;
+  }
+  return constIndex;
+};
+
 /**
  * Package-level string constants: `const X = "..."`, entries of `const (...)`
  * blocks, and constant aliases (`const X = Y` / `const X = pkg.Y`). Function-
@@ -477,44 +525,9 @@ export const parseStringConstants = (
       }
       if (braceDepth !== 0) continue;
       if (token.kind !== 'ident' || token.value !== 'const') continue;
-      const next = tokens[i + 1];
-      if (!next) continue;
-      if (next.kind === 'ident') {
-        let j = i + 2;
-        if (tokens[j]?.kind === 'ident') j += 1; // `const X string = "..."`.
-        if (tokens[j]?.value === '=') {
-          recordConst(tokens, next.value, j, pkg);
-        }
-        continue;
-      }
-      if (next.kind === 'punct' && next.value === '(') {
-        let j = i + 2;
-        let parenDepth = 0;
-        while (j < tokens.length) {
-          const cur = tokens[j]!;
-          if (cur.kind === 'punct' && cur.value === '(') {
-            parenDepth += 1;
-            j += 1;
-            continue;
-          }
-          if (cur.kind === 'punct' && cur.value === ')') {
-            if (parenDepth === 0) break;
-            parenDepth -= 1;
-            j += 1;
-            continue;
-          }
-          if (parenDepth === 0 && cur.kind === 'ident') {
-            let k = j + 1;
-            if (tokens[k]?.kind === 'ident') k += 1;
-            if (tokens[k]?.value === '=') {
-              j = recordConst(tokens, cur.value, k, pkg);
-              continue;
-            }
-          }
-          j += 1;
-        }
-        i = j;
-      }
+      i = scanConstDeclaration(tokens, i, tokens.length, (name, eqIndex) =>
+        recordConst(tokens, name, eqIndex, pkg),
+      );
     }
   }
 
@@ -637,14 +650,11 @@ const isAgentType = (typeTokens: readonly Token[]): boolean => {
   );
 };
 
-const parseFuncParams = (
+const splitTopLevelCommaGroups = (
   tokens: readonly Token[],
   openParen: number,
   closeParen: number,
-): { params: Map<string, string>; paramList: FuncParam[]; agentParams: Set<string> } => {
-  const params = new Map<string, string>();
-  const paramList: FuncParam[] = [];
-  const agentParams = new Set<string>();
+): Token[][] => {
   const groups: Token[][] = [];
   let current: Token[] = [];
   let depth = 0;
@@ -668,6 +678,18 @@ const parseFuncParams = (
     current.push(token);
   }
   if (current.length > 0) groups.push(current);
+  return groups;
+};
+
+const parseFuncParams = (
+  tokens: readonly Token[],
+  openParen: number,
+  closeParen: number,
+): { params: Map<string, string>; paramList: FuncParam[]; agentParams: Set<string> } => {
+  const params = new Map<string, string>();
+  const paramList: FuncParam[] = [];
+  const agentParams = new Set<string>();
+  const groups = splitTopLevelCommaGroups(tokens, openParen, closeParen);
 
   const pending: string[] = [];
   let nextIndex = 0;
@@ -998,24 +1020,6 @@ const resolveEnclosingParamType = (
   return matchedType;
 };
 
-const findInnermostFuncScope = (
-  scopes: readonly FuncScope[],
-  tokenIndex: number,
-): FuncScope | undefined => {
-  let matched: FuncScope | undefined;
-  let smallestSpan = Number.POSITIVE_INFINITY;
-  for (const scope of scopes) {
-    if (scope.start < tokenIndex && tokenIndex < scope.end) {
-      const span = scope.end - scope.start;
-      if (span < smallestSpan) {
-        smallestSpan = span;
-        matched = scope;
-      }
-    }
-  }
-  return matched;
-};
-
 /**
  * Collect local string `const` declarations visible at `targetIndex` within
  * its innermost enclosing function body (`scope`), respecting lexical `{...}`
@@ -1063,44 +1067,7 @@ const resolveLocalStringConstants = (
       }
     }
     if (token.kind !== 'ident' || token.value !== 'const') continue;
-    const next = tokens[i + 1];
-    if (!next) continue;
-    if (next.kind === 'ident') {
-      let j = i + 2;
-      if (tokens[j]?.kind === 'ident') j += 1; // `const x string = "..."`.
-      if (tokens[j]?.value === '=') {
-        recordLocalConst(next.value, j);
-      }
-      continue;
-    }
-    if (next.kind === 'punct' && next.value === '(') {
-      let j = i + 2;
-      let parenDepth = 0;
-      while (j < targetIndex) {
-        const cur = tokens[j]!;
-        if (cur.kind === 'punct' && cur.value === '(') {
-          parenDepth += 1;
-          j += 1;
-          continue;
-        }
-        if (cur.kind === 'punct' && cur.value === ')') {
-          if (parenDepth === 0) break;
-          parenDepth -= 1;
-          j += 1;
-          continue;
-        }
-        if (parenDepth === 0 && cur.kind === 'ident') {
-          let k = j + 1;
-          if (tokens[k]?.kind === 'ident') k += 1;
-          if (tokens[k]?.value === '=') {
-            j = recordLocalConst(cur.value, k);
-            continue;
-          }
-        }
-        j += 1;
-      }
-      i = j;
-    }
+    i = scanConstDeclaration(tokens, i, targetIndex, recordLocalConst);
   }
 
   let hasLocal = false;
@@ -1139,37 +1106,6 @@ type FactoryValueSource =
 type FactoryBinding = {
   id: FactoryValueSource;
   icon: FactoryValueSource;
-};
-
-const splitCallArgs = (
-  tokens: readonly Token[],
-  openParen: number,
-  closeParen: number,
-): Token[][] => {
-  const args: Token[][] = [];
-  let current: Token[] = [];
-  let depth = 0;
-  for (let i = openParen + 1; i < closeParen; i += 1) {
-    const token = tokens[i]!;
-    if (isOpen(token)) {
-      depth += 1;
-      current.push(token);
-      continue;
-    }
-    if (isClose(token)) {
-      depth -= 1;
-      current.push(token);
-      continue;
-    }
-    if (depth === 0 && token.kind === 'punct' && token.value === ',') {
-      args.push(current);
-      current = [];
-      continue;
-    }
-    current.push(token);
-  }
-  if (current.length > 0) args.push(current);
-  return args;
 };
 
 const resolveStaticExprString = (
@@ -1341,7 +1277,7 @@ const collectFactoryBindings = (
         if (!calleeBinding) continue;
         const closeParen = findMatchingClose(tokens, i + 1);
         if (closeParen === -1 || closeParen > scope.end) continue;
-        const args = splitCallArgs(tokens, i + 1, closeParen);
+        const args = splitTopLevelCommaGroups(tokens, i + 1, closeParen);
         const idSource = resolveForwardedSource(calleeBinding.id, args, stringParams, constants);
         const iconSource = resolveForwardedSource(calleeBinding.icon, args, stringParams, constants);
         if (!idSource || !iconSource) continue;
@@ -1549,7 +1485,7 @@ const parseAgentSourcesInternal = (
 
       let scopedConstants = constants;
       if (idField?.kind === 'ident' || iconField?.kind === 'ident') {
-        const enclosing = findInnermostFuncScope(funcScopes, i);
+        const enclosing = resolveEnclosingScope(funcScopes, i);
         if (enclosing) {
           scopedConstants = resolveLocalStringConstants(tokens, enclosing, i, constants);
         }
@@ -1594,7 +1530,7 @@ const parseAgentSourcesInternal = (
         if (!binding) continue;
         const closeParen = findMatchingClose(tokens, i + 1);
         if (closeParen === -1) continue;
-        const args = splitCallArgs(tokens, i + 1, closeParen);
+        const args = splitTopLevelCommaGroups(tokens, i + 1, closeParen);
 
         const idValue =
           binding.id.kind === 'fixed'
