@@ -50,6 +50,8 @@
   "quota.unnamed": "未命名卡片",
   "quota.unlimited": "无限",
   "quota.left": "剩余 {percent}",
+  "quota.low": "低配额",
+  "quota.lowValueText": "剩余 {percent}，低配额",
   "quota.remaining": "剩余 {amount}{unit}",
   "quota.resets": "{relative}后重置 · {when}",
   "quota.runsOut": "{relative}后耗尽 · {when}{left}",

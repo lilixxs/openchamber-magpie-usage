@@ -80,6 +80,8 @@
   "quota.unnamed": "بطاقة بلا اسم",
   "quota.unlimited": "غير محدود",
   "quota.left": "{percent} متبقٍ",
+  "quota.low": "منخفض",
+  "quota.lowValueText": "{percent} متبقٍ، منخفض",
   "quota.remaining": "متبقٍ {amount}{unit}",
   "quota.resets": "يُعاد الضبط {relative} · {when}",
   "quota.runsOut": "ينتهي {relative} · {when}{left}",

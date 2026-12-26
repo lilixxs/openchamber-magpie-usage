@@ -83,6 +83,11 @@ describe('the API key stays inside the service process, out of /config, /v1/magp
     const quotas = await call(service.url, '/v1/magpie/quotas?kept=1');
     expect(quotas.body.includes(SENTINEL)).toBe(false);
 
+    const snapshot = await call(service.url, '/v1/magpie/snapshot?period=today&kept=1');
+    expect(snapshot.status).toBe(200);
+    expect(snapshot.body.includes(SENTINEL)).toBe(false);
+    expect(JSON.parse(snapshot.body).config.apiKeyConfigured).toBe(true);
+
     expect(captured.join('\n').includes(SENTINEL)).toBe(false);
 
     for (const bundle of ['panel/main.js', 'service/main.js']) {

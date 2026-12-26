@@ -30,6 +30,7 @@ import {
   cardOrderKeys,
   isLoopbackHostname,
   isPeriod,
+  isServiceError,
   isServiceErrorBody,
   normaliseBaseUrl,
   parseApiKeyValue,
@@ -44,6 +45,7 @@ import {
   type QuotaCard,
   type QuotaReport,
   type QuotaWindow,
+  type ServiceErrorBody,
   type ServiceErrorKind,
   type UsageBucket,
   type UsageReport,
@@ -441,7 +443,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const next = Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, Math.round(safe)));
     const changed = next !== activeFontScale;
     activeFontScale = next;
-    document.documentElement.style.fontSize = `${(14 * next) / 100}px`;
+    document.documentElement.style.fontSize = `${(87.5 * next) / 100}%`;
     if (changed && state.usage) renderUsage();
   };
 
@@ -615,7 +617,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   type Fetched =
     | { ok: true; value: unknown }
-    | { ok: false; message: string; kind?: ServiceErrorKind };
+    | { ok: false; message: string; kind?: ServiceErrorKind; status?: number };
+
+  const formatServiceError = (error: ServiceErrorBody['error']): string => {
+    const suffix = error.status === undefined ? '' : ` (HTTP ${error.status})`;
+    return `${serviceErrorText(error.kind)}${suffix}`;
+  };
 
   const fetchJson = async (path: string, query?: Record<string, string>): Promise<Fetched> => {
     let result: { status: number; body: string };
@@ -629,19 +636,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     try {
       parsed = JSON.parse(result.body);
     } catch {
-      return { ok: false, message: t('error.http.notJson', { status: result.status }) };
+      return { ok: false, status: result.status, message: t('error.http.notJson', { status: result.status }) };
     }
 
     if (result.status !== 200) {
       if (isServiceErrorBody(parsed)) {
-        const suffix = parsed.error.status === undefined ? '' : ` (HTTP ${parsed.error.status})`;
         return {
           ok: false,
+          status: result.status,
           kind: parsed.error.kind,
-          message: `${serviceErrorText(parsed.error.kind)}${suffix}`,
+          message: formatServiceError(parsed.error),
         };
       }
-      return { ok: false, message: t('error.http.status', { status: result.status }) };
+      return { ok: false, status: result.status, message: t('error.http.status', { status: result.status }) };
     }
 
     return { ok: true, value: parsed };
@@ -697,18 +704,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     void syncLocale();
   };
 
-  /**
-   * Reads `/config`. Answers `true` only when a fresh report landed; a failed
-   * read keeps the last good report and says so in the banner.
-   */
-  const loadConfig = async (): Promise<boolean> => {
-    const answer = await fetchJson('/config');
-    if (disposed) return false;
-    if (!answer.ok) {
-      noteConfigLoadFailure(answer.message);
-      return false;
-    }
-    const value = answer.value;
+  const applyConfigReport = (value: unknown): boolean => {
     if (!isRecord(value) || typeof value.configPath !== 'string' || typeof value.baseUrl !== 'string') {
       noteConfigLoadFailure(t('error.shape.config'));
       return false;
@@ -732,22 +728,56 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return true;
   };
 
-  const loadUsage = async (): Promise<void> => {
-    const answer = await fetchJson('/v1/magpie/usage', { period: state.period });
-    if (disposed) return;
+  /**
+   * Reads `/config`. Answers `true` only when a fresh report landed; a failed
+   * read keeps the last good report and says so in the banner.
+   */
+  const loadConfig = async (): Promise<boolean> => {
+    const answer = await fetchJson('/config');
+    if (disposed) return false;
     if (!answer.ok) {
-      state.usage = null;
-      renderUsageError(answer.message);
-      return;
+      noteConfigLoadFailure(answer.message);
+      return false;
     }
-    const value = answer.value;
+    return applyConfigReport(answer.value);
+  };
+
+  const applyUsageFailure = (message: string): void => {
+    state.usage = null;
+    renderUsageError(message);
+  };
+
+  const applyUsageReport = (value: unknown): void => {
     if (!isRecord(value) || !isRecord(value.totals) || !Array.isArray(value.series)) {
-      state.usage = null;
-      renderUsageError(t('error.shape.usage'));
+      applyUsageFailure(t('error.shape.usage'));
       return;
     }
     state.usage = value as unknown as UsageReport;
     renderUsage();
+  };
+
+  const loadUsage = async (): Promise<void> => {
+    const answer = await fetchJson('/v1/magpie/usage', { period: state.period });
+    if (disposed) return;
+    if (!answer.ok) {
+      applyUsageFailure(answer.message);
+      return;
+    }
+    applyUsageReport(answer.value);
+  };
+
+  const applyQuotaFailure = (message: string): void => {
+    state.quotas = null;
+    renderQuotaError(message);
+  };
+
+  const applyQuotaReport = (value: unknown): void => {
+    if (!isRecord(value) || !Array.isArray(value.cards)) {
+      applyQuotaFailure(t('error.shape.quotas'));
+      return;
+    }
+    state.quotas = value as unknown as QuotaReport;
+    renderQuotas();
   };
 
   const loadQuotas = async (manual: boolean): Promise<void> => {
@@ -755,18 +785,78 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const answer = await fetchJson('/v1/magpie/quotas', query);
     if (disposed) return;
     if (!answer.ok) {
-      state.quotas = null;
-      renderQuotaError(answer.message);
+      applyQuotaFailure(answer.message);
       return;
     }
+    applyQuotaReport(answer.value);
+  };
+
+  const applySnapshotSection = (
+    section: unknown,
+    applyValue: (value: unknown) => void,
+    applyFailure: (message: string) => void,
+    shapeError: string,
+  ): void => {
+    if (!isRecord(section) || typeof section.ok !== 'boolean') {
+      applyFailure(shapeError);
+      return;
+    }
+    if (section.ok) {
+      applyValue(section.value);
+      return;
+    }
+    if (isServiceError(section.error)) {
+      applyFailure(formatServiceError(section.error));
+      return;
+    }
+    applyFailure(shapeError);
+  };
+
+  const loadSnapshot = async (options: { manual: boolean; runInit: boolean }): Promise<void> => {
+    const { manual, runInit } = options;
+    const query: Record<string, string> = {
+      period: state.period,
+      ...(manual ? { refresh: '1' } : { kept: '1' }),
+    };
+    const answer = await fetchJson('/v1/magpie/snapshot', query);
+    if (disposed) return;
+
+    if (!answer.ok) {
+      // Older service builds do not serve `/v1/magpie/snapshot`; fall back
+      // cleanly to the three individual routes.
+      if (answer.status === 404) {
+        await loadConfig();
+        if (disposed) return;
+        if (runInit && initState === 'idle') {
+          await initializeConfig();
+          if (disposed) return;
+        }
+        await loadUsage();
+        if (disposed) return;
+        await loadQuotas(manual);
+        return;
+      }
+      noteConfigLoadFailure(answer.message);
+      applyUsageFailure(answer.message);
+      applyQuotaFailure(answer.message);
+      return;
+    }
+
     const value = answer.value;
-    if (!isRecord(value) || !Array.isArray(value.cards)) {
-      state.quotas = null;
-      renderQuotaError(t('error.shape.quotas'));
+    if (!isRecord(value)) {
+      noteConfigLoadFailure(t('error.shape.config'));
+      applyUsageFailure(t('error.shape.usage'));
+      applyQuotaFailure(t('error.shape.quotas'));
       return;
     }
-    state.quotas = value as unknown as QuotaReport;
-    renderQuotas();
+
+    applyConfigReport(value.config);
+    if (runInit && initState === 'idle') {
+      await initializeConfig();
+      if (disposed) return;
+    }
+    applySnapshotSection(value.usage, applyUsageReport, applyUsageFailure, t('error.shape.usage'));
+    applySnapshotSection(value.quotas, applyQuotaReport, applyQuotaFailure, t('error.shape.quotas'));
   };
 
   /**
@@ -1266,8 +1356,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   };
 
   /**
-   * Updates the `data-low` indicator on already-rendered quota bars after a
-   * `/config` read, without rebuilding the list or disturbing focus/open state.
+   * Updates the low-quota indicators (`data-low`, badge, and progressbar ARIA)
+   * on already-rendered quota windows after a `/config` read, without
+   * rebuilding the list or disturbing focus/open state.
    */
   const refreshLowQuotaIndicators = (): void => {
     if (state.dragging) return;
@@ -1277,13 +1368,36 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         provider === '' ? null : provider,
         state.config?.lowQuotaThresholds,
       );
-      for (const fill of cardNode.querySelectorAll<HTMLElement>('.q-fill')) {
+      for (const win of cardNode.querySelectorAll<HTMLElement>('.q-win')) {
+        const fill = win.querySelector<HTMLElement>('.q-fill');
+        if (!fill) continue;
         const rawLeft = fill.dataset.left;
         const left = rawLeft === undefined || rawLeft === '' ? null : Number(rawLeft);
-        if (left !== null && Number.isFinite(left) && left <= threshold) {
+        const low = left !== null && Number.isFinite(left) && left <= threshold;
+        if (low) {
           fill.dataset.low = 'true';
         } else {
           delete fill.dataset.low;
+        }
+        const fig = win.querySelector<HTMLElement>('.q-win-fig');
+        if (fig) {
+          if (low) fig.dataset.low = 'true';
+          else delete fig.dataset.low;
+        }
+        const head = win.querySelector<HTMLElement>('.q-win-head');
+        const badge = head?.querySelector<HTMLElement>('.q-win-low') ?? null;
+        if (low) {
+          if (!badge && head) head.append(el('span', 'q-win-low', t('quota.low')));
+        } else if (badge) {
+          badge.remove();
+        }
+        const track = win.querySelector<HTMLElement>('.q-track');
+        if (track && left !== null && Number.isFinite(left)) {
+          if (low) {
+            track.setAttribute('aria-valuetext', t('quota.lowValueText', { percent: formatPercent(left / 100) }));
+          } else {
+            track.removeAttribute('aria-valuetext');
+          }
         }
       }
     }
@@ -1308,20 +1422,34 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     head.append(el('span', 'q-win-name', short));
 
     const left = quotaLeftPercent(window);
+    const low = left !== null && left <= lowThreshold;
     if (window.unlimited) head.append(el('span', 'q-win-fig', t('quota.unlimited')));
     else if (left !== null) {
-      head.append(el('span', 'q-win-fig', t('quota.left', { percent: formatPercent(left / 100) })));
+      const fig = el('span', 'q-win-fig', t('quota.left', { percent: formatPercent(left / 100) }));
+      if (low) fig.dataset.low = 'true';
+      head.append(fig);
+      if (low) head.append(el('span', 'q-win-low', t('quota.low')));
     }
     node.append(head);
 
     if (!window.unlimited) {
       const track = el('div', 'q-track');
+      track.setAttribute('role', 'progressbar');
+      track.setAttribute('aria-valuemin', '0');
+      track.setAttribute('aria-valuemax', '100');
+      track.setAttribute('aria-label', short);
+      if (left !== null) {
+        track.setAttribute('aria-valuenow', String(Math.round(left)));
+        if (low) {
+          track.setAttribute('aria-valuetext', t('quota.lowValueText', { percent: formatPercent(left / 100) }));
+        }
+      }
       const fill = el('div', 'q-fill');
       // The bar fills to what is left, not to what is spent.
       fill.style.width = `${left ?? 0}%`;
       if (left !== null) {
         fill.dataset.left = String(left);
-        if (left <= lowThreshold) fill.dataset.low = 'true';
+        if (low) fill.dataset.low = 'true';
       }
       track.append(fill);
       node.append(track);
@@ -1438,6 +1566,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (card.plan) summary.append(el('span', 'quo-plan', card.plan));
     summary.append(el('span', 'quo-fig', summaryFigure(card, balance)));
     const chevron = el('span', 'quo-chev');
+    chevron.setAttribute('aria-hidden', 'true');
     summary.append(chevron);
 
     const applyOpen = (next: boolean): void => {
@@ -1544,6 +1673,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (!anchor) return;
     if (clamped < index) quotaList.insertBefore(node, anchor);
     else quotaList.insertBefore(node, anchor.nextSibling);
+    node.querySelector<HTMLButtonElement>('.quo-logo')?.focus();
     state.order = domOrder();
     announce(t('quota.moved', { name, position: clamped + 1, total: nodes.length }));
     void commitOrder(state.order);
@@ -1639,6 +1769,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     // The next paint happens on drop.
     if (state.dragging) return;
 
+    const active = document.activeElement;
+    let savedFocus: { key: string; selector: '.quo-logo' | '.quo-summary' } | null = null;
+    if (active instanceof HTMLElement && quotaList.contains(active)) {
+      const focusedCard = active.closest<HTMLElement>('.quo-card[data-key]');
+      const key = focusedCard?.dataset.key ?? '';
+      if (key !== '') {
+        savedFocus = {
+          key,
+          selector: active.closest('.quo-summary') ? '.quo-summary' : '.quo-logo',
+        };
+      }
+    }
+
     clear(quotaList);
     const ordered = applyCardOrder(report.cards, state.order);
 
@@ -1651,6 +1794,15 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       }
       bodySeq = 0;
       for (const entry of ordered) quotaList.append(buildQuotaCard(entry));
+    }
+
+    if (savedFocus !== null) {
+      const matchingCard = cardNodes().find((node) => node.dataset.key === savedFocus.key);
+      const target =
+        matchingCard?.querySelector<HTMLElement>(savedFocus.selector) ??
+        matchingCard?.querySelector<HTMLElement>('.quo-logo') ??
+        quotaList.querySelector<HTMLElement>('.quo-logo');
+      target?.focus({ preventScroll: true });
     }
 
     renderQuotaStamp(report);
@@ -1685,12 +1837,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (state.busy || disposed) return;
     setBusy(true);
     try {
-      if (mode !== 'period') {
-        await loadConfig();
-        await initializeConfig();
+      if (mode === 'period') {
+        await loadUsage();
+      } else {
+        await loadSnapshot({ manual: mode === 'manual', runInit: true });
       }
-      await loadUsage();
-      if (mode !== 'period') await loadQuotas(mode === 'manual');
     } finally {
       setBusy(false);
     }
@@ -2293,7 +2444,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
   };
 
-  const orderCardName = (key: string): string => {
+  const orderCardNameMap = (cards: QuotaCard[]): Map<string, string> => {
+    const names = new Map<string, string>();
+    if (cards.length === 0) return names;
+    const keys = cardOrderKeys(cards);
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index];
+      const card = cards[index];
+      if (key === undefined || !card) continue;
+      names.set(key, card.name !== '' ? card.name : t('quota.unnamed'));
+    }
+    return names;
+  };
+
+  const orderCardName = (key: string, nameMap?: Map<string, string>): string => {
+    if (nameMap) return nameMap.get(key) ?? decodeOrderKey(key);
     const cards = state.quotas?.cards ?? [];
     if (cards.length === 0) return decodeOrderKey(key);
     const index = cardOrderKeys(cards).indexOf(key);
@@ -2574,10 +2739,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     populateOrderButton.disabled = settingsBusy() || cards.length === 0;
     clearOrderButton.disabled = settingsBusy() || order.length === 0;
 
+    const nameMap = order.length > 0 && cards.length > 0 ? orderCardNameMap(cards) : null;
+    const resolvedNames = order.map((key) => nameMap?.get(key) ?? decodeOrderKey(key));
     const signature = JSON.stringify([
       activeLocale,
       order,
-      order.map((key) => orderCardName(key)),
+      resolvedNames,
       settingsBusy(),
       cards.length,
     ]);
@@ -2590,7 +2757,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       item.dataset.key = key;
       item.append(el('span', 'order-index', String(index + 1).padStart(2, '0')));
       const copy = el('div', 'order-copy');
-      copy.append(el('span', 'order-name', orderCardName(key)), el('code', 'order-key', key));
+      copy.append(
+        el('span', 'order-name', resolvedNames[index] ?? decodeOrderKey(key)),
+        el('code', 'order-key', key),
+      );
       const actions = el('div', 'order-actions');
       const action = (
         kind: 'up' | 'down' | 'remove',
@@ -3591,13 +3761,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     state.order = [...nextValues.cardOrder];
     state.orderError = null;
     updateOrderNote();
-    await loadConfig();
+    const needsDataRefresh = endpointChanged || state.usage === null || state.quotas === null;
+    if (!needsDataRefresh) {
+      await loadConfig();
+      if (disposed) return;
+      if (state.quotas) renderQuotas();
+      showToast(t('settings.saved', { scale, seconds }));
+      return;
+    }
+    await loadSnapshot({ manual: true, runInit: false });
     if (disposed) return;
-    if (state.quotas) renderQuotas();
     showToast(t('settings.saved', { scale, seconds }));
-    await loadUsage();
-    if (disposed) return;
-    await loadQuotas(endpointChanged);
   };
 
   const openSettings = (): void => {
@@ -3795,7 +3969,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (event.key !== 'Tab') return;
     const focusable = [
       ...settingsModal.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        'a[href]:not([tabindex="-1"]), button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
       ),
     ].filter((node) => node.closest('[hidden]') === null && node.closest('[inert]') === null);
     if (focusable.length === 0) {

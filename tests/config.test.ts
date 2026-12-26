@@ -1,4 +1,17 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { readConfig, readConfigFile } from '../src/service/config.ts';
 
 import {
   DEFAULT_BASE_URL,
@@ -739,5 +752,156 @@ describe('parseLowQuotaThresholds', () => {
     expect(parsed['constructor']).toBe(5);
     expect(parsed['plain']).toBe(10);
     expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
+  });
+});
+
+describe('readConfig stat cache', () => {
+  const dirs: string[] = [];
+  const makeDir = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'magpie-config-cache-'));
+    dirs.push(dir);
+    return dir;
+  };
+
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('reuses the cached ServiceConfig when file stat metadata is unchanged', async () => {
+    const dir = makeDir();
+    const path = join(dir, 'config.jsonc');
+    const text = JSON.stringify({ baseUrl: 'https://magpie.example.com', refreshSeconds: 90 });
+    writeFileSync(path, text, 'utf8');
+
+    const first = await readConfig(path);
+    const second = await readConfig(path);
+
+    expect(second.config).toBe(first.config);
+    expect(second.config.baseUrl).toBe('https://magpie.example.com');
+    expect(second.config.refreshSeconds).toBe(90);
+
+    // readConfigFile remains uncached and always reads raw bytes.
+    const raw = await readConfigFile(path);
+    expect(raw).toEqual({ kind: 'ok', text });
+  });
+
+  test('reloads immediately after an in-place edit or atomic rename', async () => {
+    const dir = makeDir();
+    const path = join(dir, 'config.jsonc');
+    writeFileSync(path, JSON.stringify({ baseUrl: 'https://aaa.example.com', refreshSeconds: 30 }), 'utf8');
+
+    const first = await readConfig(path);
+    expect(first.config.baseUrl).toBe('https://aaa.example.com');
+
+    // In-place edit (different size and mtime).
+    writeFileSync(
+      path,
+      JSON.stringify({ baseUrl: 'https://edited.example.com', refreshSeconds: 45, fontScale: 120 }),
+      'utf8',
+    );
+    const afterInPlace = await readConfig(path);
+    expect(afterInPlace.config).not.toBe(first.config);
+    expect(afterInPlace.config.baseUrl).toBe('https://edited.example.com');
+    expect(afterInPlace.config.refreshSeconds).toBe(45);
+
+    // Atomic rename with the exact same byte length (new inode invalidates the cache).
+    const sameLength = JSON.stringify({
+      baseUrl: 'https://rename.example.com',
+      refreshSeconds: 55,
+      fontScale: 120,
+    });
+    const temp = join(dir, 'config.jsonc.tmp');
+    writeFileSync(temp, sameLength, 'utf8');
+    renameSync(temp, path);
+
+    const afterRename = await readConfig(path);
+    expect(afterRename.config).not.toBe(afterInPlace.config);
+    expect(afterRename.config.baseUrl).toBe('https://rename.example.com');
+    expect(afterRename.config.refreshSeconds).toBe(55);
+  });
+
+  test('bypasses the cache and evicts prior entries for missing, symlink, directory, and unreadable paths', async () => {
+    const dir = makeDir();
+    const path = join(dir, 'config.jsonc');
+
+    // Warm the cache with a regular file.
+    writeFileSync(path, JSON.stringify({ baseUrl: 'https://cached.example.com' }), 'utf8');
+    const cached = await readConfig(path);
+    expect(cached.config.baseUrl).toBe('https://cached.example.com');
+
+    // Missing file (ENOENT) evicts the cached entry.
+    rmSync(path);
+    const missing = await readConfig(path);
+    expect(missing.config.validity).toBe('missing');
+    expect(missing.config.present).toBe(false);
+
+    // Re-creating the file reparses instead of returning the evicted entry.
+    writeFileSync(path, JSON.stringify({ baseUrl: 'https://cached.example.com' }), 'utf8');
+    const recreated = await readConfig(path);
+    expect(recreated.config).not.toBe(cached.config);
+
+    // Symlink bypasses cache and evicts the prior entry.
+    if (process.platform !== 'win32') {
+      const target = join(dir, 'target.jsonc');
+      writeFileSync(target, JSON.stringify({ baseUrl: 'https://target.example.com' }), 'utf8');
+      rmSync(path);
+      symlinkSync(target, path);
+      const fromLink = await readConfig(path);
+      expect(fromLink.config.validity).toBe('unreadable');
+      expect(fromLink.config.issue?.message).toContain('not a regular file');
+      rmSync(path);
+    }
+
+    // Directory bypasses cache and evicts the prior entry.
+    writeFileSync(path, JSON.stringify({ baseUrl: 'https://before-dir.example.com' }), 'utf8');
+    const beforeDir = await readConfig(path);
+    rmSync(path);
+    mkdirSync(path);
+    const fromDir = await readConfig(path);
+    expect(fromDir.config.validity).toBe('unreadable');
+    expect(fromDir.config.issue?.message).toContain('not a regular file');
+    rmSync(path, { recursive: true, force: true });
+
+    writeFileSync(path, JSON.stringify({ baseUrl: 'https://before-dir.example.com' }), 'utf8');
+    const afterDir = await readConfig(path);
+    expect(afterDir.config).not.toBe(beforeDir.config);
+
+    // Unreadable regular file bypasses cache and evicts the prior entry.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      chmodSync(path, 0o000);
+      try {
+        const unreadableRead = await readConfig(path);
+        expect(unreadableRead.config.validity).toBe('unreadable');
+        expect(unreadableRead.config.issue?.kind).toBe('unreadable');
+      } finally {
+        chmodSync(path, 0o600);
+      }
+      const restored = await readConfig(path);
+      expect(restored.config).not.toBe(afterDir.config);
+      expect(restored.config.baseUrl).toBe('https://before-dir.example.com');
+    }
+  });
+
+  test('evicts the oldest entries once the cache exceeds its capacity cap', async () => {
+    const dir = makeDir();
+    const paths = Array.from({ length: 65 }, (_, index) => {
+      const file = join(dir, `config-${index}.jsonc`);
+      writeFileSync(file, JSON.stringify({ baseUrl: `https://host-${index}.example.com` }), 'utf8');
+      return file;
+    });
+
+    const first0 = await readConfig(paths[0]!);
+    let last64 = first0;
+    for (let index = 1; index < paths.length; index += 1) {
+      last64 = await readConfig(paths[index]!);
+    }
+
+    // Entry 64 is still warm; entry 0 was evicted by the 64-path cap.
+    const hit64 = await readConfig(paths[64]!);
+    expect(hit64.config).toBe(last64.config);
+
+    const miss0 = await readConfig(paths[0]!);
+    expect(miss0.config).not.toBe(first0.config);
+    expect(miss0.config).toEqual(first0.config);
   });
 });

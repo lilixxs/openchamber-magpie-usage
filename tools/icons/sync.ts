@@ -16,11 +16,11 @@ import {
   iconFileCandidates,
   mergeProviderIcons,
   parseAccountCardIcons,
-  parseAgentIcons,
   parseGoogleAppIcons,
   parseMarketIcons,
   parseMoreIcons,
   parseMovedCardIcons,
+  parsePackageAgentIcons,
   parsePresetIcons,
   parseStringConstants,
   type IconPair,
@@ -55,6 +55,12 @@ export const PANEL_BUNDLE = 'panel/main.js';
 export const PROVIDER_ICONS_JS = 'internal/gui/assets/providericons.js';
 /** Bundler runs are bounded; a timeout kills the whole child tree first. */
 export const BUILD_TIMEOUT_MS = 120_000;
+/** Upper bound for gunzipped codeload tarballs in memory. */
+export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+/** Upper bound on tar headers processed per archive. */
+export const MAX_TAR_ENTRIES = 10_000;
+/** Upper bound on a single tar entry's payload size. */
+export const MAX_TAR_ENTRY_BYTES = 8 * 1024 * 1024;
 
 /**
  * Assets the panel needs even when no upstream source names them: the two card
@@ -130,6 +136,8 @@ export type SyncOptions = {
   buildCommand?: readonly string[];
   /** Per-request network timeout; the test preload uses a short one. */
   fetchTimeoutMs?: number;
+  /** Per-request HTTP response byte limit. */
+  fetchMaxBytes?: number;
   /** Bound for `git ls-remote`; the test preload uses a short one. */
   gitTimeoutMs?: number;
   /** Collect and emit warnings once, after the run. */
@@ -407,8 +415,25 @@ type TarRead = {
   globalComment?: string;
 };
 
-const readTar = (bytes: Uint8Array): TarRead => {
+type ReadTarOptions = {
+  maxEntries?: number;
+  maxEntryBytes?: number;
+  shouldCopyData?: (path: string) => boolean;
+};
+
+const EMPTY_BYTES = new Uint8Array(0);
+
+const isBundleSourcePath = (relative: string): boolean =>
+  goDirectoryKind(relative) !== null ||
+  relative === 'internal/plugin/market.json' ||
+  relative === PROVIDER_ICONS_JS;
+
+const readTar = (bytes: Uint8Array, options: ReadTarOptions = {}): TarRead => {
+  const maxEntries = options.maxEntries ?? MAX_TAR_ENTRIES;
+  const maxEntryBytes = options.maxEntryBytes ?? MAX_TAR_ENTRY_BYTES;
+  const shouldCopyData = options.shouldCopyData;
   const entries: TarEntry[] = [];
+  let entryCount = 0;
   let offset = 0;
   let longPath: string | undefined;
   let paxPath: string | undefined;
@@ -416,6 +441,10 @@ const readTar = (bytes: Uint8Array): TarRead => {
   while (offset + 512 <= bytes.length) {
     const header = bytes.subarray(offset, offset + 512);
     if (header.every((byte) => byte === 0)) break;
+    entryCount += 1;
+    if (entryCount > maxEntries) {
+      throw new Error(`tar archive exceeds entry limit of ${maxEntries}`);
+    }
     const size = parseOctal(header, 124, 12);
     const type = String.fromCharCode(header[156] ?? 0);
     const name = cString(header, 0, 100);
@@ -425,6 +454,11 @@ const readTar = (bytes: Uint8Array): TarRead => {
     if (size < 0 || dataStart + size > bytes.length) {
       throw new Error(`tar entry ${headerPath || '(unnamed)'} size ${size} exceeds archive bounds`);
     }
+    if (size > maxEntryBytes) {
+      throw new Error(
+        `tar entry ${headerPath || '(unnamed)'} size ${size} exceeds entry limit of ${maxEntryBytes} bytes`,
+      );
+    }
     const data = bytes.subarray(dataStart, dataStart + size);
     if (type === 'L') {
       longPath = decode(data).replace(/\0+$/, '');
@@ -433,7 +467,11 @@ const readTar = (bytes: Uint8Array): TarRead => {
       if (pax.path) paxPath = pax.path;
       if (pax.comment) globalComment = pax.comment;
     } else if (type === '0' || type === '\0') {
-      entries.push({ path: longPath ?? paxPath ?? headerPath, data: new Uint8Array(data) });
+      const entryPath = longPath ?? paxPath ?? headerPath;
+      entries.push({
+        path: entryPath,
+        data: !shouldCopyData || shouldCopyData(entryPath) ? new Uint8Array(data) : EMPTY_BYTES,
+      });
       longPath = undefined;
       paxPath = undefined;
     }
@@ -463,14 +501,31 @@ const archiveHeaders = (): Record<string, string> => ({
  * Read one codeload snapshot. GitHub names the root `<repo>-<sha>`; the sha is
  * read from that root, so the archive cannot silently mix two commits.
  */
-export const bundleFromArchive = (repo: string, bytes: Uint8Array): SourceBundle => {
+export const bundleFromArchive = (
+  repo: string,
+  bytes: Uint8Array,
+  maxUncompressedBytes = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+): SourceBundle => {
+  const outputLimit = Number.isFinite(maxUncompressedBytes)
+    ? Math.max(1, Math.floor(maxUncompressedBytes))
+    : MAX_ARCHIVE_UNCOMPRESSED_BYTES;
   let tar: Uint8Array;
   try {
-    tar = new Uint8Array(gunzipSync(bytes));
-  } catch {
+    tar = new Uint8Array(gunzipSync(bytes, { maxOutputLength: outputLimit }));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new Error(`codeload archive exceeds uncompressed limit of ${outputLimit} bytes`);
+    }
     throw new Error('codeload archive is not gzip');
   }
-  const { entries, globalComment } = readTar(tar);
+  const { entries, globalComment } = readTar(tar, {
+    shouldCopyData: (entryPath) => {
+      const normalized = entryPath.replace(/^\.\//, '');
+      const slash = normalized.indexOf('/');
+      if (slash === -1) return false;
+      return isBundleSourcePath(normalized.slice(slash + 1));
+    },
+  });
   if (entries.length === 0) throw new Error('codeload archive is empty');
   const first = entries[0]!.path.replace(/^\.\//, '');
   const root = first.split('/')[0] ?? '';
@@ -487,8 +542,7 @@ export const bundleFromArchive = (repo: string, bytes: Uint8Array): SourceBundle
     const path = entry.path.replace(/^\.\//, '');
     if (!path.startsWith(prefix)) continue;
     const relative = path.slice(prefix.length);
-    const isGoSource = goDirectoryKind(relative) !== null;
-    if (isGoSource || relative === 'internal/plugin/market.json' || relative === PROVIDER_ICONS_JS) {
+    if (isBundleSourcePath(relative)) {
       texts.set(relative, decode(entry.data));
     }
   }
@@ -1343,7 +1397,7 @@ const fullSync = async (args: {
   const providerConstants = parseStringConstants(providerSources, gatewayConstants);
   const agentConstants = parseStringConstants(agentSources, gatewayConstants);
   const presets = parsePresetIcons(presetSource, providerConstants);
-  const agents = agentSources.flatMap((source) => parseAgentIcons(source, agentConstants));
+  const agents = parsePackageAgentIcons(agentSources, agentConstants);
   const googleApps = providerSources.flatMap((source) => parseGoogleAppIcons(source));
   const accountCards = providerSources.flatMap((source) => parseAccountCardIcons(source));
   const movedCards = providerSources.flatMap((source) =>
@@ -1552,7 +1606,8 @@ const runIconSyncImpl = async (
 ): Promise<SyncResult> => {
   const runtime = options.runtime ?? createRuntime();
   const transport =
-    options.transport ?? createFetchTransport(fetch, options.fetchTimeoutMs);
+    options.transport ??
+    createFetchTransport(fetch, options.fetchTimeoutMs, options.fetchMaxBytes);
   const repo = options.repo ?? REPO;
   const branch = options.branch ?? BRANCH;
   const concurrency = Math.max(8, Math.min(16, options.concurrency ?? 8));

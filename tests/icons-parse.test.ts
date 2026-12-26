@@ -22,6 +22,7 @@ import {
   parseStringConstants,
   parsePresetIcons,
   parseAgentIcons,
+  parsePackageAgentIcons,
   parseGoogleAppIcons,
   parseAccountCardIcons,
   parseMarketIcons,
@@ -32,6 +33,8 @@ import {
   type IconPair,
 } from '../tools/icons/parse.ts';
 import {
+  DEFAULT_FETCH_MAX_BYTES,
+  createFetchTransport,
   fetchCommit,
   parseLsRemote,
   parseCache,
@@ -54,6 +57,9 @@ import {
   runIconSync,
   parseTar,
   bundleFromArchive,
+  MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+  MAX_TAR_ENTRIES,
+  MAX_TAR_ENTRY_BYTES,
   PROVIDER_ICONS_JS,
   UPSTREAM_AGENT_OVERRIDES,
   normalizeSvgViewBox,
@@ -826,11 +832,115 @@ describe('parse: lexical layer', () => {
     expect(agentConstants.get('gateway.ScienceID')).toBe('claude-science');
     expect(agentConstants.get('internalSecret')).toBeUndefined();
   });
+
+  test('parseStringConstants ignores function-local consts and concatenated RHS expressions', () => {
+    const source = [
+      'package agent',
+      'const TopLevel = "top-level"',
+      'const TopConcat = "$HOME/" + TopLevel',
+      'const (',
+      '\tBlockValid = "block-valid"',
+      '\tBlockConcat = "prefix-" + TopLevel',
+      '\tBlockCall = helper("x")',
+      '\tBlockAfter = "after-call"',
+      ')',
+      'func tuanjieCoworkAt(dir string) *Agent {',
+      '\tconst id = "tuanjie-cowork"',
+      '\tconst (',
+      '\t\tlocalIcon = "tuanjie-cowork-color"',
+      '\t\tlocalConcat = "$HOME/" + id',
+      '\t)',
+      '\treturn &Agent{ID: id, Icon: localIcon}',
+      '}',
+    ].join('\n');
+
+    const constants = parseStringConstants([source]);
+    expect(constants.get('TopLevel')).toBe('top-level');
+    expect(constants.get('BlockValid')).toBe('block-valid');
+    expect(constants.get('BlockAfter')).toBe('after-call');
+    expect(constants.get('TopConcat')).toBeUndefined();
+    expect(constants.get('BlockConcat')).toBeUndefined();
+    expect(constants.get('BlockCall')).toBeUndefined();
+    expect(constants.get('id')).toBeUndefined();
+    expect(constants.get('localIcon')).toBeUndefined();
+    expect(constants.get('localConcat')).toBeUndefined();
+  });
 });
 
 /* ---------------------------------------------------- synthetic upstream: pure */
 
 describe('synthetic upstream: shapes and merge rule', () => {
+  test('parseAgentIcons resolves same-function local consts without leaking across functions, files, or blocks', () => {
+    const agentsSource = [
+      'package agent',
+      'const pkgIcon = "pkg-default"',
+      'func genericFromParam(id string) *Agent {',
+      '\treturn &Agent{ID: id, Icon: id}',
+      '}',
+    ].join('\n');
+
+    const tuanjieSource = [
+      'package agent',
+      'func tuanjieCoworkAt(dir string) *Agent {',
+      '\tconst id = "tuanjie-cowork"',
+      '\treturn &Agent{',
+      '\t\tID: id,',
+      '\t\tIcon: "tuanjie-cowork-color",',
+      '\t}',
+      '}',
+      'func shadowedAndBlocks(id string) []*Agent {',
+      '\tbeforeDecl := &Agent{ID: id, Icon: "should-skip-before-decl"}',
+      '\tif cond {',
+      '\t\tconst id = "sibling-block"',
+      '\t}',
+      '\tafterSibling := &Agent{ID: id, Icon: "should-skip-after-sibling"}',
+      '\tconst pkgIcon = "local-override"',
+      '\tconst concatLocal = "$HOME/" + pkgIcon',
+      '\tconcatAgent := &Agent{ID: concatLocal, Icon: "should-skip-concat"}',
+      '\tconst scopedID = "scoped-agent"',
+      '\tclosure := func(scopedID string) *Agent {',
+      '\t\treturn &Agent{ID: scopedID, Icon: "should-skip-closure-param"}',
+      '\t}',
+      '\t_ = beforeDecl; _ = afterSibling; _ = concatAgent; _ = closure',
+      '\treturn []*Agent{{ID: scopedID, Icon: pkgIcon}}',
+      '}',
+    ].join('\n');
+
+    const agentConstants = parseStringConstants([agentsSource, tuanjieSource]);
+    expect(agentConstants.get('id')).toBeUndefined();
+    expect(agentConstants.get('pkgIcon')).toBe('pkg-default');
+
+    expect(parseAgentIcons(agentsSource, agentConstants)).toEqual([]);
+    expect(parseAgentIcons(tuanjieSource, agentConstants)).toEqual([
+      { id: 'tuanjie-cowork', icon: 'tuanjie-cowork-color' },
+      { id: 'scoped-agent', icon: 'local-override' },
+    ]);
+  });
+
+  test('parseAgentIcons rejects concatenated field expressions while keeping static literals', () => {
+    const hermesSource = [
+      'package agent',
+      'func hermesProfile(name string) *Agent {',
+      '\treturn &Agent{',
+      '\t\tID: "hermes#" + name,',
+      '\t\tIcon: "hermes",',
+      '\t}',
+      '}',
+      'func hermesDefault() *Agent {',
+      '\treturn &Agent{',
+      '\t\tID: "hermes",',
+      '\t\tIcon: "hermes",',
+      '\t}',
+      '}',
+      'func dynamicIcon(suffix string) *Agent {',
+      '\treturn &Agent{ID: "dyn", Icon: "hermes-" + suffix}',
+      '}',
+    ].join('\n');
+
+    expect(parseAgentIcons(hermesSource)).toEqual([
+      { id: 'hermes', icon: 'hermes' },
+    ]);
+  });
   test('helper-struct agents resolve alma, claude-science, and vscode builds while ignoring dynamic wrappers', () => {
     const gatewayScience = [
       'package gateway',
@@ -1234,6 +1344,182 @@ describe('synthetic upstream: shapes and merge rule', () => {
       market: [],
     });
     expect('overrides' in withoutOverrides.counts).toBe(false);
+  });
+
+  test('parsePackageAgentIcons resolves cross-file helper structs (grokKind/kigiKind) deterministically regardless of file order', () => {
+    const grokGo = [
+      'package agent',
+      'type grokKind struct { id, name, icon string }',
+      'var grokBuild = grokKind{id: "grok", name: "Grok Build", icon: "grok"}',
+      'func grokLikeIn(k grokKind, at place) *Agent {',
+      '\treturn atomic(&Agent{',
+      '\t\tID: k.id, Name: k.name, Icon: k.icon,',
+      '\t})',
+      '}',
+    ].join('\n');
+
+    const kigiGo = [
+      'package agent',
+      'func kigiIn(at place) *Agent { return grokLikeIn(kigiKind, at) }',
+      'var kigiKind = grokKind{',
+      '\tid: "kigi", name: "Kigi", icon: "kigi",',
+      '\tenv: "KIGI_SHARE_DIR",',
+      '}',
+    ].join('\n');
+
+    const forward = parsePackageAgentIcons([grokGo, kigiGo]);
+    const reverse = parsePackageAgentIcons([kigiGo, grokGo]);
+    expect(forward).toEqual([
+      { id: 'grok', icon: 'grok' },
+      { id: 'kigi', icon: 'kigi' },
+    ]);
+    expect(reverse).toEqual(forward);
+  });
+
+  test('parsePackageAgentIcons resolves positional factories and multi-hop forwarding chains across files', () => {
+    const agentsGo = [
+      'package agent',
+      'const devecoIcon = "deveco-color"',
+      'func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, aliases ...string) *Agent {',
+      '\treturn &Agent{ID: id, Name: name, Icon: icon, Aliases: aliases}',
+      '}',
+      'func opencode(home, cfg string) *Agent {',
+      '\treturn openCodeLike(here(home), "opencode", "OpenCode", "opencode", "opencode", cfg, home, []string{"opencode"}, "oc")',
+      '}',
+      'func opencodeIn(at place) *Agent {',
+      '\treturn openCodeLike(at, "opencode", "OpenCode", "opencode", "opencode", at.join(".config"), at.join("auth"), []string{"opencode"}, "oc")',
+      '}',
+      'func mimocode(home, cfg string) *Agent {',
+      '\treturn openCodeLike(here(home), "mimocode", "MiMo Code", "mimocode", "mimo", cfg, home, []string{"mimocode"}, "mimo")',
+      '}',
+      'func deveco(home, cfg string) *Agent {',
+      '\treturn openCodeLike(here(home), "deveco", "DevEco Code", devecoIcon, "deveco", cfg, home, []string{"deveco"})',
+      '}',
+      'func piLike(at place, id, name, dir string) *Agent {',
+      '\treturn piLikeKeyed(at, id, name, dir, at.gwKey)',
+      '}',
+      'func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {',
+      '\ta := piLikeOn(at, id, name, dir, dir+"/settings.json", dir+"/models.json", key)',
+      '\treturn a',
+      '}',
+      'func piLikeOn(at place, id, name, dir, path, modelsPath string, key func() string) *Agent {',
+      '\ta := &Agent{ID: id, Name: name, Icon: id, Dir: dir}',
+      '\treturn a',
+      '}',
+      'func piIn(at place) *Agent {',
+      '\treturn piLike(at, "pi", "Pi", piDir(at))',
+      '}',
+    ].join('\n');
+
+    const omoGo = [
+      'package agent',
+      'func omoIn(at place) *Agent {',
+      '\ta := piLike(at, "omo", "OmO", omoDir(at))',
+      '\treturn a',
+      '}',
+    ].join('\n');
+
+    const primeGo = [
+      'package agent',
+      'func primeAgentIn(at place) *Agent {',
+      '\treturn piLikeKeyed(at, "prime-agent", "Prime Agent", primeAgentDir(at), func() string { return agentKeyAt("prime-agent", at.gw()) })',
+      '}',
+    ].join('\n');
+
+    const workbuddyGo = [
+      'package agent',
+      'func workbuddy(home string) *Agent {',
+      '\treturn workbuddyBuild("workbuddy", "WorkBuddy", home, []string{"work-buddy"}, workbuddyApp)',
+      '}',
+      'func workbuddyAI(home string) *Agent {',
+      '\treturn workbuddyBuild("workbuddy-ai", "WorkBuddy AI", home, []string{"workbuddy-intl"}, workbuddyAIApp)',
+      '}',
+      'func workbuddyBuild(id, name, dir string, aliases []string, app desktopApp) *Agent {',
+      '\treturn &Agent{ID: id, Name: name, Icon: "workbuddy-color", Aliases: aliases}',
+      '}',
+    ].join('\n');
+
+    const sources = [agentsGo, omoGo, primeGo, workbuddyGo];
+    const constants = parseStringConstants(sources);
+    const forward = parsePackageAgentIcons(sources, constants);
+    const reverse = parsePackageAgentIcons([...sources].reverse(), constants);
+
+    expect(forward).toEqual([
+      { id: 'deveco', icon: 'deveco-color' },
+      { id: 'mimocode', icon: 'mimocode' },
+      { id: 'omo', icon: 'omo' },
+      { id: 'opencode', icon: 'opencode' },
+      { id: 'pi', icon: 'pi' },
+      { id: 'prime-agent', icon: 'prime-agent' },
+      { id: 'workbuddy', icon: 'workbuddy-color' },
+      { id: 'workbuddy-ai', icon: 'workbuddy-color' },
+    ]);
+    expect(reverse).toEqual(forward);
+  });
+
+  test('parsePackageAgentIcons resolves post-construction tuple and single-field assignments', () => {
+    const dshGo = [
+      'package agent',
+      'const singleID = "single-agent"',
+      'func dshAt(at place) *Agent {',
+      '\ta := dshOn(at, dir, at.list("dsh"), fresh, lead)',
+      '\ta.ID, a.Name, a.Icon, a.Aliases = "dsh", "DeepSeek Harness", "deepseek-color", []string{"deepseek-harness"}',
+      '\ta.Bin = "dsh"',
+      '\treturn a',
+      '}',
+      'func singleAssigned() *Agent {',
+      '\ta := baseAgent()',
+      '\ta.ID = singleID',
+      '\ta.Icon = "single-icon"',
+      '\treturn a',
+      '}',
+      'func tailTuple() *Agent {',
+      '\ta := baseAgent()',
+      '\ta.ID, a.Icon = "tail-id", "tail-icon"',
+      '\treturn a',
+      '}',
+    ].join('\n');
+
+    const constants = parseStringConstants([dshGo]);
+    expect(parsePackageAgentIcons([dshGo], constants)).toEqual([
+      { id: 'dsh', icon: 'deepseek-color' },
+      { id: 'single-agent', icon: 'single-icon' },
+      { id: 'tail-id', icon: 'tail-icon' },
+    ]);
+  });
+
+  test('parsePackageAgentIcons ignores non-Agent factories, dynamic IDs, WSL passthroughs, and shadowed constants', () => {
+    const source = [
+      'package agent',
+      'const id = "shadowed-const-id"',
+      'const icon = "shadowed-const-icon"',
+      'type fakeRow struct { ID, Icon string }',
+      'func makeFake(id, icon string) *fakeRow {',
+      '\treturn &fakeRow{ID: id, Icon: icon}',
+      '}',
+      'func buildFakes() {',
+      '\t_ = makeFake("not-an-agent", "not-an-icon")',
+      '\tx := &fakeRow{}',
+      '\tx.ID, x.Icon = "fake-tuple", "fake-tuple-icon"',
+      '}',
+      'func dynamicFactory(at place, id, icon string) *Agent {',
+      '\treturn &Agent{ID: id, Icon: icon}',
+      '}',
+      'func callDynamic(d distro, suffix string) *Agent {',
+      '\t_ = dynamicFactory(here(""), d.id("wsl-opencode"), "opencode")',
+      '\t_ = dynamicFactory(here(""), "prefix-"+suffix, "opencode")',
+      '\ta := baseAgent()',
+      '\ta.ID = d.id("dsh")',
+      '\ta.Icon = "deepseek-color"',
+      '\treturn a',
+      '}',
+      'func wslPassthrough(live *Agent, d distro) *Agent {',
+      '\treturn &Agent{ID: live.ID, Name: live.Name, Icon: live.Icon, WSL: d.Name}',
+      '}',
+    ].join('\n');
+
+    const constants = parseStringConstants([source]);
+    expect(parsePackageAgentIcons([source], constants)).toEqual([]);
   });
 });
 
@@ -2049,6 +2335,146 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(parsed).toHaveLength(1);
     expect(parsed[0]!.path).toBe('magpie-0000000000000000000000000000000000000000/empty.txt');
     expect(parsed[0]!.data.length).toBe(0);
+  });
+
+  test('bundleFromArchive rejects gzip bombs exceeding uncompressed limit and enforces tar entry limits', () => {
+    // 64 MiB zero-filled payload compresses to ~65 KiB but exceeds the 32 MiB gunzip limit.
+    const raw = new Uint8Array(64 * 1024 * 1024);
+    const compressed = new Uint8Array(gzipSync(raw));
+    expect(() => bundleFromArchive('yetone/magpie', compressed))
+      .toThrow(`codeload archive exceeds uncompressed limit of ${MAX_ARCHIVE_UNCOMPRESSED_BYTES} bytes`);
+
+    // Custom uncompressed limit is respected and distinct from corrupt gzip.
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 19 });
+    const validArchive = makeArchive(fixture.upstream);
+    expect(() => bundleFromArchive('yetone/magpie', validArchive, 512))
+      .toThrow('codeload archive exceeds uncompressed limit of 512 bytes');
+
+    const makeHeader = (name: string, size: number, type = '0'): Uint8Array => {
+      const header = new Uint8Array(512);
+      header.set(bytesOf(name), 0);
+      header.set(bytesOf(`${size.toString(8)}\0`), 124);
+      header[156] = type.charCodeAt(0);
+      return header;
+    };
+
+    // Exceeding MAX_TAR_ENTRIES is rejected.
+    const tooManyEntries = new Uint8Array((MAX_TAR_ENTRIES + 1) * 512);
+    const baseHeader = makeHeader('magpie-0000000000000000000000000000000000000000/f', 0);
+    for (let i = 0; i <= MAX_TAR_ENTRIES; i += 1) {
+      tooManyEntries.set(baseHeader, i * 512);
+    }
+    expect(() => parseTar(tooManyEntries))
+      .toThrow(`tar archive exceeds entry limit of ${MAX_TAR_ENTRIES}`);
+
+    // A single tar entry exceeding MAX_TAR_ENTRY_BYTES is rejected.
+    const oversizedEntrySize = MAX_TAR_ENTRY_BYTES + 1;
+    const oversizedTar = new Uint8Array(512 + Math.ceil(oversizedEntrySize / 512) * 512);
+    oversizedTar.set(
+      makeHeader('magpie-0000000000000000000000000000000000000000/huge.bin', oversizedEntrySize),
+      0,
+    );
+    expect(() => parseTar(oversizedTar))
+      .toThrow(`exceeds entry limit of ${MAX_TAR_ENTRY_BYTES} bytes`);
+  });
+
+  test('createFetchTransport enforces response byte limits for Content-Length, chunked streams, and null bodies', async () => {
+    const url = 'https://codeload.github.com/yetone/magpie/tar.gz/refs/heads/main';
+    const asFetch = (
+      fn: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
+    ): typeof fetch => fn as unknown as typeof fetch;
+
+    // Oversized response (32 MiB > default 16 MiB limit) is rejected with a size-limit error, not timeout.
+    let abortedOversized = false;
+    const oversizedFetch = asFetch(async (_input, init) => {
+      init?.signal?.addEventListener('abort', () => {
+        abortedOversized = true;
+      });
+      return new Response(new Uint8Array(32 * 1024 * 1024), { status: 200 });
+    });
+    await expect(createFetchTransport(oversizedFetch, 5_000).get(url)).rejects.toThrow(
+      `response exceeds limit of ${DEFAULT_FETCH_MAX_BYTES} bytes`,
+    );
+    expect(abortedOversized).toBe(true);
+
+    // Content-Length header exceeding maxBytes fails early without reading the body.
+    let bodyRead = false;
+    let bodyCancelled = false;
+    let abortedHeader = false;
+    const headerRejectFetch = asFetch(async (_input, init) => {
+      init?.signal?.addEventListener('abort', () => {
+        abortedHeader = true;
+      });
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            bodyRead = true;
+          },
+          cancel() {
+            bodyCancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Length': '2048' },
+      });
+    });
+    await expect(createFetchTransport(headerRejectFetch, 5_000, 1024).get(url)).rejects.toThrow(
+      'response exceeds limit of 1024 bytes (Content-Length: 2048)',
+    );
+    expect(bodyRead).toBe(false);
+    expect(bodyCancelled).toBe(true);
+    expect(abortedHeader).toBe(true);
+
+    // Chunked stream (no Content-Length) exceeding maxBytes across chunks aborts and rejects.
+    let abortedChunked = false;
+    const chunkedOversizedFetch = asFetch(async (_input, init) => {
+      init?.signal?.addEventListener('abort', () => {
+        abortedChunked = true;
+      });
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 5) {
+            controller.close();
+            return;
+          }
+          sent += 1;
+          controller.enqueue(new Uint8Array(400));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+    await expect(createFetchTransport(chunkedOversizedFetch, 5_000, 1024).get(url)).rejects.toThrow(
+      'response exceeds limit of 1024 bytes',
+    );
+    expect(abortedChunked).toBe(true);
+
+    // Chunked stream within maxBytes concatenates all chunks cleanly.
+    const chunkedOkFetch = asFetch(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytesOf('hello '));
+          controller.enqueue(bytesOf('world'));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'X-Test': 'ok' } });
+    });
+    const okRes = await createFetchTransport(chunkedOkFetch, 5_000, 11).get(url);
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers['x-test']).toBe('ok');
+    expect(textOf(okRes.body)).toBe('hello world');
+
+    // Null response body (e.g. 304 Not Modified) returns an empty Uint8Array.
+    const notModifiedFetch = asFetch(async () =>
+      new Response(null, { status: 304, headers: { ETag: '"abc"' } }));
+    const emptyRes = await createFetchTransport(notModifiedFetch, 5_000, 1024).get(url);
+    expect(emptyRes.status).toBe(304);
+    expect(emptyRes.headers.etag).toBe('"abc"');
+    expect(emptyRes.body).toEqual(new Uint8Array(0));
   });
 
   test('a branch archive carries the commit only in the pax global comment', () => {

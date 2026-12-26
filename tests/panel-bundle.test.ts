@@ -180,6 +180,10 @@ describe('panel bundle', () => {
     expect(providerIcons.paseo).toBe('paseo');
     expect(names.has('paseo')).toBe(true);
     expect(Object.hasOwn(generated, 'paseo')).toBe(true);
+    expect(providerIcons['tuanjie-cowork']).toBe('tuanjie-cowork-color');
+    expect(names.has('tuanjie-cowork-color')).toBe(true);
+    expect(Object.hasOwn(generated, 'tuanjie-cowork-color')).toBe(true);
+    expect(providerIcons['hermes#']).toBeUndefined();
 
     // The template's `providerIcons` defaults must remain populated and name bundled
     // marks (or `generic`), or a fresh install would render a silently broken override.

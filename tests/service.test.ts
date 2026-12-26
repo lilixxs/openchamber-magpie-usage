@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
+import net from 'node:net';
 import { join } from 'node:path';
 
 import { inspectConfigDocument, parseConfigText } from '../src/shared/config-document.ts';
@@ -1531,6 +1533,86 @@ describe('POST /config/save clears the quota cache on an endpoint or key change'
       await gateway.close();
     }
   });
+
+  test('form mode: a new apiKey clears cached quota cards and unthrottles refresh=1', async () => {
+    const gateway = await startGateway((req) => {
+      const cardName = req.authorization === 'Bearer key-two' ? 'Key2-card' : 'Key1-card';
+      return { status: 200, body: quotaBody(cardName) };
+    });
+    try {
+      const configPath = writeConfigText(
+        tempDir(),
+        JSON.stringify({ baseUrl: gateway.url, apiKey: 'key-one' }),
+      );
+      const service = await startService({ configPath });
+
+      const warm = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(warm.body).cards.map((card: { name: string }) => card.name)).toEqual(['Key1-card']);
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(throttled.body).throttled).toBe(true);
+      expect(gateway.requests.length).toBe(1);
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'form',
+        values: {
+          baseUrl: gateway.url,
+          apiKey: 'key-two',
+          refreshSeconds: 60,
+          fontScale: 100,
+          cardOrder: [],
+          language: 'auto',
+          providerIcons: {},
+        },
+      });
+      expect(save.status).toBe(200);
+
+      const after = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(after.status).toBe(200);
+      expect(gateway.requests.length).toBe(2);
+      expect(gateway.requests[1]?.authorization).toBe('Bearer key-two');
+      const report = JSON.parse(after.body);
+      expect(report.throttled).toBe(false);
+      expect(report.cards.map((card: { name: string }) => card.name)).toEqual(['Key2-card']);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('raw mode: a new apiKey clears cached quota cards and unthrottles refresh=1', async () => {
+    const gateway = await startGateway((req) => {
+      const cardName = req.authorization === 'Bearer key-two' ? 'Key2-card' : 'Key1-card';
+      return { status: 200, body: quotaBody(cardName) };
+    });
+    try {
+      const configPath = writeConfigText(
+        tempDir(),
+        JSON.stringify({ baseUrl: gateway.url, apiKey: 'key-one' }),
+      );
+      const service = await startService({ configPath });
+
+      const warm = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(warm.body).cards.map((card: { name: string }) => card.name)).toEqual(['Key1-card']);
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(JSON.parse(throttled.body).throttled).toBe(true);
+      expect(gateway.requests.length).toBe(1);
+
+      const save = await post(service.url, '/config/save', {
+        mode: 'raw',
+        text: JSON.stringify({ baseUrl: gateway.url, apiKey: 'key-two' }),
+      });
+      expect(save.status).toBe(200);
+
+      const after = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(after.status).toBe(200);
+      expect(gateway.requests.length).toBe(2);
+      expect(gateway.requests[1]?.authorization).toBe('Bearer key-two');
+      const report = JSON.parse(after.body);
+      expect(report.throttled).toBe(false);
+      expect(report.cards.map((card: { name: string }) => card.name)).toEqual(['Key2-card']);
+    } finally {
+      await gateway.close();
+    }
+  });
 });
 
 describe('upstream response size limit', () => {
@@ -1808,6 +1890,79 @@ describe('upstream response size limit', () => {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
+
+  test('returns HTTP 400 for malformed GET and POST request targets and keeps serving /health', async () => {
+    const service = await startService({ configPath: join(tempDir().path, 'config.jsonc') });
+    const port = Number(new URL(service.url).port);
+
+    const sendRaw = (rawRequest: string): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+          socket.write(rawRequest);
+        });
+        const chunks: Buffer[] = [];
+        socket.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        socket.on('error', reject);
+        socket.on('end', () => {
+          const raw = Buffer.concat(chunks);
+          const split = raw.indexOf('\r\n\r\n');
+          const head = (split === -1 ? raw : raw.subarray(0, split)).toString('utf8');
+          const bodyBuf = split === -1 ? Buffer.alloc(0) : raw.subarray(split + 4);
+          const match = /^HTTP\/1\.[01]\s+(\d{3})/.exec(head);
+          let body: string;
+          if (/^transfer-encoding:\s*chunked\b/im.test(head)) {
+            const parts: Buffer[] = [];
+            let offset = 0;
+            while (offset < bodyBuf.length) {
+              const lineEnd = bodyBuf.indexOf('\r\n', offset);
+              if (lineEnd === -1) break;
+              const sizeHex = bodyBuf.subarray(offset, lineEnd).toString('ascii').split(';')[0] ?? '';
+              const size = Number.parseInt(sizeHex.trim(), 16);
+              if (!Number.isFinite(size) || size <= 0) break;
+              const start = lineEnd + 2;
+              parts.push(bodyBuf.subarray(start, start + size));
+              offset = start + size + 2;
+            }
+            body = Buffer.concat(parts).toString('utf8');
+          } else {
+            body = bodyBuf.toString('utf8');
+          }
+          resolve({ status: match ? Number(match[1]) : 0, body });
+        });
+      });
+
+    const malformedGet = await sendRaw(
+      'GET //[::1 HTTP/1.1\r\n' +
+        'Host: 127.0.0.1\r\n' +
+        `Authorization: Bearer ${TOKEN}\r\n` +
+        'Connection: close\r\n\r\n',
+    );
+    expect(malformedGet.status).toBe(400);
+    expect(JSON.parse(malformedGet.body)).toEqual({
+      error: { kind: 'bad-request', message: 'Invalid request URL.' },
+    });
+
+    const postBody = JSON.stringify({ order: ['a'] });
+    const malformedPost = await sendRaw(
+      'POST //[::1 HTTP/1.1\r\n' +
+        'Host: 127.0.0.1\r\n' +
+        `Authorization: Bearer ${TOKEN}\r\n` +
+        'Content-Type: application/json\r\n' +
+        `Content-Length: ${Buffer.byteLength(postBody)}\r\n` +
+        'Connection: close\r\n\r\n' +
+        postBody,
+    );
+    expect(malformedPost.status).toBe(400);
+    expect(JSON.parse(malformedPost.body)).toEqual({
+      error: { kind: 'bad-request', message: 'Invalid request URL.' },
+    });
+
+    const health = await call(service.url, '/health');
+    expect(health.status).toBe(200);
+    expect(JSON.parse(health.body)).toEqual({ ok: true, name: 'magpie-usage', apiVersion: 1 });
+  });
 });
 
 describe('lowQuotaThresholds over HTTP', () => {
@@ -1865,5 +2020,225 @@ describe('lowQuotaThresholds over HTTP', () => {
     expect(rawSave.status).toBe(200);
     const cfgAfter = JSON.parse((await call(service.url, '/config')).body);
     expect(cfgAfter.lowQuotaThresholds).toEqual({ openai: 10 });
+  });
+});
+
+describe('GET /v1/magpie/snapshot', () => {
+  const sampleUsage = {
+    period: 'today',
+    since: '2026-11-01T00:00:00.000Z',
+    calls: 12,
+    input: 1000,
+    output: 500,
+    cache_read: 2000,
+    cache_write: 0,
+    cost: 1.5,
+    series: [{ label: 'today', time: '2026-11-01T00:00:00.000Z', calls: 12, input: 1000, output: 500 }],
+  };
+
+  const sampleQuotas = {
+    data: [
+      {
+        provider: 'r-magpie/deepseek',
+        name: 'DeepSeek',
+        kind: 'balance',
+        balance: '¥21.08',
+        windows: [],
+      },
+    ],
+  };
+
+  test('returns config, usage, and quotas in one response without leaking apiKey', async () => {
+    const key = 'sk-snapshot-secret-9e4a1b';
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };
+      if (req.path === '/v1/magpie/quotas') return { status: 200, body: JSON.stringify(sampleQuotas) };
+      return { status: 404, body: '{}' };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url, apiKey: key, refreshSeconds: 45 });
+    const service = await startService({ configPath });
+
+    const answer = await call(service.url, '/v1/magpie/snapshot?period=7d&kept=1');
+    expect(answer.status).toBe(200);
+    expect(answer.body.includes(key)).toBe(false);
+
+    const snapshot = JSON.parse(answer.body);
+    expect(snapshot.config.baseUrl).toBe(gateway.url);
+    expect(snapshot.config.apiKeyConfigured).toBe(true);
+    expect(snapshot.config.apiKey).toBeUndefined();
+    expect(snapshot.config.refreshSeconds).toBe(45);
+    expect(snapshot.usage.ok).toBe(true);
+    expect(snapshot.usage.value.totals.calls).toBe(12);
+    expect(snapshot.quotas.ok).toBe(true);
+    expect(snapshot.quotas.value.kept).toBe(true);
+    expect(snapshot.quotas.value.cards).toHaveLength(1);
+    expect(snapshot.quotas.value.cards[0].name).toBe('DeepSeek');
+
+    const usageReq = gateway.requests.find((r) => r.path === '/v1/magpie/usage');
+    const quotaReq = gateway.requests.find((r) => r.path === '/v1/magpie/quotas');
+    expect(usageReq?.query.period).toBe('7d');
+    expect(usageReq?.authorization).toBe(`Bearer ${key}`);
+    expect(quotaReq?.query.kept).toBe('1');
+    expect(quotaReq?.authorization).toBe(`Bearer ${key}`);
+  });
+
+  test('validates period and refuses non-GET methods', async () => {
+    const configPath = join(tempDir().path, 'config.jsonc');
+    const service = await startService({ configPath });
+
+    const bad = await call(service.url, '/v1/magpie/snapshot?period=all');
+    expect(bad.status).toBe(400);
+    expect(JSON.parse(bad.body).error.kind).toBe('bad-request');
+
+    const method = await request(service.url, 'POST', '/v1/magpie/snapshot');
+    expect(method.status).toBe(405);
+  });
+
+  test('fetches upstream usage and quotas concurrently', async () => {
+    let arrived = 0;
+    let releaseBoth!: () => void;
+    const bothArrived = new Promise<void>((resolve) => {
+      releaseBoth = resolve;
+    });
+
+    const gateway = await startGateway(async (req) => {
+      arrived += 1;
+      if (arrived === 2) releaseBoth();
+      // If calls ran serially, waiting for both to arrive would hang until timeout.
+      await Promise.race([
+        bothArrived,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('not concurrent')), 500)),
+      ]);
+      if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };
+      return { status: 200, body: JSON.stringify(sampleQuotas) };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url });
+    const service = await startService({ configPath, upstreamTimeoutMs: 2000 });
+
+    const answer = await call(service.url, '/v1/magpie/snapshot?period=today&kept=1');
+    expect(answer.status).toBe(200);
+    const snapshot = JSON.parse(answer.body);
+    expect(snapshot.usage.ok).toBe(true);
+    expect(snapshot.quotas.ok).toBe(true);
+    expect(arrived).toBe(2);
+  });
+
+  test('enforces refreshMinIntervalMs throttle on snapshot refresh=1', async () => {
+    let clock = 1_700_000_000_000;
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };
+      return { status: 200, body: JSON.stringify(sampleQuotas) };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url });
+    const service = await startService({
+      configPath,
+      refreshMinIntervalMs: 30_000,
+      now: () => clock,
+    });
+
+    const first = JSON.parse((await call(service.url, '/v1/magpie/snapshot?period=today&refresh=1')).body);
+    expect(first.quotas.ok).toBe(true);
+    expect(first.quotas.value.throttled).toBe(false);
+    expect(first.quotas.value.stale).toBe(false);
+
+    clock += 10_000;
+    const second = JSON.parse((await call(service.url, '/v1/magpie/snapshot?period=today&refresh=1')).body);
+    expect(second.usage.ok).toBe(true);
+    expect(second.quotas.ok).toBe(true);
+    expect(second.quotas.value.throttled).toBe(true);
+    expect(second.quotas.value.stale).toBe(true);
+    // Upstream quotas was only called once; usage was called twice.
+    expect(gateway.requests.filter((r) => r.path === '/v1/magpie/quotas')).toHaveLength(1);
+    expect(gateway.requests.filter((r) => r.path === '/v1/magpie/usage')).toHaveLength(2);
+
+    clock += 25_000;
+    const third = JSON.parse((await call(service.url, '/v1/magpie/snapshot?period=today&refresh=1')).body);
+    expect(third.quotas.ok).toBe(true);
+    expect(third.quotas.value.throttled).toBe(false);
+    expect(gateway.requests.filter((r) => r.path === '/v1/magpie/quotas')).toHaveLength(2);
+  });
+
+  test('handles kept=1 empty cache fallback for cold and warm states', async () => {
+    let quotaCalls = 0;
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };
+      quotaCalls += 1;
+      if (req.query.kept === '1') return { status: 200, body: JSON.stringify({ data: [] }) };
+      return { status: 200, body: JSON.stringify(sampleQuotas) };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url });
+    const service = await startService({ configPath });
+
+    // Cold cache: empty kept=1 triggers one full read.
+    const cold = JSON.parse((await call(service.url, '/v1/magpie/snapshot?period=today&kept=1')).body);
+    expect(cold.quotas.ok).toBe(true);
+    expect(cold.quotas.value.kept).toBe(false);
+    expect(cold.quotas.value.stale).toBe(false);
+    expect(cold.quotas.value.cards).toHaveLength(1);
+    expect(quotaCalls).toBe(2);
+
+    // Warm cache: empty kept=1 returns lastGoodCards marked stale without a second full read.
+    const warm = JSON.parse((await call(service.url, '/v1/magpie/snapshot?period=today&kept=1')).body);
+    expect(warm.quotas.ok).toBe(true);
+    expect(warm.quotas.value.kept).toBe(false);
+    expect(warm.quotas.value.stale).toBe(true);
+    expect(warm.quotas.value.cards).toHaveLength(1);
+    expect(quotaCalls).toBe(3);
+  });
+
+  test('isolates partial upstream failures and still answers HTTP 200', async () => {
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };
+      return { status: 500, body: JSON.stringify({ error: 'quota boom' }) };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url });
+    const service = await startService({ configPath });
+
+    const answer = await call(service.url, '/v1/magpie/snapshot?period=today&kept=1');
+    expect(answer.status).toBe(200);
+    const snapshot = JSON.parse(answer.body);
+    expect(snapshot.config.baseUrl).toBe(gateway.url);
+    expect(snapshot.usage.ok).toBe(true);
+    expect(snapshot.usage.value.totals.calls).toBe(12);
+    expect(snapshot.quotas.ok).toBe(false);
+    expect(snapshot.quotas.error.kind).toBe('upstream-status');
+    expect(snapshot.quotas.error.status).toBe(500);
+  });
+
+  test('isolates usage failure while quotas succeeds', async () => {
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') return { status: 401, body: JSON.stringify({ error: 'nope' }) };
+      return { status: 200, body: JSON.stringify(sampleQuotas) };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url });
+    const service = await startService({ configPath });
+
+    const answer = await call(service.url, '/v1/magpie/snapshot?period=today&kept=1');
+    expect(answer.status).toBe(200);
+    const snapshot = JSON.parse(answer.body);
+    expect(snapshot.usage.ok).toBe(false);
+    expect(snapshot.usage.error.kind).toBe('upstream-unauthorized');
+    expect(snapshot.usage.error.status).toBe(401);
+    expect(snapshot.quotas.ok).toBe(true);
+    expect(snapshot.quotas.value.cards).toHaveLength(1);
+  });
+
+  test('reads the config file from disk only once per snapshot request', async () => {
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };
+      return { status: 200, body: JSON.stringify(sampleQuotas) };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url });
+    const service = await startService({ configPath });
+
+    const spy = spyOn(fsPromises, 'readFile');
+    try {
+      const answer = await call(service.url, '/v1/magpie/snapshot?period=today&kept=1');
+      expect(answer.status).toBe(200);
+      const configReads = spy.mock.calls.filter((args) => args[0] === configPath);
+      expect(configReads).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

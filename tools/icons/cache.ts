@@ -184,35 +184,100 @@ export const parseLsRemote = (stdout: string): string | undefined => {
 };
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
+export const DEFAULT_FETCH_MAX_BYTES = 16 * 1024 * 1024;
+
+const parseContentLength = (value: string | undefined): number | null => {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  return Number(trimmed);
+};
 
 /**
  * A fetch-backed transport; tests replace it with a fixture transport.
  *
  * GitHub redirects (codeload) are followed: this transport only talks to the
  * public icon sources, not to a user's gateway. A timeout keeps a dead network
- * or stalled TLS connection from hanging the test preload.
+ * or stalled TLS connection from hanging the test preload, and a byte limit
+ * bounds response buffering in memory.
  */
 export const createFetchTransport = (
   fetchImpl: typeof fetch = fetch,
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  maxBytes = DEFAULT_FETCH_MAX_BYTES,
 ): Transport => ({
   async get(url, headers) {
+    const byteLimit = Number.isFinite(maxBytes)
+      ? Math.max(1, Math.floor(maxBytes))
+      : DEFAULT_FETCH_MAX_BYTES;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+    let timedOut = false;
+    let sizeLimitError: Error | null = null;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, Math.max(1, timeoutMs));
     try {
       const response = await fetchImpl(url, {
         headers,
         redirect: 'follow',
         signal: controller.signal,
       });
-      const body = new Uint8Array(await response.arrayBuffer());
       const normalized: Record<string, string> = {};
       response.headers.forEach((value, key) => {
         normalized[key.toLowerCase()] = value;
       });
+      const declaredLength = parseContentLength(normalized['content-length']);
+      if (declaredLength !== null && declaredLength > byteLimit) {
+        sizeLimitError = new Error(
+          `fetch ${url} response exceeds limit of ${byteLimit} bytes (Content-Length: ${declaredLength})`,
+        );
+        controller.abort();
+        await response.body?.cancel().catch(() => undefined);
+        throw sizeLimitError;
+      }
+      if (!response.body) {
+        return { status: response.status, headers: normalized, body: new Uint8Array(0) };
+      }
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > byteLimit) {
+            sizeLimitError = new Error(
+              `fetch ${url} response exceeds limit of ${byteLimit} bytes`,
+            );
+            controller.abort();
+            await reader.cancel().catch(() => undefined);
+            throw sizeLimitError;
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      let body: Uint8Array;
+      if (chunks.length === 0) {
+        body = new Uint8Array(0);
+      } else if (chunks.length === 1) {
+        body = chunks[0]!;
+      } else {
+        body = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+      }
       return { status: response.status, headers: normalized, body };
     } catch (error) {
-      if (controller.signal.aborted) {
+      if (sizeLimitError) throw sizeLimitError;
+      if (timedOut) {
         throw new Error(`fetch ${url} timed out after ${timeoutMs}ms`);
       }
       throw error;
