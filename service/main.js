@@ -3175,9 +3175,9 @@ var parseCreateBody = (text) => {
 };
 var digestAuthHeader = (value) => createHash2("sha256").update(value, "utf8").digest();
 var quotaModeFor = (kept, refresh) => refresh ? "refresh" : kept ? "kept" : "plain";
-var inFlightKeyFor = (baseUrl, apiKey, mode) => {
+var inFlightKeyFor = (baseUrl, apiKey, scope) => {
   const keyDigest = apiKey === null ? "none" : `key:${createHash2("sha256").update(apiKey, "utf8").digest("hex")}`;
-  return JSON.stringify([mode, baseUrl, keyDigest]);
+  return JSON.stringify([scope, baseUrl, keyDigest]);
 };
 var createService = (options) => {
   const {
@@ -3204,9 +3204,11 @@ var createService = (options) => {
   let lastFreshAt = null;
   let quotaCacheGeneration = 0;
   const inFlightQuotas = new Map;
+  const inFlightUsage = new Map;
   const invalidateQuotaCache = () => {
     quotaCacheGeneration += 1;
     inFlightQuotas.clear();
+    inFlightUsage.clear();
     lastGoodCards = null;
     lastGoodAt = null;
     lastFreshAt = null;
@@ -3251,30 +3253,44 @@ var createService = (options) => {
     issues: config.issues
   });
   const fetchUsage = async (config, period) => {
-    const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/usage", { period });
-    if (!answer.ok) {
-      return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
-    }
-    const decoded = decodeUsage(answer.value);
-    if (!decoded.ok) {
-      return {
-        ok: false,
-        error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
+    const key = inFlightKeyFor(config.baseUrl, config.apiKey, period);
+    let pending = inFlightUsage.get(key);
+    if (!pending) {
+      const runUsageFetch = async () => {
+        const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/usage", { period });
+        if (!answer.ok) {
+          return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
+        }
+        const decoded = decodeUsage(answer.value);
+        if (!decoded.ok) {
+          return {
+            ok: false,
+            error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
+          };
+        }
+        return {
+          ok: true,
+          value: {
+            endpoint: config.baseUrl,
+            host: config.host,
+            loopback: config.loopback,
+            fetchedAt: new Date(now()).toISOString(),
+            period: decoded.value.period,
+            since: decoded.value.since,
+            totals: decoded.value.totals,
+            series: decoded.value.series
+          }
+        };
       };
+      const created = runUsageFetch().finally(() => {
+        if (inFlightUsage.get(key) === created) {
+          inFlightUsage.delete(key);
+        }
+      });
+      inFlightUsage.set(key, created);
+      pending = created;
     }
-    return {
-      ok: true,
-      value: {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(now()).toISOString(),
-        period: decoded.value.period,
-        since: decoded.value.since,
-        totals: decoded.value.totals,
-        series: decoded.value.series
-      }
-    };
+    return pending;
   };
   const fetchQuotas = async (config, opts) => {
     const { kept, refresh } = opts;
