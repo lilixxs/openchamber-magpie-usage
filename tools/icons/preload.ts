@@ -15,11 +15,19 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import {
+  isLockEntryStale,
+  isProcessAlive,
+  parseLockFile,
+  type LockFileData,
+} from './cache.ts';
+import {
   inspectGeneratedPair,
   runIconSync,
   type SyncOptions,
   type SyncResult,
 } from './sync.ts';
+
+export { isProcessAlive };
 
 export const DEFAULT_STALE_MS = 10 * 60 * 1000;
 export const PRELOAD_LOCK_WAIT_MS = 10 * 60 * 1000;
@@ -37,33 +45,11 @@ export type AcquireLockOptions = {
   onWarning?: (message: string) => void;
 };
 
-type LockFile = {
-  pid?: number;
-  token?: string;
-};
-
-const readLockFile = (path: string): LockFile | null => {
+const readLockFile = (path: string): LockFileData => {
   try {
-    const data: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (typeof data !== 'object' || data === null) return null;
-    const record = data as Record<string, unknown>;
-    return {
-      pid: typeof record.pid === 'number' ? record.pid : undefined,
-      token: typeof record.token === 'string' ? record.token : undefined,
-    };
+    return parseLockFile(readFileSync(path, 'utf8'));
   } catch {
-    return null;
-  }
-};
-
-/** True when a pid is still alive (EPERM means it exists but is not ours). */
-export const isProcessAlive = (pid: number): boolean => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    return parseLockFile(null);
   }
 };
 
@@ -80,10 +66,7 @@ export const isLockStale = (
     return true; // Vanished: the next exclusive create can win it.
   }
   const lock = readLockFile(path);
-  // A live, trusted pid owns the lock no matter how long the slow sync takes.
-  if (lock?.pid !== undefined) return !isProcessAlive(lock.pid);
-  // No usable pid (corrupt/legacy lock): only age can prove it abandoned.
-  return now() - mtimeMs > staleMs;
+  return isLockEntryStale(lock, mtimeMs, { staleMs, now: now() });
 };
 
 const randomToken = (): string =>
@@ -136,7 +119,7 @@ export const releaseLock = (handle: LockHandle | null): void => {
   if (!handle) return;
   const current = readLockFile(handle.path);
   // Strict token match: a missing or corrupt token is not ours to delete.
-  if (current?.token !== handle.token) return;
+  if (current.token !== handle.token) return;
   try {
     if (existsSync(handle.path)) unlinkSync(handle.path);
   } catch {

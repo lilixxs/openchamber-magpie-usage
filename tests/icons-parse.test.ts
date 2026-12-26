@@ -35,7 +35,11 @@ import {
   DEFAULT_FETCH_MAX_BYTES,
   MAX_ARCHIVE_COMPRESSED_BYTES,
   createFetchTransport,
+  createRuntime,
   fetchCommit,
+  isLockEntryStale,
+  isProcessAlive,
+  parseLockFile,
   parseLsRemote,
   parseCache,
   serializeCache,
@@ -50,14 +54,13 @@ import {
   acquireLock,
   releaseLock,
   isLockStale,
+  isProcessAlive as preloadIsProcessAlive,
   runPreloadSync,
 } from '../tools/icons/preload.ts';
 import {
   runIconSync,
   createTarStreamParser,
-  bundleFromArchive,
   bundleFromArchiveStream,
-  MAX_ARCHIVE_UNCOMPRESSED_BYTES,
   MAX_ARCHIVE_STREAM_BYTES,
   MAX_ARCHIVE_RETAINED_BYTES,
   MAX_TAR_ENTRIES,
@@ -78,6 +81,15 @@ const decoder = new TextDecoder();
 
 const bytesOf = (text: string): Uint8Array => encoder.encode(text);
 const textOf = (bytes: Uint8Array): string => decoder.decode(bytes);
+const streamOf = (bytes: Uint8Array, step = 4096): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < bytes.byteLength; i += step) {
+        controller.enqueue(bytes.subarray(i, Math.min(i + step, bytes.byteLength)));
+      }
+      controller.close();
+    },
+  });
 
 const respond = (
   status: number,
@@ -1941,8 +1953,8 @@ describe('sync engine: generation', () => {
     fixture.upstream.icons['alma.svg'] = svgBytes('alma');
     fixture.upstream.icons['vscode.svg'] = svgBytes('vscode');
 
-    // Verify bundleFromArchive picks up internal/gateway/*.go (excluding *_test.go).
-    const bundle = bundleFromArchive(makeArchive(fixture.upstream));
+    // Verify bundleFromArchiveStream picks up internal/gateway/*.go (excluding *_test.go).
+    const bundle = await bundleFromArchiveStream(streamOf(makeArchive(fixture.upstream)));
     expect(bundle.gatewayFiles).toEqual(['internal/gateway/science.go']);
 
     // Verify full sync resolves all five helper-struct/cross-package agents.
@@ -2247,11 +2259,11 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(calls.some((entry) => entry.url.includes('codeload.github.com'))).toBe(true);
   });
 
-  test('the archive root name supplies the snapshot sha and relative paths', () => {
+  test('the archive root name supplies the snapshot sha and relative paths', async () => {
     const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 19 });
     // The snapshot sha comes from the archive root, not from the transport's
     // commit route: the resolver takes whatever the snapshot reports.
-    const bundle = bundleFromArchive(makeArchive(fixture.upstream));
+    const bundle = await bundleFromArchiveStream(streamOf(makeArchive(fixture.upstream)));
     expect(bundle.sha).toBe(fixture.upstream.sha);
     expect(bundle.texts.get('internal/provider/presets.go')).toBe(
       fixture.upstream.files['internal/provider/presets.go'],
@@ -2271,15 +2283,15 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(bundle.agentFiles.some((path) => path.endsWith('_test.go'))).toBe(false);
   });
 
-  test('a non-gzip codeload body and an empty archive are rejected', () => {
-    expect(() => bundleFromArchive(bytesOf('<html>not gzip</html>')))
-      .toThrow('codeload archive is not gzip');
+  test('a non-gzip codeload body and an empty archive are rejected', async () => {
+    await expect(bundleFromArchiveStream(streamOf(bytesOf('<html>not gzip</html>'))))
+      .rejects.toThrow('codeload archive is not gzip');
     const archive = new Uint8Array(gzipSync(new Uint8Array(1024).fill(0)));
-    expect(() => bundleFromArchive(archive))
-      .toThrow('codeload archive is empty');
+    await expect(bundleFromArchiveStream(streamOf(archive)))
+      .rejects.toThrow('codeload archive is empty');
   });
 
-  test('malformed tar octal sizes and truncated entry bounds are rejected immediately', () => {
+  test('malformed tar octal sizes and truncated entry bounds are rejected immediately', async () => {
     const makeHeader = (name: string, sizeField: string, type = '0'): Uint8Array => {
       const header = new Uint8Array(512);
       header.set(bytesOf(name), 0);
@@ -2293,8 +2305,8 @@ describe('sync engine: codeload snapshot fallback', () => {
       'magpie-0000000000000000000000000000000000000000/test.txt',
       '-1000\0',
     );
-    expect(() => bundleFromArchive(new Uint8Array(gzipSync(negativeSizeTar))))
-      .toThrow('invalid octal');
+    await expect(bundleFromArchiveStream(streamOf(new Uint8Array(gzipSync(negativeSizeTar)))))
+      .rejects.toThrow('invalid octal');
 
     // Non-octal digits and signed values must be rejected.
     for (const badSize of ['1289\0', '+10\0', 'abc\0']) {
@@ -2302,8 +2314,8 @@ describe('sync engine: codeload snapshot fallback', () => {
         'magpie-0000000000000000000000000000000000000000/test.txt',
         badSize,
       );
-      expect(() => bundleFromArchive(new Uint8Array(gzipSync(badOctalTar))))
-        .toThrow('invalid octal');
+      await expect(bundleFromArchiveStream(streamOf(new Uint8Array(gzipSync(badOctalTar)))))
+        .rejects.toThrow('invalid octal');
     }
 
     // Entry size exceeding the remaining archive buffer must throw instead of silently slicing.
@@ -2311,8 +2323,8 @@ describe('sync engine: codeload snapshot fallback', () => {
       'magpie-0000000000000000000000000000000000000000/test.txt',
       '100\0',
     );
-    expect(() => bundleFromArchive(new Uint8Array(gzipSync(truncatedTar))))
-      .toThrow('exceeds archive bounds');
+    await expect(bundleFromArchiveStream(streamOf(new Uint8Array(gzipSync(truncatedTar)))))
+      .rejects.toThrow('exceeds archive bounds');
 
     // Empty/blank size fields (e.g. directory headers) continue to parse as 0 and advance by 512.
     const dirHeader = makeHeader(
@@ -2328,24 +2340,12 @@ describe('sync engine: codeload snapshot fallback', () => {
     const validZeroSizeTar = new Uint8Array(1024);
     validZeroSizeTar.set(dirHeader, 0);
     validZeroSizeTar.set(fileHeader, 512);
-    const bundle = bundleFromArchive(new Uint8Array(gzipSync(validZeroSizeTar)));
+    const bundle = await bundleFromArchiveStream(streamOf(new Uint8Array(gzipSync(validZeroSizeTar))));
     expect(bundle.agentFiles).toEqual(['internal/agent/empty.go']);
     expect(bundle.texts.get('internal/agent/empty.go')).toBe('');
   });
 
-  test('bundleFromArchive rejects gzip bombs exceeding uncompressed limit and enforces tar entry limits', () => {
-    // 64 MiB zero-filled payload compresses to ~65 KiB but exceeds the 32 MiB gunzip limit.
-    const raw = new Uint8Array(64 * 1024 * 1024);
-    const compressed = new Uint8Array(gzipSync(raw));
-    expect(() => bundleFromArchive(compressed))
-      .toThrow(`codeload archive exceeds uncompressed limit of ${MAX_ARCHIVE_UNCOMPRESSED_BYTES} bytes`);
-
-    // Custom uncompressed limit is respected and distinct from corrupt gzip.
-    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 19 });
-    const validArchive = makeArchive(fixture.upstream);
-    expect(() => bundleFromArchive(validArchive, 512))
-      .toThrow('codeload archive exceeds uncompressed limit of 512 bytes');
-
+  test('bundleFromArchiveStream enforces tar entry limits', async () => {
     const makeHeader = (name: string, size: number, type = '0'): Uint8Array => {
       const header = new Uint8Array(512);
       header.set(bytesOf(name), 0);
@@ -2360,8 +2360,8 @@ describe('sync engine: codeload snapshot fallback', () => {
     for (let i = 0; i <= MAX_TAR_ENTRIES; i += 1) {
       tooManyEntries.set(baseHeader, i * 512);
     }
-    expect(() => bundleFromArchive(new Uint8Array(gzipSync(tooManyEntries))))
-      .toThrow(`tar archive exceeds entry limit of ${MAX_TAR_ENTRIES}`);
+    await expect(bundleFromArchiveStream(streamOf(new Uint8Array(gzipSync(tooManyEntries)))))
+      .rejects.toThrow(`tar archive exceeds entry limit of ${MAX_TAR_ENTRIES}`);
 
     // A single tar entry exceeding MAX_TAR_ENTRY_BYTES is rejected.
     const oversizedEntrySize = MAX_TAR_ENTRY_BYTES + 1;
@@ -2370,8 +2370,8 @@ describe('sync engine: codeload snapshot fallback', () => {
       makeHeader('magpie-0000000000000000000000000000000000000000/internal/agent/huge.go', oversizedEntrySize),
       0,
     );
-    expect(() => bundleFromArchive(new Uint8Array(gzipSync(oversizedTar))))
-      .toThrow(`exceeds entry limit of ${MAX_TAR_ENTRY_BYTES} bytes`);
+    await expect(bundleFromArchiveStream(streamOf(new Uint8Array(gzipSync(oversizedTar)))))
+      .rejects.toThrow(`exceeds entry limit of ${MAX_TAR_ENTRY_BYTES} bytes`);
   });
 
   test('createFetchTransport enforces response byte limits for Content-Length, chunked streams, and null bodies', async () => {
@@ -2684,7 +2684,7 @@ describe('sync engine: codeload snapshot fallback', () => {
         controller.close();
       },
     });
-    const bundle = await bundleFromArchiveStream('yetone/magpie', chunkedStream);
+    const bundle = await bundleFromArchiveStream(chunkedStream);
     expect(bundle.sha).toBe(sha);
     expect(bundle.providerFiles).toEqual(['internal/provider/presets.go']);
     expect(bundle.agentFiles).toEqual(['internal/agent/gnu_longname_agent.go']);
@@ -2694,16 +2694,6 @@ describe('sync engine: codeload snapshot fallback', () => {
   });
 
   test('bundleFromArchiveStream rejects streaming gzip bombs, stream byte limits, and retained content limits', async () => {
-    const streamOf = (bytes: Uint8Array, step = 4096): ReadableStream<Uint8Array> =>
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          for (let i = 0; i < bytes.byteLength; i += step) {
-            controller.enqueue(bytes.subarray(i, Math.min(i + step, bytes.byteLength)));
-          }
-          controller.close();
-        },
-      });
-
     // High-compression gzip bomb (64 MiB of zeros -> ~65 KiB gzipped) hits maxStreamBytes and cancels reader.
     const bomb = new Uint8Array(gzipSync(new Uint8Array(64 * 1024 * 1024)));
     let cancelled = false;
@@ -2726,7 +2716,7 @@ describe('sync engine: codeload snapshot fallback', () => {
       },
     });
     await expect(
-      bundleFromArchiveStream('yetone/magpie', bombStream, { maxStreamBytes: 2 * 1024 * 1024 }),
+      bundleFromArchiveStream(bombStream, { maxStreamBytes: 2 * 1024 * 1024 }),
     ).rejects.toThrow(`codeload archive exceeds uncompressed limit of ${2 * 1024 * 1024} bytes`);
     expect(cancelled).toBe(true);
 
@@ -2747,12 +2737,12 @@ describe('sync engine: codeload snapshot fallback', () => {
     }
     const gz = new Uint8Array(gzipSync(tar));
     await expect(
-      bundleFromArchiveStream('yetone/magpie', streamOf(gz), { maxRetainedBytes: 4096 }),
+      bundleFromArchiveStream(streamOf(gz), { maxRetainedBytes: 4096 }),
     ).rejects.toThrow('tar archive exceeds retained content limit of 4096 bytes');
 
     // Empty stream is rejected as non-gzip.
     await expect(
-      bundleFromArchiveStream('yetone/magpie', streamOf(new Uint8Array(0))),
+      bundleFromArchiveStream(streamOf(new Uint8Array(0))),
     ).rejects.toThrow('codeload archive is not gzip');
 
     // Sanity check exported tiered limit constants cover real repo scale with headroom.
@@ -2769,7 +2759,7 @@ describe('sync engine: codeload snapshot fallback', () => {
 
     // Build a realistic large tar:
     // - 11,500 skipped non-whitelist entries (> old MAX_TAR_ENTRIES = 10,000)
-    // - One 36 MiB skipped binary asset (> old MAX_ARCHIVE_UNCOMPRESSED_BYTES = 32 MiB and > MAX_TAR_ENTRY_BYTES = 8 MiB)
+    // - One 36 MiB skipped binary asset (> old 32 MiB uncompressed limit and > MAX_TAR_ENTRY_BYTES = 8 MiB)
     // - All whitelisted Go + market.json source files from fixture
     const skippedCount = 11_500;
     const bigAssetSize = 36 * 1024 * 1024;
@@ -2854,11 +2844,11 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(result.counts?.marketProviders).toBe(10);
   });
 
-  test('a branch archive carries the commit only in the pax global comment', () => {
+  test('a branch archive carries the commit only in the pax global comment', async () => {
     const snapshotSha = testSha(60);
     const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 60 });
-    const bundle = bundleFromArchive(
-      makeBranchArchive(fixture.upstream, 'magpie-main', snapshotSha),
+    const bundle = await bundleFromArchiveStream(
+      streamOf(makeBranchArchive(fixture.upstream, 'magpie-main', snapshotSha)),
     );
     expect(bundle.sha).toBe(snapshotSha);
     expect(bundle.texts.get('internal/provider/presets.go')).toBe(
@@ -2870,8 +2860,8 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(bundle.providerFiles).toContain('internal/provider/ids.go');
     // Without a pax comment, a sha-less branch root must be refused outright.
     const shaless = makeBranchArchive(fixture.upstream, 'magpie-main', undefined);
-    expect(() => bundleFromArchive(shaless))
-      .toThrow('codeload archive has no commit sha');
+    await expect(bundleFromArchiveStream(streamOf(shaless)))
+      .rejects.toThrow('codeload archive has no commit sha');
   });
 
   test('a branch codeload snapshot wins when commits, git, refs and atom are down', async () => {
@@ -2974,6 +2964,102 @@ describe('sync engine: build failure rollback', () => {
     expect(retry.built).toBe(true);
     expect(readGenerated(runtime, SHARED)).toContain(`SOURCE_SHA = "${changed.upstream.sha}"`);
     expect(readGenerated(runtime, PANEL)).toContain(`Upstream: yetone/magpie@${changed.upstream.sha}`);
+  });
+});
+
+/* --------------------------------------------------------- shared lock helpers */
+
+describe('shared lock helpers (cache.ts)', () => {
+  test('isProcessAlive validates positive integer pids and is re-exported by preload', () => {
+    expect(preloadIsProcessAlive).toBe(isProcessAlive);
+    expect(createRuntime().pidAlive).toBe(isProcessAlive);
+    expect(isProcessAlive(process.pid)).toBe(true);
+    expect(isProcessAlive(0)).toBe(false);
+    expect(isProcessAlive(-1)).toBe(false);
+    expect(isProcessAlive(1.5)).toBe(false);
+    expect(isProcessAlive(Number.NaN)).toBe(false);
+    expect(isProcessAlive(Number.POSITIVE_INFINITY)).toBe(false);
+  });
+
+  test('parseLockFile returns empty object for empty, corrupt, or non-object JSON', () => {
+    expect(parseLockFile(null)).toEqual({});
+    expect(parseLockFile('')).toEqual({});
+    expect(parseLockFile('{corrupt')).toEqual({});
+    expect(parseLockFile('null')).toEqual({});
+    expect(parseLockFile('[]')).toEqual({});
+    expect(parseLockFile('[1, "tok"]')).toEqual({});
+    expect(parseLockFile('42')).toEqual({});
+    expect(parseLockFile('"hello"')).toEqual({});
+    expect(parseLockFile('true')).toEqual({});
+  });
+
+  test('parseLockFile extracts only numeric pid and string token', () => {
+    expect(parseLockFile(JSON.stringify({ pid: 1234, token: 'abc', extra: true }))).toEqual({
+      pid: 1234,
+      token: 'abc',
+    });
+    expect(parseLockFile(JSON.stringify({ pid: '1234', token: 5678 }))).toEqual({});
+    expect(parseLockFile(JSON.stringify({ pid: 42 }))).toEqual({ pid: 42 });
+    expect(parseLockFile(JSON.stringify({ token: 'only-token' }))).toEqual({
+      token: 'only-token',
+    });
+  });
+
+  test('isLockEntryStale treats missing mtimeMs as stale immediately', () => {
+    const calls: number[] = [];
+    const pidAlive = (pid: number): boolean => {
+      calls.push(pid);
+      return true;
+    };
+    expect(isLockEntryStale({ pid: process.pid }, undefined, { staleMs: 1000, now: 500, pidAlive })).toBe(true);
+    expect(isLockEntryStale({ pid: process.pid }, null, { staleMs: 1000, now: 500, pidAlive })).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  test('isLockEntryStale honors live pid over expired mtime and dead pid over fresh mtime', () => {
+    expect(
+      isLockEntryStale({ pid: process.pid }, 0, {
+        staleMs: 1_000,
+        now: 10 * 60 * 60 * 1_000,
+      }),
+    ).toBe(false);
+    expect(
+      isLockEntryStale({ pid: -1 }, 9_999, {
+        staleMs: 60_000,
+        now: 10_000,
+      }),
+    ).toBe(true);
+  });
+
+  test('isLockEntryStale falls back to staleMs window when pid is absent', () => {
+    expect(isLockEntryStale({}, 1_000, { staleMs: 500, now: 1_499 })).toBe(false);
+    expect(isLockEntryStale({}, 1_000, { staleMs: 500, now: 1_500 })).toBe(false);
+    expect(isLockEntryStale({}, 1_000, { staleMs: 500, now: 1_501 })).toBe(true);
+  });
+
+  test('isLockEntryStale supports custom pidAlive injection', () => {
+    const seen: number[] = [];
+    expect(
+      isLockEntryStale({ pid: 777 }, 1_000, {
+        staleMs: 10,
+        now: 99_999,
+        pidAlive: (pid) => {
+          seen.push(pid);
+          return true;
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isLockEntryStale({ pid: 888 }, 99_999, {
+        staleMs: 60_000,
+        now: 99_999,
+        pidAlive: (pid) => {
+          seen.push(pid);
+          return false;
+        },
+      }),
+    ).toBe(true);
+    expect(seen).toEqual([777, 888]);
   });
 });
 
@@ -3388,7 +3474,7 @@ describe('sync engine: movedCards and MORE_ICONS', () => {
     upstream.icons['arc-mark.svg'] = svgBytes('arc');
     upstream.extraHttp = { archive: makeArchive(upstream) };
 
-    const bundle = bundleFromArchive(upstream.extraHttp.archive!);
+    const bundle = await bundleFromArchiveStream(streamOf(upstream.extraHttp.archive!));
     expect(bundle.providerFiles).not.toContain('internal/provider/nested/ignored.go');
     expect(bundle.providerFiles).toContain('internal/provider/plugin_usage.go');
 

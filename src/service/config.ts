@@ -13,6 +13,8 @@ import {
   fallbackConfig,
   type ConfigErrorCode,
   type ConfigErrorParams,
+  type ConfigFieldIssue,
+  type ConfigIssue,
   type ServiceConfig,
 } from '../shared/magpie.ts';
 
@@ -71,18 +73,49 @@ export const modeOf = async (path: string): Promise<number> => {
   }
 };
 
-const unreadable = (
-  present: boolean,
-  message: string,
-  code: ConfigErrorCode,
-  params?: ConfigErrorParams,
-): ServiceConfig => ({
-  ...fallbackConfig(),
-  present,
-  validity: 'unreadable',
-  issue: { kind: 'unreadable', code, ...(params ? { params } : {}), message },
-  issues: [{ field: 'document', kind: 'unreadable', code, ...(params ? { params } : {}), message }],
-});
+export type ConfigFileFailure = Extract<ConfigFileRead, { kind: 'not-regular' | 'unreadable' }>;
+
+/**
+ * Maps a non-regular or unreadable config-file result to the shared message,
+ * `ConfigIssue`, and `ConfigFieldIssue[]` contract used by config read/write paths.
+ */
+export const describeConfigFileFailure = (
+  failure: ConfigFileFailure,
+): { message: string; issue: ConfigIssue; issues: ConfigFieldIssue[] } => {
+  const isNotRegular = failure.kind === 'not-regular';
+  const errorCode = isNotRegular ? null : failure.code;
+  const code: ConfigErrorCode = isNotRegular
+    ? 'config.fileNotRegular'
+    : errorCode
+      ? 'config.fileUnreadableCode'
+      : 'config.fileUnreadable';
+  const params: ConfigErrorParams | undefined = errorCode ? { errorCode } : undefined;
+  const message = isNotRegular
+    ? 'The config path is not a regular file.'
+    : `The config file could not be read (${errorCode ?? 'unknown error'}).`;
+  const issue: ConfigIssue = {
+    kind: 'unreadable',
+    code,
+    ...(params ? { params } : {}),
+    message,
+  };
+  return {
+    message,
+    issue,
+    issues: [{ field: 'document', ...issue }],
+  };
+};
+
+const unreadableConfig = (failure: ConfigFileFailure): ServiceConfig => {
+  const { issue, issues } = describeConfigFileFailure(failure);
+  return {
+    ...fallbackConfig(),
+    present: false,
+    validity: 'unreadable',
+    issue,
+    issues,
+  };
+};
 
 type ConfigCacheEntry = {
   mtimeMs: number;
@@ -118,12 +151,7 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
       return { config: fallbackConfig(), path };
     }
     return {
-      config: unreadable(
-        false,
-        `The config file could not be read (${code ?? 'unknown error'}).`,
-        code ? 'config.fileUnreadableCode' : 'config.fileUnreadable',
-        code ? { errorCode: code } : undefined,
-      ),
+      config: unreadableConfig({ kind: 'unreadable', code: code ?? null }),
       path,
     };
   }
@@ -131,7 +159,7 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
   if (!info.isFile()) {
     configCache.delete(path);
     return {
-      config: unreadable(false, 'The config path is not a regular file.', 'config.fileNotRegular'),
+      config: unreadableConfig({ kind: 'not-regular' }),
       path,
     };
   }
@@ -157,12 +185,7 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
     configCache.delete(path);
     const code = (error as NodeJS.ErrnoException).code ?? null;
     return {
-      config: unreadable(
-        false,
-        `The config file could not be read (${code ?? 'unknown error'}).`,
-        code ? 'config.fileUnreadableCode' : 'config.fileUnreadable',
-        code ? { errorCode: code } : undefined,
-      ),
+      config: unreadableConfig({ kind: 'unreadable', code }),
       path,
     };
   }
