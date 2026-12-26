@@ -11,6 +11,8 @@ import {
   CONFIG_DIR_NAME,
   CONFIG_FILE_NAME,
   fallbackConfig,
+  type ConfigErrorCode,
+  type ConfigErrorParams,
   type ServiceConfig,
 } from '../shared/magpie.ts';
 
@@ -69,12 +71,17 @@ export const modeOf = async (path: string): Promise<number> => {
   }
 };
 
-const unreadable = (present: boolean, message: string): ServiceConfig => ({
+const unreadable = (
+  present: boolean,
+  message: string,
+  code: ConfigErrorCode,
+  params?: ConfigErrorParams,
+): ServiceConfig => ({
   ...fallbackConfig(),
   present,
   validity: 'unreadable',
-  issue: { kind: 'unreadable', message },
-  issues: [{ field: 'document', kind: 'unreadable', message }],
+  issue: { kind: 'unreadable', code, ...(params ? { params } : {}), message },
+  issues: [{ field: 'document', kind: 'unreadable', code, ...(params ? { params } : {}), message }],
 });
 
 type ConfigCacheEntry = {
@@ -111,7 +118,12 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
       return { config: fallbackConfig(), path };
     }
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? 'unknown error'}).`),
+      config: unreadable(
+        false,
+        `The config file could not be read (${code ?? 'unknown error'}).`,
+        code ? 'config.fileUnreadableCode' : 'config.fileUnreadable',
+        code ? { errorCode: code } : undefined,
+      ),
       path,
     };
   }
@@ -119,7 +131,7 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
   if (!info.isFile()) {
     configCache.delete(path);
     return {
-      config: unreadable(false, 'The config path is not a regular file.'),
+      config: unreadable(false, 'The config path is not a regular file.', 'config.fileNotRegular'),
       path,
     };
   }
@@ -145,7 +157,12 @@ export const readConfig = async (path: string): Promise<ConfigRead> => {
     configCache.delete(path);
     const code = (error as NodeJS.ErrnoException).code ?? null;
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? 'unknown error'}).`),
+      config: unreadable(
+        false,
+        `The config file could not be read (${code ?? 'unknown error'}).`,
+        code ? 'config.fileUnreadableCode' : 'config.fileUnreadable',
+        code ? { errorCode: code } : undefined,
+      ),
       path,
     };
   }

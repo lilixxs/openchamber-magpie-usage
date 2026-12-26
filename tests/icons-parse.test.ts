@@ -34,6 +34,7 @@ import {
 } from '../tools/icons/parse.ts';
 import {
   DEFAULT_FETCH_MAX_BYTES,
+  MAX_ARCHIVE_COMPRESSED_BYTES,
   createFetchTransport,
   fetchCommit,
   parseLsRemote,
@@ -56,8 +57,12 @@ import {
 import {
   runIconSync,
   parseTar,
+  createTarStreamParser,
   bundleFromArchive,
+  bundleFromArchiveStream,
   MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+  MAX_ARCHIVE_STREAM_BYTES,
+  MAX_ARCHIVE_RETAINED_BYTES,
   MAX_TAR_ENTRIES,
   MAX_TAR_ENTRY_BYTES,
   PROVIDER_ICONS_JS,
@@ -2475,6 +2480,387 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(emptyRes.status).toBe(304);
     expect(emptyRes.headers.etag).toBe('"abc"');
     expect(emptyRes.body).toEqual(new Uint8Array(0));
+  });
+
+  test('createFetchTransport.getStream enforces per-request compressed limits and allows archives above 16 MiB', async () => {
+    const url = 'https://codeload.github.com/yetone/magpie/tar.gz/refs/heads/main';
+    const asFetch = (
+      fn: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
+    ): typeof fetch => fn as unknown as typeof fetch;
+
+    // Default get() still rejects > 16 MiB, while getStream({ maxBytes: MAX_ARCHIVE_COMPRESSED_BYTES }) streams > 16 MiB.
+    const eighteenMiB = 18 * 1024 * 1024;
+    const chunkSize = 1024 * 1024;
+    const largeFetch = asFetch(async () => {
+      let remaining = eighteenMiB;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (remaining <= 0) {
+            controller.close();
+            return;
+          }
+          const size = Math.min(chunkSize, remaining);
+          remaining -= size;
+          controller.enqueue(new Uint8Array(size));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Length': String(eighteenMiB) },
+      });
+    });
+    const transport = createFetchTransport(largeFetch, 5_000);
+    await expect(transport.get(url)).rejects.toThrow(
+      `response exceeds limit of ${DEFAULT_FETCH_MAX_BYTES} bytes (Content-Length: ${eighteenMiB})`,
+    );
+    const streamRes = await transport.getStream!(url, undefined, {
+      maxBytes: MAX_ARCHIVE_COMPRESSED_BYTES,
+    });
+    expect(streamRes.status).toBe(200);
+    let streamedBytes = 0;
+    const reader = streamRes.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      streamedBytes += value.byteLength;
+    }
+    expect(streamedBytes).toBe(eighteenMiB);
+
+    // Per-request compressed stream limit aborts mid-stream when chunked bytes exceed options.maxBytes.
+    let aborted = false;
+    const oversizedChunkedFetch = asFetch(async (_input, init) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+      });
+      let sent = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= 5) {
+            controller.close();
+            return;
+          }
+          sent += 1;
+          controller.enqueue(new Uint8Array(500));
+        },
+      });
+      return new Response(stream, { status: 200 });
+    });
+    const limitedRes = await createFetchTransport(oversizedChunkedFetch, 5_000).getStream!(
+      url,
+      undefined,
+      { maxBytes: 1200 },
+    );
+    const limitedReader = limitedRes.body.getReader();
+    const readAll = async (): Promise<void> => {
+      while (true) {
+        const { done } = await limitedReader.read();
+        if (done) break;
+      }
+    };
+    await expect(readAll()).rejects.toThrow('response exceeds limit of 1200 bytes');
+    expect(aborted).toBe(true);
+  });
+
+  test('createTarStreamParser and bundleFromArchiveStream handle split chunks, ustar prefix, GNU longname, PAX headers, and skipped entries', async () => {
+    const sha = testSha(65);
+    const root = `magpie-${sha}`;
+
+    const makeRawTarBlock = (
+      name: string,
+      data: Uint8Array,
+      type: string,
+      prefix = '',
+    ): Uint8Array[] => {
+      const header = new Uint8Array(512);
+      const put = (offset: number, text: string, maxLen: number): void => {
+        header.set(encoder.encode(text).subarray(0, maxLen), offset);
+      };
+      put(0, name, 100);
+      put(100, '0000644\0', 8);
+      put(108, '0000000\0', 8);
+      put(116, '0000000\0', 8);
+      put(124, `${data.length.toString(8).padStart(11, '0')}\0`, 12);
+      put(136, '00000000000\0', 12);
+      header.fill(0x20, 148, 156);
+      header[156] = type.charCodeAt(0);
+      put(257, 'ustar', 6);
+      if (prefix) put(345, prefix, 155);
+      let sum = 0;
+      for (const byte of header) sum += byte;
+      put(148, `${sum.toString(8).padStart(6, '0')}\0 `, 8);
+      const content =
+        data.length === 0 ? new Uint8Array(0) : new Uint8Array(Math.ceil(data.length / 512) * 512);
+      if (data.length > 0) content.set(data);
+      return content.length > 0 ? [header, content] : [header];
+    };
+
+    const makePaxKV = (key: string, value: string): Uint8Array => {
+      let digits = 2;
+      for (;;) {
+        const length = digits + 1 + key.length + 1 + value.length + 1;
+        if (String(length).length === digits) {
+          return bytesOf(`${length} ${key}=${value}\n`);
+        }
+        digits += 1;
+      }
+    };
+
+    const blocks: Uint8Array[] = [];
+    // PAX global header with commit sha (for branch-style archive test too).
+    blocks.push(...makeRawTarBlock('pax_global_header', makePaxKV('comment', sha), 'g'));
+    // Long directory name followed by a short regular file: longPath must not leak onto the file.
+    const longDirName = `${root}/docs/${'nested-dir-'.repeat(12)}/`;
+    blocks.push(...makeRawTarBlock('././@LongLink', bytesOf(`${longDirName}\0`), 'L'));
+    blocks.push(...makeRawTarBlock('truncated-dir', new Uint8Array(0), '5'));
+    // Regular skipped file (non-whitelisted).
+    blocks.push(...makeRawTarBlock(`${root}/README.md`, bytesOf('ignored readme'), '0'));
+    // Ustar prefix + name for a whitelisted provider file.
+    blocks.push(
+      ...makeRawTarBlock(
+        'presets.go',
+        bytesOf('package provider\nvar presets = []PresetDef{}\n'),
+        '0',
+        `${root}/internal/provider`,
+      ),
+    );
+    // GNU longname ('L') for a whitelisted agent file.
+    const gnuAgentPath = `${root}/internal/agent/gnu_longname_agent.go`;
+    blocks.push(...makeRawTarBlock('././@LongLink', bytesOf(`${gnuAgentPath}\0`), 'L'));
+    blocks.push(
+      ...makeRawTarBlock(
+        'truncated-gnu-name',
+        bytesOf('package agent\n// gnu longname\n'),
+        '0',
+      ),
+    );
+    // PAX extended header ('x') for a whitelisted market.json file.
+    const paxMarketPath = `${root}/internal/plugin/market.json`;
+    blocks.push(...makeRawTarBlock('PaxHeader/market.json', makePaxKV('path', paxMarketPath), 'x'));
+    blocks.push(...makeRawTarBlock('truncated-pax-name', bytesOf('{"providers":[]}'), '0'));
+    // Whitelisted providericons.js file.
+    blocks.push(
+      ...makeRawTarBlock(
+        `${root}/${PROVIDER_ICONS_JS}`,
+        bytesOf('export const MORE_ICONS = [];\n'),
+        '0',
+      ),
+    );
+    // Many skipped non-whitelisted entries (e.g. 200 docs/assets) that must not be retained.
+    for (let i = 0; i < 200; i += 1) {
+      blocks.push(...makeRawTarBlock(`${root}/assets/skip-${i}.bin`, bytesOf(`skip-${i}`), '0'));
+    }
+    blocks.push(new Uint8Array(512), new Uint8Array(512));
+
+    const totalLen = blocks.reduce((acc, b) => acc + b.byteLength, 0);
+    const tar = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const block of blocks) {
+      tar.set(block, pos);
+      pos += block.byteLength;
+    }
+
+    // Feed raw tar in awkward 137-byte chunks directly into createTarStreamParser.
+    const retained: string[] = [];
+    const skipped: string[] = [];
+    const directParser = createTarStreamParser({
+      shouldRetain: (path) => path.endsWith('.go') || path.endsWith('.json') || path.endsWith('.js'),
+      onFile(path, data) {
+        if (data === null) skipped.push(path);
+        else retained.push(path);
+      },
+    });
+    for (let i = 0; i < tar.byteLength; i += 137) {
+      directParser.push(tar.subarray(i, Math.min(i + 137, tar.byteLength)));
+    }
+    const summary = directParser.finish();
+    expect(summary.globalComment).toBe(sha);
+    expect(retained).toEqual([
+      `${root}/internal/provider/presets.go`,
+      gnuAgentPath,
+      paxMarketPath,
+      `${root}/${PROVIDER_ICONS_JS}`,
+    ]);
+    expect(skipped.length).toBe(201); // README.md + 200 skip-*.bin
+    expect(skipped[0]).toBe(`${root}/README.md`); // long directory name did NOT leak
+
+    // Feed gzipped tar in tiny 23-byte chunks through bundleFromArchiveStream.
+    const gzipped = new Uint8Array(gzipSync(tar));
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < gzipped.byteLength; i += 23) {
+          controller.enqueue(gzipped.subarray(i, Math.min(i + 23, gzipped.byteLength)));
+        }
+        controller.close();
+      },
+    });
+    const bundle = await bundleFromArchiveStream('yetone/magpie', chunkedStream);
+    expect(bundle.sha).toBe(sha);
+    expect(bundle.providerFiles).toEqual(['internal/provider/presets.go']);
+    expect(bundle.agentFiles).toEqual(['internal/agent/gnu_longname_agent.go']);
+    expect(bundle.texts.get('internal/plugin/market.json')).toBe('{"providers":[]}');
+    expect(bundle.texts.get(PROVIDER_ICONS_JS)).toBe('export const MORE_ICONS = [];\n');
+    expect(bundle.texts.size).toBe(4);
+  });
+
+  test('bundleFromArchiveStream rejects streaming gzip bombs, stream byte limits, and retained content limits', async () => {
+    const streamOf = (bytes: Uint8Array, step = 4096): ReadableStream<Uint8Array> =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < bytes.byteLength; i += step) {
+            controller.enqueue(bytes.subarray(i, Math.min(i + step, bytes.byteLength)));
+          }
+          controller.close();
+        },
+      });
+
+    // High-compression gzip bomb (64 MiB of zeros -> ~65 KiB gzipped) hits maxStreamBytes and cancels reader.
+    const bomb = new Uint8Array(gzipSync(new Uint8Array(64 * 1024 * 1024)));
+    let cancelled = false;
+    let bombOffset = 0;
+    const bombStream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (bombOffset > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        if (bombOffset >= bomb.byteLength) {
+          controller.close();
+          return;
+        }
+        const next = Math.min(bombOffset + 4096, bomb.byteLength);
+        controller.enqueue(bomb.subarray(bombOffset, next));
+        bombOffset = next;
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    await expect(
+      bundleFromArchiveStream('yetone/magpie', bombStream, { maxStreamBytes: 2 * 1024 * 1024 }),
+    ).rejects.toThrow(`codeload archive exceeds uncompressed limit of ${2 * 1024 * 1024} bytes`);
+    expect(cancelled).toBe(true);
+
+    // Cumulative retained bytes exceeding maxRetainedBytes is rejected even when each file is under maxEntryBytes.
+    const sha = testSha(66);
+    const root = `magpie-${sha}`;
+    const blocks: Uint8Array[] = [
+      ...tarBlocks(`${root}/internal/agent/a.go`, new Uint8Array(3000).fill(0x61)),
+      ...tarBlocks(`${root}/internal/agent/b.go`, new Uint8Array(3000).fill(0x62)),
+      new Uint8Array(512),
+      new Uint8Array(512),
+    ];
+    const tar = new Uint8Array(blocks.reduce((sum, b) => sum + b.byteLength, 0));
+    let off = 0;
+    for (const block of blocks) {
+      tar.set(block, off);
+      off += block.byteLength;
+    }
+    const gz = new Uint8Array(gzipSync(tar));
+    await expect(
+      bundleFromArchiveStream('yetone/magpie', streamOf(gz), { maxRetainedBytes: 4096 }),
+    ).rejects.toThrow('tar archive exceeds retained content limit of 4096 bytes');
+
+    // Empty stream is rejected as non-gzip.
+    await expect(
+      bundleFromArchiveStream('yetone/magpie', streamOf(new Uint8Array(0))),
+    ).rejects.toThrow('codeload archive is not gzip');
+
+    // Sanity check exported tiered limit constants cover real repo scale with headroom.
+    expect(MAX_ARCHIVE_COMPRESSED_BYTES).toBeGreaterThanOrEqual(256 * 1024 * 1024);
+    expect(MAX_ARCHIVE_STREAM_BYTES).toBeGreaterThanOrEqual(512 * 1024 * 1024);
+    expect(MAX_ARCHIVE_RETAINED_BYTES).toBeGreaterThanOrEqual(64 * 1024 * 1024);
+    expect(MAX_TAR_ENTRIES).toBeGreaterThanOrEqual(50_000);
+  });
+
+  test('runIconSync falls back to streaming codeload on 403 even when archive exceeds old 32 MiB and 10,000-entry limits', async () => {
+    const sha = testSha(67);
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha });
+    const root = `magpie-${sha}`;
+
+    // Build a realistic large tar:
+    // - 11,500 skipped non-whitelist entries (> old MAX_TAR_ENTRIES = 10,000)
+    // - One 36 MiB skipped binary asset (> old MAX_ARCHIVE_UNCOMPRESSED_BYTES = 32 MiB and > MAX_TAR_ENTRY_BYTES = 8 MiB)
+    // - All whitelisted Go + market.json source files from fixture
+    const skippedCount = 11_500;
+    const bigAssetSize = 36 * 1024 * 1024;
+    const skipHeader = tarBlocks(`${root}/docs/skip.txt`, new Uint8Array(0))[0]!;
+    const bigHeader = (() => {
+      const h = new Uint8Array(512);
+      h.set(bytesOf(`${root}/assets/large-preview.bin`), 0);
+      h.set(bytesOf('0000644\0'), 100);
+      h.set(bytesOf(`${bigAssetSize.toString(8).padStart(11, '0')}\0`), 124);
+      h[156] = 0x30;
+      h.set(bytesOf('ustar'), 257);
+      return h;
+    })();
+    const sourceBlocks: Uint8Array[] = [];
+    for (const [path, text] of Object.entries(fixture.upstream.files)) {
+      if (!path.startsWith('internal/')) continue;
+      sourceBlocks.push(...tarBlocks(`${root}/${path}`, bytesOf(text)));
+    }
+    const sourceTotal = sourceBlocks.reduce((acc, b) => acc + b.byteLength, 0);
+    const tarTotal = skippedCount * 512 + 512 + bigAssetSize + sourceTotal + 1024;
+    const tar = new Uint8Array(tarTotal);
+    let cursor = 0;
+    for (let i = 0; i < skippedCount; i += 1) {
+      tar.set(skipHeader, cursor);
+      cursor += 512;
+    }
+    tar.set(bigHeader, cursor);
+    cursor += 512 + bigAssetSize; // zero-filled skipped binary payload
+    for (const block of sourceBlocks) {
+      tar.set(block, cursor);
+      cursor += block.byteLength;
+    }
+    // Compress (highly compressible zero payload so the test runs in milliseconds).
+    const largeArchiveGz = new Uint8Array(gzipSync(tar));
+
+    let codeloadHits = 0;
+    const asFetch = (
+      fn: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
+    ): typeof fetch => fn as unknown as typeof fetch;
+
+    const mockFetch = asFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      // Simulate unauthenticated GitHub API 403 rate limiting.
+      if (url.startsWith('https://api.github.com/')) {
+        return new Response('{"message":"API rate limit exceeded"}', { status: 403 });
+      }
+      if (url.includes('/info/refs') || url.includes('/commits/main.atom')) {
+        return new Response('unavailable', { status: 503 });
+      }
+      if (url.startsWith('https://codeload.github.com/')) {
+        codeloadHits += 1;
+        return new Response(largeArchiveGz, {
+          status: 200,
+          headers: { 'Content-Type': 'application/x-gzip' },
+        });
+      }
+      const rawPrefix = `https://raw.githubusercontent.com/yetone/magpie/${sha}/`;
+      if (url.startsWith(rawPrefix)) {
+        const rel = decodeURIComponent(url.slice(rawPrefix.length));
+        const iconPrefix = 'internal/gui/assets/icons/';
+        if (rel.startsWith(iconPrefix)) {
+          const iconFile = rel.slice(iconPrefix.length);
+          const spec = fixture.upstream.icons[iconFile];
+          if (spec instanceof Uint8Array) {
+            return new Response(new Uint8Array(spec), { status: 200 });
+          }
+          return new Response('not found', { status: 404 });
+        }
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const transport = createFetchTransport(mockFetch, 30_000);
+    const runtime = makeRuntime(base);
+    runtime.gitLsRemote = { code: 127, stdout: '', stderr: 'git not found' };
+    const result = await runIconSync(syncOptions(runtime, transport, { noBuild: true }));
+    expect(result.status).toBe('updated');
+    expect(result.sha).toBe(sha);
+    expect(codeloadHits).toBe(1);
+    expect(result.counts?.presets).toBe(40);
+    expect(result.counts?.agents).toBe(30);
+    expect(result.counts?.marketProviders).toBe(10);
   });
 
   test('a branch archive carries the commit only in the pax global comment', () => {

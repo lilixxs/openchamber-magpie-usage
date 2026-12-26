@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import {
   inspectConfigDocument,
+  offsetToLineColumn,
   parseConfigText,
   readCardOrderLenient,
   recoverConfigValues,
@@ -20,6 +21,7 @@ import {
   DEFAULT_REFRESH_SECONDS,
   MAX_LOW_QUOTA_THRESHOLDS,
   MAX_PROVIDER_ICONS,
+  type ConfigErrorCode,
   type ConfigSettingsValues,
 } from '../src/shared/magpie.ts';
 import {
@@ -1124,5 +1126,103 @@ describe('AST reuse and provider map limits', () => {
     expect(valuesReused).toContain('\r\n  // header comment\r\n');
     expect(valuesReused).toContain('\r\n  /* block comment */\r\n');
     expect(valuesReused).toContain('"custom": { "keep": true },');
+  });
+});
+
+describe('structured error codes and syntax line/column tracking', () => {
+  test('offsetToLineColumn handles single-line, multi-line LF, and CRLF', () => {
+    expect(offsetToLineColumn('{"a": 1}', 0)).toEqual({ line: 1, column: 1 });
+    expect(offsetToLineColumn('{"a": 1}', 6)).toEqual({ line: 1, column: 7 });
+
+    const lf = '{\n  "a": 1,\n  "b": 2\n}';
+    expect(offsetToLineColumn(lf, lf.indexOf('"b"'))).toEqual({ line: 3, column: 3 });
+
+    const crlf = '{\r\n  "a": 1,\r\n  "b": 2\r\n}';
+    expect(offsetToLineColumn(crlf, crlf.indexOf('"b"'))).toEqual({ line: 3, column: 3 });
+  });
+
+  test('reports accurate 1-based line and column for single-line, multi-line LF, CRLF, and BOM syntax errors', () => {
+    // Single line: trailing comma before closing brace
+    const single = validateRawConfigDocument('{"baseUrl":"https://magpie.example.com",}', DEFAULT_BASE_URL);
+    expect(single.ok).toBe(false);
+    if (!single.ok) {
+      expect(single.code).toBe('config.syntax');
+      expect(single.line).toBe(1);
+      expect(single.column).toBeGreaterThanOrEqual(40);
+      expect(single.params?.syntaxError).toBe('PropertyNameExpected');
+    }
+
+    // Multi-line LF: missing comma before "refreshSeconds" on line 3, col 3
+    const multiLf = '{\n  "baseUrl": "https://magpie.example.com"\n  "refreshSeconds": 60\n}';
+    const parsedLf = parseConfigText(multiLf).config;
+    expect(parsedLf.issue?.code).toBe('config.syntax');
+    expect(parsedLf.issue?.line).toBe(3);
+    expect(parsedLf.issue?.column).toBe(3);
+    expect(parsedLf.issue?.params?.syntaxError).toBe('CommaExpected');
+    expect(parsedLf.issues[0]?.line).toBe(3);
+    expect(parsedLf.issues[0]?.column).toBe(3);
+
+    // Multi-line CRLF: identical 1-based line and column
+    const multiCrlf = '{\r\n  "baseUrl": "https://magpie.example.com"\r\n  "refreshSeconds": 60\r\n}';
+    const parsedCrlf = validateRawConfigDocument(multiCrlf, DEFAULT_BASE_URL);
+    expect(parsedCrlf.ok).toBe(false);
+    if (!parsedCrlf.ok) {
+      expect(parsedCrlf.code).toBe('config.syntax');
+      expect(parsedCrlf.line).toBe(3);
+      expect(parsedCrlf.column).toBe(3);
+      expect(parsedCrlf.params?.syntaxError).toBe('CommaExpected');
+    }
+
+    // Leading UTF-8 BOM: single BOM does not shift column 1
+    const withBom = `\uFEFF${multiCrlf}`;
+    const parsedBom = validateRawConfigDocument(withBom, DEFAULT_BASE_URL);
+    expect(parsedBom.ok).toBe(false);
+    if (!parsedBom.ok) {
+      expect(parsedBom.code).toBe('config.syntax');
+      expect(parsedBom.line).toBe(3);
+      expect(parsedBom.column).toBe(3);
+      expect(parsedBom.params?.syntaxError).toBe('CommaExpected');
+    }
+  });
+
+  test('assigns stable structured error codes for duplicate keys, non-object root, and all fields', () => {
+    const cases: Array<[string, ConfigErrorCode, Record<string, string | number> | undefined]> = [
+      ['{"baseUrl":"https://a.test","baseUrl":"https://b.test"}', 'config.duplicateKey', { keys: 'baseUrl' }],
+      ['[1, 2, 3]', 'config.notObject', undefined],
+      ['{"baseUrl": 123}', 'config.baseUrl.notString', undefined],
+      ['{"baseUrl": "   "}', 'config.baseUrl.empty', undefined],
+      ['{"baseUrl": "/relative"}', 'config.baseUrl.notAbsolute', undefined],
+      ['{"baseUrl": "ftp://example.com"}', 'config.baseUrl.invalidProtocol', undefined],
+      ['{"baseUrl": "https://u:p@example.com"}', 'config.baseUrl.hasCredentials', undefined],
+      ['{"baseUrl": "https://example.com/?a=1"}', 'config.baseUrl.hasQueryOrFragment', undefined],
+      ['{"baseUrl": "http://example.com"}', 'config.baseUrl.httpsRequired', undefined],
+      ['{"apiKey": 42}', 'config.apiKey.notString', undefined],
+      ['{"apiKey": "   "}', 'config.apiKey.empty', undefined],
+      ['{"apiKey": "has space"}', 'config.apiKey.invalidChars', undefined],
+      ['{"apiKeyEnv": 1}', 'config.apiKeyEnv.notString', undefined],
+      ['{"apiKeyEnv": ""}', 'config.apiKeyEnv.empty', undefined],
+      ['{"apiKeyEnv": "1BAD"}', 'config.apiKeyEnv.invalidName', undefined],
+      ['{"refreshSeconds": 1.5}', 'config.refreshSeconds.notInteger', undefined],
+      ['{"refreshSeconds": 1}', 'config.refreshSeconds.outOfRange', { min: 5, max: 3600 }],
+      ['{"fontScale": 10}', 'config.fontScale.outOfRange', { min: 50, max: 200 }],
+      ['{"language": ""}', 'config.language.invalid', undefined],
+      ['{"cardOrder": "bad"}', 'config.cardOrder.notArray', undefined],
+      ['{"cardOrder": [""]}', 'config.cardOrder.invalidEntry', { max: 200 }],
+      ['{"providerIcons": []}', 'config.providerIcons.notObject', undefined],
+      ['{"providerIcons": {"": "claude"}}', 'config.providerIcons.invalidKey', { max: 80 }],
+      ['{"providerIcons": {"claude": ""}}', 'config.providerIcons.invalidValue', { max: 80 }],
+      ['{"lowQuotaThresholds": []}', 'config.lowQuotaThresholds.notObject', undefined],
+      ['{"lowQuotaThresholds": {"": 10}}', 'config.lowQuotaThresholds.invalidKey', { max: 80 }],
+      ['{"lowQuotaThresholds": {"claude": 150}}', 'config.lowQuotaThresholds.invalidValue', { min: 0, max: 100 }],
+    ];
+
+    for (const [text, expectedCode, expectedParams] of cases) {
+      const result = validateRawConfigDocument(text, DEFAULT_BASE_URL);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe(expectedCode);
+        if (expectedParams) expect(result.params).toEqual(expectedParams);
+      }
+    }
   });
 });
