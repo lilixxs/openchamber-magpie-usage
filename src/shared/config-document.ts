@@ -11,6 +11,7 @@
 import {
   applyEdits,
   findNodeAtLocation,
+  getNodeValue,
   modify,
   parse,
   parseTree,
@@ -74,7 +75,7 @@ export const splitLeadingBom = (text: string): { body: string; bom: boolean } =>
   text.startsWith('\uFEFF') ? { body: text.slice(1), bom: true } : { body: text, bom: false };
 
 export type ConfigDocumentInspection =
-  | { state: 'ok'; value: Record<string, unknown> }
+  | { state: 'ok'; value: Record<string, unknown>; tree: Node }
   | { state: 'syntax'; errors: string[] }
   | { state: 'duplicate'; keys: string[] }
   | { state: 'non-object' };
@@ -99,23 +100,20 @@ const topLevelPropertyCounts = (root: Node): Map<string, number> => {
 export const inspectConfigDocument = (text: string): ConfigDocumentInspection => {
   const { body } = splitLeadingBom(text);
   const errors: ParseError[] = [];
-  const value = parse(body, errors, JSONC_PARSE_OPTIONS);
+  const tree = parseTree(body, errors, JSONC_PARSE_OPTIONS);
   if (errors.length > 0) {
     const codes = [...new Set(errors.map((error) => printParseErrorCode(error.error)))];
     return { state: 'syntax', errors: codes };
   }
-  if (!isRecord(value)) return { state: 'non-object' };
+  if (!tree || tree.type !== 'object') return { state: 'non-object' };
 
-  const tree = parseTree(body, [], JSONC_PARSE_OPTIONS);
-  if (tree) {
-    const keys = [...topLevelPropertyCounts(tree)]
-      .filter(([, count]) => count > 1)
-      .map(([key]) => key)
-      .sort();
-    if (keys.length > 0) return { state: 'duplicate', keys };
-  }
+  const keys = [...topLevelPropertyCounts(tree)]
+    .filter(([, count]) => count > 1)
+    .map(([key]) => key)
+    .sort();
+  if (keys.length > 0) return { state: 'duplicate', keys };
 
-  return { state: 'ok', value };
+  return { state: 'ok', value: getNodeValue(tree) as Record<string, unknown>, tree };
 };
 
 const invalidConfig = (issue: ConfigFieldIssue, message: string): { config: ServiceConfig } => ({
@@ -270,13 +268,11 @@ export const parseConfigText = (text: string): { config: ServiceConfig } => {
     );
   }
 
-  // `inspection.value` already lost any `__proto__` provider key to the parser's
-  // setter; rebuild the map fields from the tree so own keys survive.
-  const { body } = splitLeadingBom(text);
-  const tree = parseTree(body, [], JSONC_PARSE_OPTIONS);
-  const icons = providerIconsFromTree(tree);
+  // Rebuild the map fields from the AST so own `__proto__` provider keys
+  // survive as plain-object own data properties.
+  const icons = providerIconsFromTree(inspection.tree);
   if (icons !== null) parsed.config.providerIcons = icons;
-  const thresholds = lowQuotaThresholdsFromTree(tree);
+  const thresholds = lowQuotaThresholdsFromTree(inspection.tree);
   if (thresholds !== null) parsed.config.lowQuotaThresholds = thresholds;
 
   return { config: parsed.config };
@@ -484,19 +480,13 @@ export const recoverConfigValues = (text: string): ConfigRecoveryResult => {
   return result;
 };
 
-/**
- * Replaces the value range of the root `cardOrder`, or inserts a missing
- * property after the last property. Only that range is touched: comments,
- * unknown keys, and other formatting stay byte for byte. Comments inside the
- * old array are dropped, as documented in the template.
- */
-export const setCardOrderText = (text: string, order: string[]): string | null => {
-  const { body, bom } = splitLeadingBom(text);
-  const inspection = inspectConfigDocument(body);
-  if (inspection.state !== 'ok') return null;
-
-  const tree = parseTree(body, [], JSONC_PARSE_OPTIONS);
-  if (!tree || tree.type !== 'object') return null;
+const applyCardOrderToTree = (
+  body: string,
+  bom: boolean,
+  tree: Node,
+  order: string[],
+): string | null => {
+  if (tree.type !== 'object') return null;
 
   const eol = body.includes('\r\n') ? '\r\n' : '\n';
   const indentMatch = /^([ \t]+)"/m.exec(body);
@@ -539,6 +529,24 @@ export const setCardOrderText = (text: string, order: string[]): string | null =
   return bom ? `\uFEFF${next}` : next;
 };
 
+/**
+ * Replaces the value range of the root `cardOrder`, or inserts a missing
+ * property after the last property. Only that range is touched: comments,
+ * unknown keys, and other formatting stay byte for byte. Comments inside the
+ * old array are dropped, as documented in the template.
+ */
+export const setCardOrderText = (
+  text: string,
+  order: string[],
+  inspection?: ConfigDocumentInspection,
+): string | null => {
+  const { body, bom } = splitLeadingBom(text);
+  const checked = inspection ?? inspectConfigDocument(text);
+  if (checked.state !== 'ok') return null;
+
+  return applyCardOrderToTree(body, bom, checked.tree, order);
+};
+
 /** The last root-level property with `key`, or `undefined`. */
 const findRootProperty = (tree: Node | undefined, key: string): Node | undefined => {
   if (!tree || tree.type !== 'object' || !tree.children) return undefined;
@@ -566,6 +574,7 @@ const validateProviderIconsNode = (node: Node | undefined): ProviderIconsValidat
   }
 
   const icons: Record<string, string> = {};
+  let count = 0;
   for (const child of node.children) {
     if (child.type !== 'property') continue;
     const keyNode = child.children?.[0];
@@ -592,13 +601,14 @@ const validateProviderIconsNode = (node: Node | undefined): ProviderIconsValidat
         message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
       };
     }
+    if (!Object.hasOwn(icons, key)) count += 1;
     Object.defineProperty(icons, key, {
       value: valueNode.value,
       enumerable: true,
       writable: true,
       configurable: true,
     });
-    if (Object.keys(icons).length > MAX_PROVIDER_ICONS) {
+    if (count > MAX_PROVIDER_ICONS) {
       return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
     }
   }
@@ -620,6 +630,7 @@ const validateLowQuotaThresholdsNode = (node: Node | undefined): LowQuotaThresho
   }
 
   const thresholds: Record<string, number> = {};
+  let count = 0;
   for (const child of node.children) {
     if (child.type !== 'property') continue;
     const keyNode = child.children?.[0];
@@ -647,13 +658,14 @@ const validateLowQuotaThresholdsNode = (node: Node | undefined): LowQuotaThresho
         message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
       };
     }
+    if (!Object.hasOwn(thresholds, key)) count += 1;
     Object.defineProperty(thresholds, key, {
       value: valueNode.value === 0 ? 0 : valueNode.value,
       enumerable: true,
       writable: true,
       configurable: true,
     });
-    if (Object.keys(thresholds).length > MAX_LOW_QUOTA_THRESHOLDS) {
+    if (count > MAX_LOW_QUOTA_THRESHOLDS) {
       return {
         ok: false,
         message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`,
@@ -674,10 +686,11 @@ const validateLowQuotaThresholdsNode = (node: Node | undefined): LowQuotaThresho
 export const setConfigValuesText = (
   text: string,
   values: ConfigSettingsValues,
+  inspection?: ConfigDocumentInspection,
 ): string | null => {
   const { body, bom } = splitLeadingBom(text);
-  const inspection = inspectConfigDocument(body);
-  if (inspection.state !== 'ok') return null;
+  const checked = inspection ?? inspectConfigDocument(text);
+  if (checked.state !== 'ok') return null;
 
   const eol = body.includes('\r\n') ? '\r\n' : '\n';
   const indentMatch = /^([ \t]+)"/m.exec(body);
@@ -706,7 +719,9 @@ export const setConfigValuesText = (
     edited = applyEdits(edited, modify(edited, [key], value, { formattingOptions }));
   }
 
-  return setCardOrderText(bom ? `\uFEFF${edited}` : edited, values.cardOrder);
+  const editedTree = parseTree(edited, [], JSONC_PARSE_OPTIONS);
+  if (!editedTree || editedTree.type !== 'object') return null;
+  return applyCardOrderToTree(edited, bom, editedTree, values.cardOrder);
 };
 
 /**
@@ -772,12 +787,10 @@ export const validateRawConfigDocument = (
   });
   if (!validated.ok) return { ok: false, message: validated.message };
 
-  // `inspection.value` loses an own `__proto__` provider name to the parser's
-  // setter, so map fields are validated and rebuilt from the tree instead.
-  const { body } = splitLeadingBom(text);
-  const tree = parseTree(body, [], JSONC_PARSE_OPTIONS);
+  // Validate and rebuild map fields from the AST so own `__proto__` provider
+  // keys survive as plain-object own data properties.
   let providerIcons = validated.value.providerIcons;
-  const property = findRootProperty(tree, 'providerIcons');
+  const property = findRootProperty(inspection.tree, 'providerIcons');
   if (property) {
     const strict = validateProviderIconsNode(property.children?.[1]);
     if (!strict.ok) return { ok: false, message: strict.message };
@@ -785,7 +798,7 @@ export const validateRawConfigDocument = (
   }
 
   let lowQuotaThresholds = validated.value.lowQuotaThresholds;
-  const thresholdProperty = findRootProperty(tree, 'lowQuotaThresholds');
+  const thresholdProperty = findRootProperty(inspection.tree, 'lowQuotaThresholds');
   if (thresholdProperty) {
     const strict = validateLowQuotaThresholdsNode(thresholdProperty.children?.[1]);
     if (!strict.ok) return { ok: false, message: strict.message };
