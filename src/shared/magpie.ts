@@ -1223,6 +1223,8 @@ export type QuotaReport = {
   kept: boolean;
   /** True when a manual refresh was served from the throttle window. */
   throttled: boolean;
+  /** Remaining throttle cooldown in seconds when `throttled` is true. */
+  retryAfterSeconds?: number;
   /**
    * True when the cards are an earlier snapshot: the gateway's `kept=1` cache
    * was empty, or the manual refresh was throttled.

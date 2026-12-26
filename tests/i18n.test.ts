@@ -372,3 +372,17 @@ describe('localization copy governance', () => {
     expect(ar['settings.notice.rebuild']).not.toContain('الملف الأصلي');
   });
 });
+
+describe('throttle countdown translations', () => {
+  test('formats quotas.stamp.throttledAfter across en, zh-CN, and ar bundles', () => {
+    const fallback = messagesFor('en');
+    for (const [locale, expected] of [
+      ['en', 'throttled (18s)'],
+      ['zh-CN', '已限流 (18 秒)'],
+      ['ar', 'مُقيَّد (18 ثانية)'],
+    ] as const) {
+      const t = createTranslator({ messages: messagesFor(locale), fallback, locale });
+      expect(t('quotas.stamp.throttledAfter', { seconds: 18 })).toBe(expected);
+    }
+  });
+});

@@ -3894,6 +3894,7 @@ var createService = (options) => {
     const { kept, refresh } = opts;
     const current = now();
     if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((refreshMinIntervalMs - (current - lastFreshAt)) / 1000));
       return {
         ok: true,
         value: {
@@ -3903,6 +3904,7 @@ var createService = (options) => {
           fetchedAt: new Date(current).toISOString(),
           kept: false,
           throttled: true,
+          retryAfterSeconds,
           stale: true,
           asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
           cards: lastGoodCards
