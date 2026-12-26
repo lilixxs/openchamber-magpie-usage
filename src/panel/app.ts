@@ -121,6 +121,15 @@ const SETTINGS_RAW_PANEL_ID = 'settings-raw-panel';
  */
 const PANEL_DEFAULT_BASE_URL = ['http:', '//127.0.0.1', ':3425'].join('');
 
+/** Multiplier applied to `refreshSeconds` while the panel document is hidden. */
+export const HIDDEN_REFRESH_MULTIPLIER = 5;
+/** Floor for the hidden polling interval (seconds), keeping low-frequency snapshots active. */
+export const MIN_HIDDEN_REFRESH_SECONDS = 300;
+
+/** Returns the effective polling interval in seconds for the current visibility state. */
+export const effectiveRefreshSeconds = (seconds: number, hidden: boolean): number =>
+  hidden ? Math.max(seconds * HIDDEN_REFRESH_MULTIPLIER, MIN_HIDDEN_REFRESH_SECONDS) : seconds;
+
 export type PanelOptions = {
   /** The host bridge to read through; the panel never reaches the network itself. */
   host: HostClient;
@@ -366,6 +375,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   };
 
   let activeFontScale = DEFAULT_FONT_SCALE;
+  let lastRefreshAt: number | null = null;
+  let pendingConfigRender = false;
+  let pendingUsageRender = false;
+  let pendingQuotasRender = false;
+  let usageError: string | null = null;
+  let quotaError: string | null = null;
 
   type InitMessage = { key: string; vars?: MessageVars };
   type InitState = 'idle' | 'running' | 'done' | 'failed';
@@ -699,7 +714,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
    */
   const noteConfigLoadFailure = (message: string): void => {
     state.configLoadError = message;
-    setMessage(banner, message);
+    if (!document.hidden) setMessage(banner, message);
     renderConfig();
     void syncLocale();
   };
@@ -711,17 +726,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     state.configLoadError = null;
     state.config = value as unknown as ConfigReport;
-    // `providerIcons` and `lowQuotaThresholds` may have changed while the cards
-    // were already on screen; update marks and low-quota indicators in place
-    // instead of rebuilding the list.
-    refreshLogos();
-    refreshLowQuotaIndicators();
     // A failed save keeps the on-screen order; do not let a later config read
     // snap the cards back to the old file order before the next retry.
     if (state.orderError === null) {
       state.order = Array.isArray(value.cardOrder)
         ? value.cardOrder.filter((entry): entry is string => typeof entry === 'string')
         : [];
+    }
+    // `providerIcons` and `lowQuotaThresholds` may have changed while the cards
+    // were already on screen; update marks and low-quota indicators in place
+    // instead of rebuilding the list. Defer DOM updates while hidden.
+    if (!document.hidden) {
+      refreshLogos();
+      refreshLowQuotaIndicators();
     }
     renderConfig();
     void syncLocale();
@@ -744,6 +761,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const applyUsageFailure = (message: string): void => {
     state.usage = null;
+    usageError = message;
+    if (document.hidden) {
+      pendingUsageRender = true;
+      return;
+    }
+    pendingUsageRender = false;
     renderUsageError(message);
   };
 
@@ -752,7 +775,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       applyUsageFailure(t('error.shape.usage'));
       return;
     }
+    usageError = null;
     state.usage = value as unknown as UsageReport;
+    lastRefreshAt = Date.now();
     renderUsage();
   };
 
@@ -768,6 +793,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const applyQuotaFailure = (message: string): void => {
     state.quotas = null;
+    quotaError = message;
+    if (document.hidden) {
+      pendingQuotasRender = true;
+      return;
+    }
+    pendingQuotasRender = false;
     renderQuotaError(message);
   };
 
@@ -776,7 +807,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       applyQuotaFailure(t('error.shape.quotas'));
       return;
     }
+    quotaError = null;
     state.quotas = value as unknown as QuotaReport;
+    lastRefreshAt = Date.now();
     renderQuotas();
   };
 
@@ -1017,18 +1050,25 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const renderConfig = (): void => {
     const config = state.config;
     if (config) {
-      const fontScale = typeof config.fontScale === 'number' ? config.fontScale : DEFAULT_FONT_SCALE;
-      applyFontScale(fontScale);
-      setText(
-        subtitle,
-        t(config.loopback ? 'usage.endpoint.loopback' : 'usage.endpoint.remote', { host: config.host }),
-      );
       // A confirmed existing file resolves a failed automatic create; the real
       // storage warnings (`markerFailed`, `createdMarkerFailed`) still stand.
       if (config.present && config.validity !== 'missing' && initMessage?.key === 'config.init.createFailed') {
         initMessage = null;
       }
       schedule(config.refreshSeconds);
+    }
+    if (document.hidden) {
+      pendingConfigRender = true;
+      return;
+    }
+    pendingConfigRender = false;
+    if (config) {
+      const fontScale = typeof config.fontScale === 'number' ? config.fontScale : DEFAULT_FONT_SCALE;
+      applyFontScale(fontScale);
+      setText(
+        subtitle,
+        t(config.loopback ? 'usage.endpoint.loopback' : 'usage.endpoint.remote', { host: config.host }),
+      );
     }
     renderSettingsSurface();
   };
@@ -1048,6 +1088,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const renderUsage = (): void => {
     const usage = state.usage;
     if (!usage) return;
+    if (document.hidden) {
+      pendingUsageRender = true;
+      return;
+    }
+    pendingUsageRender = false;
 
     setMessage(banner, null);
     const totals = usage.totals;
@@ -1768,6 +1813,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     // A card is being dragged: rebuilding the list would drop it mid-gesture.
     // The next paint happens on drop.
     if (state.dragging) return;
+    if (document.hidden) {
+      pendingQuotasRender = true;
+      return;
+    }
+    pendingQuotasRender = false;
 
     const active = document.activeElement;
     let savedFocus: { key: string; selector: '.quo-logo' | '.quo-summary' } | null = null;
@@ -1814,15 +1864,49 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   let timer: number | undefined;
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
+  let scheduledSeconds: number | undefined;
 
   const schedule = (seconds: number): void => {
     if (disposed) return;
-    if (timer !== undefined && seconds === refreshSeconds) return;
     refreshSeconds = seconds;
+    const targetSeconds = effectiveRefreshSeconds(seconds, document.hidden);
+    if (timer !== undefined && targetSeconds === scheduledSeconds) return;
+    scheduledSeconds = targetSeconds;
     if (timer !== undefined) window.clearInterval(timer);
     timer = window.setInterval(() => {
       void cycle('auto');
-    }, seconds * 1000);
+    }, targetSeconds * 1000);
+  };
+
+  const flushPendingRenders = (): void => {
+    if (document.hidden || disposed) return;
+    if (pendingConfigRender) {
+      pendingConfigRender = false;
+      if (state.configLoadError !== null) {
+        setMessage(banner, state.configLoadError);
+      }
+      renderConfig();
+      if (state.config !== null && !pendingQuotasRender) {
+        refreshLogos();
+        refreshLowQuotaIndicators();
+      }
+    }
+    if (pendingUsageRender) {
+      pendingUsageRender = false;
+      if (state.usage !== null) {
+        renderUsage();
+      } else if (usageError !== null) {
+        renderUsageError(usageError);
+      }
+    }
+    if (pendingQuotasRender) {
+      pendingQuotasRender = false;
+      if (state.quotas !== null) {
+        renderQuotas();
+      } else if (quotaError !== null) {
+        renderQuotaError(quotaError);
+      }
+    }
   };
 
   const setBusy = (busy: boolean): void => {
@@ -3995,6 +4079,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   let started = false;
 
+  const onVisibilityChange = (): void => {
+    if (disposed || !started) return;
+    if (document.hidden) {
+      schedule(refreshSeconds);
+      return;
+    }
+    flushPendingRenders();
+    schedule(refreshSeconds);
+    if (lastRefreshAt === null || Date.now() - lastRefreshAt > refreshSeconds * 1000) {
+      void cycle('auto');
+    }
+  };
+
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
   const unsubscribeReady = host.onReady((context) => {
     if (disposed) return;
     // Theme and host facts are applied on every snapshot; the controls were
@@ -4022,10 +4121,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       // Wipe any open plaintext `apiKey` from the DOM and the draft closures;
       // a disposed panel must not keep the key in memory.
       closeSettings(true, false);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (timer !== undefined) {
         window.clearInterval(timer);
         timer = undefined;
       }
+      scheduledSeconds = undefined;
       if (toastTimer !== undefined) {
         window.clearTimeout(toastTimer);
         toastTimer = undefined;

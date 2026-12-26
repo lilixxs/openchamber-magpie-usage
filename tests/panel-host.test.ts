@@ -15,7 +15,7 @@ import type {
   ServiceStatus,
 } from '@openchamber/sdk';
 
-import { mountPanel, type PanelHandle } from '../src/panel/app.ts';
+import { effectiveRefreshSeconds, mountPanel, type PanelHandle } from '../src/panel/app.ts';
 import {
   cardOrderKeys,
   type ConfigRawReport,
@@ -4863,5 +4863,327 @@ describe('snapshot endpoint and fallback', () => {
       ['POST', '/config/save', undefined],
       ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
     ]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Background visibility polling and deferred rendering                       */
+/* -------------------------------------------------------------------------- */
+
+describe('background visibility polling and deferred rendering', () => {
+  type ScheduledTimer = { id: number; ms: number; fn: () => void };
+
+  const installTimerSpy = () => {
+    const scheduled: ScheduledTimer[] = [];
+    const cleared: number[] = [];
+    let nextId = 1;
+    const originalSetInterval = window.setInterval;
+    const originalClearInterval = window.clearInterval;
+
+    window.setInterval = ((fn: TimerHandler, ms?: number) => {
+      const id = nextId++;
+      if (typeof fn === 'function') {
+        scheduled.push({ id, ms: Number(ms ?? 0), fn: fn as () => void });
+      }
+      return id;
+    }) as unknown as typeof window.setInterval;
+
+    window.clearInterval = ((id?: number) => {
+      if (typeof id === 'number') cleared.push(id);
+    }) as unknown as typeof window.clearInterval;
+
+    return {
+      scheduled,
+      cleared,
+      latest: (): ScheduledTimer => {
+        const last = scheduled[scheduled.length - 1];
+        if (!last) throw new Error('expected at least one scheduled interval');
+        return last;
+      },
+      restore: () => {
+        window.setInterval = originalSetInterval;
+        window.clearInterval = originalClearInterval;
+      },
+    };
+  };
+
+  const installVisibilityControl = (initialHidden = false) => {
+    let hidden = initialHidden;
+    Object.defineProperty(dom.document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    return {
+      setHidden: (next: boolean) => {
+        hidden = next;
+        dom.document.dispatchEvent(new dom.Event('visibilitychange'));
+      },
+    };
+  };
+
+  test('effectiveRefreshSeconds computes foreground and throttled hidden intervals', () => {
+    expect(effectiveRefreshSeconds(5, false)).toBe(5);
+    expect(effectiveRefreshSeconds(5, true)).toBe(300);
+    expect(effectiveRefreshSeconds(30, false)).toBe(30);
+    expect(effectiveRefreshSeconds(30, true)).toBe(300);
+    expect(effectiveRefreshSeconds(60, false)).toBe(60);
+    expect(effectiveRefreshSeconds(60, true)).toBe(300);
+    expect(effectiveRefreshSeconds(120, false)).toBe(120);
+    expect(effectiveRefreshSeconds(120, true)).toBe(600);
+  });
+
+  test('switches between foreground and throttled hidden polling intervals on visibilitychange', async () => {
+    const timers = installTimerSpy();
+    const visibility = installVisibilityControl(false);
+    try {
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          return json(
+            snapshotReport({
+              config: configReport({ refreshSeconds: 30 }),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+
+      // Starts at default 60s on ready, then reschedules to configured 30s.
+      expect(timers.latest().ms).toBe(30_000);
+
+      // Hiding immediately reschedules to Math.max(30 * 5, 300) = 300s.
+      visibility.setHidden(true);
+      expect(timers.latest().ms).toBe(300_000);
+      expect(timers.cleared.length).toBeGreaterThanOrEqual(2);
+
+      // Returning to visible switches back to foreground 30s.
+      visibility.setHidden(false);
+      expect(timers.latest().ms).toBe(30_000);
+    } finally {
+      timers.restore();
+    }
+  });
+
+  test('updates in-memory snapshot while hidden, defers DOM redraws, and renders cache on visible without overdue catch-up', async () => {
+    const timers = installTimerSpy();
+    const visibility = installVisibilityControl(false);
+    const originalNow = Date.now;
+    let now = 1_700_000_000_000;
+    Date.now = () => now;
+
+    try {
+      let callsCount = 10;
+      let cards: QuotaCard[] = quotaCards();
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          const usage = usageReport('today');
+          usage.totals.calls = callsCount;
+          return json(
+            snapshotReport({
+              config: configReport({ refreshSeconds: 60 }),
+              usage: { ok: true, value: usage },
+              quotas: { ok: true, value: quotaReport({ cards }) },
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+
+      const firstCardBefore = root.querySelector('.quo-card');
+      expect(firstCardBefore).not.toBeNull();
+      expect([...root.querySelectorAll('.kpi .kpi-value')][2]?.textContent).toBe('10');
+      expect(cardKeys()).toEqual([DEEPSEEK_KEY, OPENROUTER_KEY, OPENCODE_KEY]);
+
+      // Hide the panel and prepare updated backend data.
+      visibility.setHidden(true);
+      expect(timers.latest().ms).toBe(300_000);
+
+      callsCount = 42;
+      cards = quotaCards().slice(0, 1);
+      host.requests.length = 0;
+
+      // Trigger the low-frequency background timer 20s later.
+      now += 20_000;
+      timers.latest().fn();
+      await drain();
+
+      // Background poll executed, but DOM was NOT redrawn while hidden.
+      expect(host.requests.map((r) => r.path)).toEqual(['/v1/magpie/snapshot']);
+      expect(root.querySelector('.quo-card')).toBe(firstCardBefore);
+      expect([...root.querySelectorAll('.kpi .kpi-value')][2]?.textContent).toBe('10');
+      expect(cardKeys()).toEqual([DEEPSEEK_KEY, OPENROUTER_KEY, OPENCODE_KEY]);
+
+      // Return to visible 10s after the background refresh (<= 60s refreshSeconds).
+      host.requests.length = 0;
+      now += 10_000;
+      visibility.setHidden(false);
+
+      // Cached snapshot is painted synchronously without waiting for a new fetch.
+      expect([...root.querySelectorAll('.kpi .kpi-value')][2]?.textContent).toBe('42');
+      expect(cardKeys()).toEqual([DEEPSEEK_KEY]);
+      // Timer switches back to foreground 60s, and no catch-up request is sent.
+      expect(timers.latest().ms).toBe(60_000);
+      await drain();
+      expect(host.requests.length).toBe(0);
+    } finally {
+      Date.now = originalNow;
+      timers.restore();
+    }
+  });
+
+  test('renders cached snapshot immediately and triggers catch-up refresh when overdue on visible', async () => {
+    const timers = installTimerSpy();
+    const visibility = installVisibilityControl(false);
+    const originalNow = Date.now;
+    let now = 1_700_000_000_000;
+    Date.now = () => now;
+
+    try {
+      let callsCount = 10;
+      const catchUp: { release?: () => void } = {};
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          if (callsCount === 99) {
+            return new Promise<Reply>((resolve) => {
+              catchUp.release = () => {
+                const usage = usageReport('today');
+                usage.totals.calls = 99;
+                resolve(
+                  json(
+                    snapshotReport({
+                      config: configReport({ refreshSeconds: 60 }),
+                      usage: { ok: true, value: usage },
+                      quotas: { ok: true, value: quotaReport() },
+                    }),
+                  ),
+                );
+              };
+            });
+          }
+          const usage = usageReport('today');
+          usage.totals.calls = callsCount;
+          return json(
+            snapshotReport({
+              config: configReport({ refreshSeconds: 60 }),
+              usage: { ok: true, value: usage },
+              quotas: { ok: true, value: quotaReport() },
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+      expect([...root.querySelectorAll('.kpi .kpi-value')][2]?.textContent).toBe('10');
+
+      // Hide and perform one background poll with callsCount = 25.
+      visibility.setHidden(true);
+      callsCount = 25;
+      now += 30_000;
+      timers.latest().fn();
+      await drain();
+      expect([...root.querySelectorAll('.kpi .kpi-value')][2]?.textContent).toBe('10');
+
+      // Advance past refreshSeconds (> 60s since lastRefreshAt) and prepare gated catch-up response.
+      callsCount = 99;
+      host.requests.length = 0;
+      now += 61_000;
+      visibility.setHidden(false);
+
+      // Even before the catch-up request resolves, the cached background snapshot (25) is painted.
+      expect([...root.querySelectorAll('.kpi .kpi-value')][2]?.textContent).toBe('25');
+      expect(timers.latest().ms).toBe(60_000);
+      await tick();
+      expect(host.requests.map((r) => [r.path, r.query])).toEqual([
+        ['/v1/magpie/snapshot', { period: 'today', kept: '1' }],
+      ]);
+
+      // Resolve catch-up request and confirm fresh data (99) paints.
+      catchUp.release?.();
+      await drain();
+      expect([...root.querySelectorAll('.kpi .kpi-value')][2]?.textContent).toBe('99');
+    } finally {
+      Date.now = originalNow;
+      timers.restore();
+    }
+  });
+
+  test('renderConfig respects document.hidden when rescheduling after config changes', async () => {
+    const timers = installTimerSpy();
+    const visibility = installVisibilityControl(false);
+    try {
+      let currentRefresh = 60;
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          return json(
+            snapshotReport({
+              config: configReport({ refreshSeconds: currentRefresh }),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+      expect(timers.latest().ms).toBe(60_000);
+
+      // Hide panel: switches to 300s.
+      visibility.setHidden(true);
+      expect(timers.latest().ms).toBe(300_000);
+
+      // Config changes to 120s while hidden: renderConfig must schedule 120 * 5 = 600s, not 120s.
+      currentRefresh = 120;
+      timers.latest().fn();
+      await drain();
+      expect(timers.latest().ms).toBe(600_000);
+
+      // Return to visible: switches to the updated foreground interval 120s.
+      visibility.setHidden(false);
+      expect(timers.latest().ms).toBe(120_000);
+
+      // Config changes to 45s while visible: renderConfig schedules foreground 45s.
+      currentRefresh = 45;
+      timers.latest().fn();
+      await drain();
+      expect(timers.latest().ms).toBe(45_000);
+    } finally {
+      timers.restore();
+    }
+  });
+
+  test('dispose removes visibilitychange listener and clears the active timer', async () => {
+    const timers = installTimerSpy();
+    const visibility = installVisibilityControl(false);
+    try {
+      const host = makeHost();
+      const mounted = start(host);
+      await drain();
+
+      const activeId = timers.latest().id;
+      const scheduledBeforeDispose = timers.scheduled.length;
+      host.requests.length = 0;
+
+      mounted.dispose();
+      handle = null;
+
+      expect(timers.cleared).toContain(activeId);
+
+      // Subsequent visibility transitions must neither reschedule timers nor fire requests.
+      visibility.setHidden(true);
+      visibility.setHidden(false);
+      await drain();
+
+      expect(timers.scheduled.length).toBe(scheduledBeforeDispose);
+      expect(host.requests.length).toBe(0);
+    } finally {
+      timers.restore();
+    }
   });
 });
