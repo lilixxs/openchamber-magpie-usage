@@ -3495,26 +3495,40 @@ describe('settings modal form', () => {
     expect((orderGroup().querySelector('.empty-state') as HTMLElement).hidden).toBe(false);
   });
 
-  test('the nine config keys carry field-key pills; count notes stay meta text', async () => {
-    const host = makeHost();
+  test('settings form groups fields into semantic sections without field-key pills and collapses advanced by default', async () => {
+    const { host } = liveConfigHost();
     start(host);
     await drain();
     await openSettings();
 
-    // One pill per key, in form order: the five field labels, the language
-    // field, and the three group headings.
-    const keys = [...root.querySelectorAll('.field-key')].map((node) => text(node));
-    expect(keys).toEqual([
-      'baseUrl',
-      'apiKey',
-      'apiKeyEnv',
-      'refreshSeconds',
-      'fontScale',
-      'language',
-      'providerIcons',
-      'lowQuotaThresholds',
-      'cardOrder',
-    ]);
+    // Form view uses natural-language labels without internal JSON key badges.
+    expect(root.querySelectorAll('.field-key').length).toBe(0);
+
+    // Three progressive semantic groups in order.
+    const connection = root.querySelector('#settings-section-connection') as HTMLElement;
+    const display = root.querySelector('#settings-section-display') as HTMLElement;
+    const advanced = root.querySelector('#settings-advanced') as HTMLDetailsElement;
+    expect(connection).not.toBeNull();
+    expect(display).not.toBeNull();
+    expect(advanced).not.toBeNull();
+    expect(text(connection.querySelector('.settings-section-title'))).toBe('Connection & Auth');
+    expect(text(display.querySelector('.settings-section-title'))).toBe('Display & Refresh');
+    expect(advanced.open).toBe(false);
+    expect(text(advanced.querySelector('.settings-advanced-summary-title'))).toBe(
+      'Advanced customization',
+    );
+    expect(text(advanced.querySelector('.settings-advanced-summary-count'))).toBe('0 custom items');
+
+    // Connection & Auth contains baseUrl, apiKey, apiKeyEnv, and connection test.
+    expect(connection.querySelector('#settings-base-url')).not.toBeNull();
+    expect(connection.querySelector('#settings-api-key')).not.toBeNull();
+    expect(connection.querySelector('#settings-api-key-env')).not.toBeNull();
+    expect(connection.querySelector('#settings-test-connection')).not.toBeNull();
+
+    // Display & Refresh contains refreshSeconds, fontScale, and language.
+    expect(display.querySelector('#settings-refresh')).not.toBeNull();
+    expect(display.querySelector('#settings-font-number')).not.toBeNull();
+    expect(display.querySelector('#settings-language')).not.toBeNull();
 
     // Count notes are meta text and never wear the key pill class.
     const metas = [...root.querySelectorAll('.group-meta')].map((node) => text(node));
@@ -3526,6 +3540,191 @@ describe('settings modal form', () => {
     for (const node of root.querySelectorAll('.group-meta')) {
       expect((node as HTMLElement).classList.contains('field-key')).toBe(false);
     }
+
+    // Live count summary updates as cardOrder / dynamic rows are populated.
+    (buttonWith('Fill from current cards') as HTMLButtonElement).click();
+    await tick();
+    expect(text(advanced.querySelector('.settings-advanced-summary-count'))).toBe('3 custom items');
+  });
+
+  test('matched cardOrder rows hide raw order-key codes and unmatched keys fall back to decoded text', async () => {
+    const unmatchedKey = 'custom%20provider|quota|alice%40example.com';
+    const initial = configReport({ cardOrder: [DEEPSEEK_KEY, unmatchedKey] });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(initial);
+      if (request.path === '/config/raw') return json(rawReport(initial));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const advanced = root.querySelector('#settings-advanced') as HTMLDetailsElement;
+    advanced.open = true;
+    expect(text(advanced.querySelector('.settings-advanced-summary-count'))).toBe('2 custom items');
+
+    const items = [...root.querySelectorAll<HTMLElement>('.order-item')];
+    expect(items.length).toBe(2);
+    expect(root.querySelectorAll('.order-key').length).toBe(0);
+    expect(text(items[0]?.querySelector('.order-name') ?? null)).toBe('DeepSeek');
+    expect(text(items[1]?.querySelector('.order-name') ?? null)).toBe(
+      'custom provider · quota · alice@example.com',
+    );
+    expect(text(orderGroup().querySelector('.field-hint'))).toContain('drag cards');
+  });
+
+  test('providerIcons and lowQuotaThresholds share active provider datalist and localized placeholders', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const datalist = root.querySelector('#settings-active-providers') as HTMLDataListElement;
+    expect(datalist).not.toBeNull();
+    const options = [...datalist.querySelectorAll('option')].map((o) => o.value);
+    expect(options).toEqual(['deepseek', 'openrouter', 'opencode-go']);
+
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    (buttonWith('Add threshold') as HTMLButtonElement).click();
+    await tick();
+
+    const mappingProvider = root.querySelector('.mapping-row .mapping-provider input') as HTMLInputElement;
+    const mappingIcon = root.querySelector('.mapping-row .mapping-icon input') as HTMLInputElement;
+    const thresholdProvider = root.querySelector('.threshold-row .mapping-provider input') as HTMLInputElement;
+
+    expect(mappingProvider.getAttribute('list')).toBe('settings-active-providers');
+    expect(thresholdProvider.getAttribute('list')).toBe('settings-active-providers');
+    expect(mappingProvider.placeholder).toBe('e.g. claude, openai');
+    expect(mappingIcon.placeholder).toBe('e.g. anthropic, generic');
+    expect(thresholdProvider.placeholder).toBe('e.g. claude, openai');
+
+    // Language switch updates placeholders on dynamic rows too.
+    setAndFire(root.querySelector('#settings-language') as HTMLSelectElement, 'zh-CN', 'change');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+    await openSettings();
+    (buttonWith('添加映射') as HTMLButtonElement).click();
+    await tick();
+    const zhMappingProvider = root.querySelector('.mapping-row .mapping-provider input') as HTMLInputElement;
+    const zhMappingIcon = root.querySelector('.mapping-row .mapping-icon input') as HTMLInputElement;
+    expect(zhMappingProvider.placeholder).toBe('例如 claude、openai');
+    expect(zhMappingIcon.placeholder).toBe('例如 anthropic、generic');
+  });
+
+  test('blank default draft rows do not block save or raw tab switch, while modified blank-provider rows still block', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    // Add both a mapping row (default icon='generic') and a threshold row (default threshold=10).
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    (buttonWith('Add threshold') as HTMLButtonElement).click();
+    await tick();
+
+    // Blank default draft rows do not inflate the advanced summary count.
+    expect(text(root.querySelector('.settings-advanced-summary-count'))).toBe('0 custom items');
+
+    // Switching to Config code succeeds without validation errors and writes no empty keys.
+    (root.querySelector('#settings-raw-tab') as HTMLButtonElement).click();
+    await tick();
+    expect((root.querySelector('#settings-raw-panel') as HTMLElement).hidden).toBe(false);
+    const rawText = (root.querySelector('#settings-raw-editor') as HTMLTextAreaElement).value;
+    expect(rawText).not.toContain('""');
+
+    // Switch back to Panel tab and save with blank default draft rows present.
+    (root.querySelector('#settings-form-tab') as HTMLButtonElement).click();
+    await tick();
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    (buttonWith('Add threshold') as HTMLButtonElement).click();
+    await tick();
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+    const saveWrites = () => host.requests.filter((request) => request.path === '/config/save');
+    expect(saveWrites().length).toBe(1);
+    const savedBody = saveRequestBody(host) as { values?: ConfigSettingsValues };
+    expect(savedBody.values?.providerIcons).toEqual({});
+    expect(savedBody.values?.lowQuotaThresholds).toEqual({});
+
+    // Reopen and modify the icon value while keeping provider empty -> must block validation.
+    await openSettings();
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    await tick();
+    const mappingIcon = root.querySelector('.mapping-row .mapping-icon input') as HTMLInputElement;
+    setAndFire(mappingIcon, 'openai');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+    expect(saveWrites().length).toBe(1);
+    const mappingProvider = root.querySelector('.mapping-row .mapping-provider input') as HTMLInputElement;
+    expect(mappingProvider.getAttribute('aria-invalid')).toBe('true');
+    expect((root.querySelector('#settings-provider-icons-error') as HTMLElement).hidden).toBe(false);
+  });
+
+  test('validation error inside collapsed advanced section auto-expands details, focuses input, and clears on edit or delete', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const advanced = root.querySelector('#settings-advanced') as HTMLDetailsElement;
+    expect(advanced.open).toBe(false);
+
+    // Add a threshold row with an out-of-range value while collapsed.
+    (buttonWith('Add threshold') as HTMLButtonElement).click();
+    await tick();
+    const providerInput = root.querySelector('.threshold-row .mapping-provider input') as HTMLInputElement;
+    const thresholdInput = root.querySelector('.threshold-row .number-input') as HTMLInputElement;
+    setAndFire(providerInput, 'claude');
+    setAndFire(thresholdInput, '150');
+    expect(advanced.open).toBe(false);
+
+    // Trigger validation -> details auto-expands and focuses the invalid threshold input.
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+    expect(advanced.open).toBe(true);
+    expect(thresholdInput.getAttribute('aria-invalid')).toBe('true');
+    expect(same(dom.document.activeElement, thresholdInput)).toBe(true);
+    const thresholdError = root.querySelector('#settings-low-quota-thresholds-error') as HTMLElement;
+    expect(thresholdError.hidden).toBe(false);
+
+    // Editing the offending input immediately clears the error and aria-invalid.
+    setAndFire(thresholdInput, '20');
+    await tick();
+    expect(thresholdError.hidden).toBe(true);
+    expect(thresholdInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Trigger another error and delete the row -> error clears immediately.
+    setAndFire(thresholdInput, '250');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+    expect(thresholdError.hidden).toBe(false);
+    expect(thresholdInput.getAttribute('aria-invalid')).toBe('true');
+    (root.querySelector('.threshold-row .delete-row') as HTMLButtonElement).click();
+    await tick();
+    expect(thresholdError.hidden).toBe(true);
+
+    // Base fields also clear errors immediately on input / clear click.
+    const baseUrlInput = root.querySelector('#settings-base-url') as HTMLInputElement;
+    const apiKeyEnvInput = root.querySelector('#settings-api-key-env') as HTMLInputElement;
+    setAndFire(baseUrlInput, 'not-a-url');
+    setAndFire(apiKeyEnvInput, '123INVALID');
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+    expect(baseUrlInput.getAttribute('aria-invalid')).toBe('true');
+    expect((root.querySelector('#settings-base-url-error') as HTMLElement).hidden).toBe(false);
+    expect(apiKeyEnvInput.getAttribute('aria-invalid')).toBe('true');
+    expect((root.querySelector('#settings-api-key-env-error') as HTMLElement).hidden).toBe(false);
+
+    setAndFire(baseUrlInput, 'http://127.0.0.1:3425');
+    await tick();
+    expect(baseUrlInput.getAttribute('aria-invalid')).toBeNull();
+    expect((root.querySelector('#settings-base-url-error') as HTMLElement).hidden).toBe(true);
+
+    const apiKeyEnvClear = apiKeyEnvInput.parentElement?.querySelector('button') as HTMLButtonElement;
+    apiKeyEnvClear.click();
+    await tick();
+    expect(apiKeyEnvInput.getAttribute('aria-invalid')).toBeNull();
+    expect((root.querySelector('#settings-api-key-env-error') as HTMLElement).hidden).toBe(true);
   });
 
   test('order rows use icon-only buttons with accessible names that still work', async () => {
