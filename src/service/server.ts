@@ -204,10 +204,10 @@ type QuotaMode = 'refresh' | 'kept' | 'plain';
 const quotaModeFor = (kept: boolean, refresh: boolean): QuotaMode =>
   refresh ? 'refresh' : kept ? 'kept' : 'plain';
 
-const inFlightKeyFor = (baseUrl: string, apiKey: string | null, mode: QuotaMode): string => {
+const inFlightKeyFor = (baseUrl: string, apiKey: string | null, scope: QuotaMode | Period): string => {
   const keyDigest =
     apiKey === null ? 'none' : `key:${createHash('sha256').update(apiKey, 'utf8').digest('hex')}`;
-  return JSON.stringify([mode, baseUrl, keyDigest]);
+  return JSON.stringify([scope, baseUrl, keyDigest]);
 };
 
 export const createService = (options: ServiceOptions): LocalService => {
@@ -241,9 +241,11 @@ export const createService = (options: ServiceOptions): LocalService => {
   let lastFreshAt: number | null = null;
   let quotaCacheGeneration = 0;
   const inFlightQuotas = new Map<string, Promise<SnapshotResult<QuotaReport>>>();
+  const inFlightUsage = new Map<string, Promise<SnapshotResult<UsageReport>>>();
   const invalidateQuotaCache = (): void => {
     quotaCacheGeneration += 1;
     inFlightQuotas.clear();
+    inFlightUsage.clear();
     lastGoodCards = null;
     lastGoodAt = null;
     lastFreshAt = null;
@@ -307,32 +309,48 @@ export const createService = (options: ServiceOptions): LocalService => {
 
   const fetchUsage = async (config: ServiceConfig, period: Period): Promise<SnapshotResult<UsageReport>> => {
     const resolved = resolveKey(config);
-    const answer = await callUpstream(config.baseUrl, resolved.apiKey, '/v1/magpie/usage', { period });
-    if (!answer.ok) {
-      return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
-    }
+    const key = inFlightKeyFor(config.baseUrl, resolved.apiKey, period);
+    let pending = inFlightUsage.get(key);
+    if (!pending) {
+      const runUsageFetch = async (): Promise<SnapshotResult<UsageReport>> => {
+        const answer = await callUpstream(config.baseUrl, resolved.apiKey, '/v1/magpie/usage', { period });
+        if (!answer.ok) {
+          return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
+        }
 
-    const decoded = decodeUsage(answer.value);
-    if (!decoded.ok) {
-      return {
-        ok: false,
-        error: { kind: 'upstream-schema', endpoint: config.baseUrl, message: decoded.message },
+        const decoded = decodeUsage(answer.value);
+        if (!decoded.ok) {
+          return {
+            ok: false,
+            error: { kind: 'upstream-schema', endpoint: config.baseUrl, message: decoded.message },
+          };
+        }
+
+        return {
+          ok: true,
+          value: {
+            endpoint: config.baseUrl,
+            host: config.host,
+            loopback: config.loopback,
+            fetchedAt: new Date(now()).toISOString(),
+            period: decoded.value.period,
+            since: decoded.value.since,
+            totals: decoded.value.totals,
+            series: decoded.value.series,
+          },
+        };
       };
+
+      const created = runUsageFetch().finally(() => {
+        if (inFlightUsage.get(key) === created) {
+          inFlightUsage.delete(key);
+        }
+      });
+      inFlightUsage.set(key, created);
+      pending = created;
     }
 
-    return {
-      ok: true,
-      value: {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(now()).toISOString(),
-        period: decoded.value.period,
-        since: decoded.value.since,
-        totals: decoded.value.totals,
-        series: decoded.value.series,
-      },
-    };
+    return pending;
   };
 
   const fetchQuotas = async (

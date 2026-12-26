@@ -15,6 +15,8 @@ import {
   DEFAULT_FONT_SCALE,
   DEFAULT_LANGUAGE,
   DEFAULT_REFRESH_SECONDS,
+  MAX_LOW_QUOTA_THRESHOLDS,
+  MAX_PROVIDER_ICONS,
   type ConfigSettingsValues,
 } from '../src/shared/magpie.ts';
 import {
@@ -915,5 +917,130 @@ describe('rebuild comment redaction', () => {
     expect(rebuilt).toContain('//   "baseUrl": "https://magpie.example.com",');
     const inspection = inspectConfigDocument(rebuilt);
     expect(inspection.state).toBe('ok');
+  });
+});
+
+describe('AST reuse and provider map limits', () => {
+  test('inspectConfigDocument exposes the parsed object AST with BOM-free offsets', () => {
+    const text = '\uFEFF{\n  // comment\n  "baseUrl": "https://magpie.example.com"\n}\n';
+    const inspection = inspectConfigDocument(text);
+    expect(inspection.state).toBe('ok');
+    if (inspection.state !== 'ok') return;
+    expect(inspection.tree.type).toBe('object');
+    expect(inspection.tree.offset).toBe(0);
+    expect(inspection.tree.children?.length).toBe(1);
+    expect(inspection.value.baseUrl).toBe('https://magpie.example.com');
+  });
+
+  test('providerIcons duplicate keys near MAX_PROVIDER_ICONS do not inflate the unique entry count', () => {
+    const entries = Array.from(
+      { length: MAX_PROVIDER_ICONS },
+      (_, i) => `"p${i}": "claude"`,
+    );
+    // Duplicate existing keys (including __proto__ replaced below) must overwrite
+    // rather than trip the MAX_PROVIDER_ICONS cap.
+    const withDuplicateAtCap = `{"providerIcons":{${entries.join(',')},"p0":"magpie","p1":"generic"}}`;
+    const okResult = validateRawConfigText(withDuplicateAtCap);
+    expect(okResult.ok).toBe(true);
+    if (okResult.ok) {
+      expect(Object.keys(okResult.values.providerIcons).length).toBe(MAX_PROVIDER_ICONS);
+      expect(okResult.values.providerIcons['p0']).toBe('magpie');
+      expect(okResult.values.providerIcons['p1']).toBe('generic');
+    }
+
+    const overCap = `{"providerIcons":{${entries.join(',')},"p-extra":"magpie"}}`;
+    const errResult = validateRawConfigText(overCap);
+    expect(errResult.ok).toBe(false);
+    if (!errResult.ok) {
+      expect(errResult.message).toContain(`at most ${MAX_PROVIDER_ICONS}`);
+    }
+  });
+
+  test('lowQuotaThresholds duplicate keys near MAX_LOW_QUOTA_THRESHOLDS do not inflate the unique entry count', () => {
+    const entries = Array.from(
+      { length: MAX_LOW_QUOTA_THRESHOLDS },
+      (_, i) => `"p${i}": 10`,
+    );
+    const withDuplicateAtCap = `{"lowQuotaThresholds":{${entries.join(',')},"p0":25,"p1":50}}`;
+    const okResult = validateRawConfigText(withDuplicateAtCap);
+    expect(okResult.ok).toBe(true);
+    if (okResult.ok) {
+      expect(Object.keys(okResult.values.lowQuotaThresholds).length).toBe(MAX_LOW_QUOTA_THRESHOLDS);
+      expect(okResult.values.lowQuotaThresholds['p0']).toBe(25);
+      expect(okResult.values.lowQuotaThresholds['p1']).toBe(50);
+    }
+
+    const overCap = `{"lowQuotaThresholds":{${entries.join(',')},"p-extra":15}}`;
+    const errResult = validateRawConfigText(overCap);
+    expect(errResult.ok).toBe(false);
+    if (!errResult.ok) {
+      expect(errResult.message).toContain(`at most ${MAX_LOW_QUOTA_THRESHOLDS}`);
+    }
+  });
+
+  test('__proto__ duplicate keys in providerIcons stay own data properties at the entry cap', () => {
+    const entries = Array.from(
+      { length: MAX_PROVIDER_ICONS - 1 },
+      (_, i) => `"p${i}": "claude"`,
+    );
+    const text = `{"providerIcons":{"__proto__":"claude",${entries.join(',')},"__proto__":"magpie"}}`;
+    const result = validateRawConfigText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(Object.hasOwn(result.values.providerIcons, '__proto__')).toBe(true);
+    expect(result.values.providerIcons['__proto__']).toBe('magpie');
+    expect(Object.getPrototypeOf(result.values.providerIcons)).toBe(Object.prototype);
+    expect(Object.keys(result.values.providerIcons).length).toBe(MAX_PROVIDER_ICONS);
+  });
+
+  test('setCardOrderText and setConfigValuesText preserve BOM, CRLF, and comments byte-for-byte with pre-computed inspection', () => {
+    const text = [
+      '\uFEFF{',
+      '  // header comment',
+      '  "baseUrl": "http://127.0.0.1:3425",',
+      '  /* block comment */',
+      '  "apiKey": "old-key",',
+      '  "refreshSeconds": 60,',
+      '  "fontScale": 100,',
+      '  "language": "auto",',
+      '  "providerIcons": { "~keys": "magpie" },',
+      '  "lowQuotaThresholds": { "claude": 10 },',
+      '  "custom": { "keep": true },',
+      '  "cardOrder": [',
+      '    "old"',
+      '  ]',
+      '}',
+      '',
+    ].join('\r\n');
+
+    const inspection = inspectConfigDocument(text);
+    expect(inspection.state).toBe('ok');
+
+    const orderDirect = setCardOrderText(text, ['a', 'b']);
+    const orderReused = setCardOrderText(text, ['a', 'b'], inspection);
+    expect(orderReused).toBe(orderDirect);
+    expect(orderReused?.startsWith('\uFEFF')).toBe(true);
+    expect(orderReused).toContain('\r\n  // header comment\r\n');
+    expect(orderReused).toContain('\r\n  /* block comment */\r\n');
+    expect(orderReused).toContain('"custom": { "keep": true },');
+
+    const nextValues: ConfigSettingsValues = {
+      baseUrl: 'https://magpie.example.com',
+      apiKey: 'new-key',
+      apiKeyEnv: null,
+      refreshSeconds: 90,
+      fontScale: 125,
+      language: 'en',
+      cardOrder: ['a', 'b'],
+      providerIcons: { '~keys': 'magpie', claude: 'claude' },
+      lowQuotaThresholds: { claude: 20 },
+    };
+    const valuesDirect = setConfigValuesText(text, nextValues);
+    const valuesReused = setConfigValuesText(text, nextValues, inspection);
+    expect(valuesReused).toBe(valuesDirect);
+    expect(valuesReused?.startsWith('\uFEFF')).toBe(true);
+    expect(valuesReused).toContain('\r\n  // header comment\r\n');
+    expect(valuesReused).toContain('\r\n  /* block comment */\r\n');
+    expect(valuesReused).toContain('"custom": { "keep": true },');
   });
 });
