@@ -35,7 +35,11 @@ import {
   DEFAULT_FETCH_MAX_BYTES,
   MAX_ARCHIVE_COMPRESSED_BYTES,
   createFetchTransport,
+  createRuntime,
   fetchCommit,
+  isLockEntryStale,
+  isProcessAlive,
+  parseLockFile,
   parseLsRemote,
   parseCache,
   serializeCache,
@@ -50,6 +54,7 @@ import {
   acquireLock,
   releaseLock,
   isLockStale,
+  isProcessAlive as preloadIsProcessAlive,
   runPreloadSync,
 } from '../tools/icons/preload.ts';
 import {
@@ -2974,6 +2979,102 @@ describe('sync engine: build failure rollback', () => {
     expect(retry.built).toBe(true);
     expect(readGenerated(runtime, SHARED)).toContain(`SOURCE_SHA = "${changed.upstream.sha}"`);
     expect(readGenerated(runtime, PANEL)).toContain(`Upstream: yetone/magpie@${changed.upstream.sha}`);
+  });
+});
+
+/* --------------------------------------------------------- shared lock helpers */
+
+describe('shared lock helpers (cache.ts)', () => {
+  test('isProcessAlive validates positive integer pids and is re-exported by preload', () => {
+    expect(preloadIsProcessAlive).toBe(isProcessAlive);
+    expect(createRuntime().pidAlive).toBe(isProcessAlive);
+    expect(isProcessAlive(process.pid)).toBe(true);
+    expect(isProcessAlive(0)).toBe(false);
+    expect(isProcessAlive(-1)).toBe(false);
+    expect(isProcessAlive(1.5)).toBe(false);
+    expect(isProcessAlive(Number.NaN)).toBe(false);
+    expect(isProcessAlive(Number.POSITIVE_INFINITY)).toBe(false);
+  });
+
+  test('parseLockFile returns empty object for empty, corrupt, or non-object JSON', () => {
+    expect(parseLockFile(null)).toEqual({});
+    expect(parseLockFile('')).toEqual({});
+    expect(parseLockFile('{corrupt')).toEqual({});
+    expect(parseLockFile('null')).toEqual({});
+    expect(parseLockFile('[]')).toEqual({});
+    expect(parseLockFile('[1, "tok"]')).toEqual({});
+    expect(parseLockFile('42')).toEqual({});
+    expect(parseLockFile('"hello"')).toEqual({});
+    expect(parseLockFile('true')).toEqual({});
+  });
+
+  test('parseLockFile extracts only numeric pid and string token', () => {
+    expect(parseLockFile(JSON.stringify({ pid: 1234, token: 'abc', extra: true }))).toEqual({
+      pid: 1234,
+      token: 'abc',
+    });
+    expect(parseLockFile(JSON.stringify({ pid: '1234', token: 5678 }))).toEqual({});
+    expect(parseLockFile(JSON.stringify({ pid: 42 }))).toEqual({ pid: 42 });
+    expect(parseLockFile(JSON.stringify({ token: 'only-token' }))).toEqual({
+      token: 'only-token',
+    });
+  });
+
+  test('isLockEntryStale treats missing mtimeMs as stale immediately', () => {
+    const calls: number[] = [];
+    const pidAlive = (pid: number): boolean => {
+      calls.push(pid);
+      return true;
+    };
+    expect(isLockEntryStale({ pid: process.pid }, undefined, { staleMs: 1000, now: 500, pidAlive })).toBe(true);
+    expect(isLockEntryStale({ pid: process.pid }, null, { staleMs: 1000, now: 500, pidAlive })).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  test('isLockEntryStale honors live pid over expired mtime and dead pid over fresh mtime', () => {
+    expect(
+      isLockEntryStale({ pid: process.pid }, 0, {
+        staleMs: 1_000,
+        now: 10 * 60 * 60 * 1_000,
+      }),
+    ).toBe(false);
+    expect(
+      isLockEntryStale({ pid: -1 }, 9_999, {
+        staleMs: 60_000,
+        now: 10_000,
+      }),
+    ).toBe(true);
+  });
+
+  test('isLockEntryStale falls back to staleMs window when pid is absent', () => {
+    expect(isLockEntryStale({}, 1_000, { staleMs: 500, now: 1_499 })).toBe(false);
+    expect(isLockEntryStale({}, 1_000, { staleMs: 500, now: 1_500 })).toBe(false);
+    expect(isLockEntryStale({}, 1_000, { staleMs: 500, now: 1_501 })).toBe(true);
+  });
+
+  test('isLockEntryStale supports custom pidAlive injection', () => {
+    const seen: number[] = [];
+    expect(
+      isLockEntryStale({ pid: 777 }, 1_000, {
+        staleMs: 10,
+        now: 99_999,
+        pidAlive: (pid) => {
+          seen.push(pid);
+          return true;
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isLockEntryStale({ pid: 888 }, 99_999, {
+        staleMs: 60_000,
+        now: 99_999,
+        pidAlive: (pid) => {
+          seen.push(pid);
+          return false;
+        },
+      }),
+    ).toBe(true);
+    expect(seen).toEqual([777, 888]);
   });
 });
 
