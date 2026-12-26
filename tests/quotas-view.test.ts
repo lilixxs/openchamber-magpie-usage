@@ -14,7 +14,6 @@ import {
   GENERIC_LOGO,
   balanceParts,
   groupWindows,
-  isLowQuota,
   isTierWindow,
   logoFor,
   lowQuotaThresholdFor,
@@ -385,18 +384,6 @@ describe('low-quota thresholds', () => {
     const ownProto = JSON.parse('{"__proto__":15,"constructor":5}') as Record<string, number>;
     expect(lowQuotaThresholdFor('r-magpie/__proto__', ownProto)).toBe(15);
     expect(lowQuotaThresholdFor('r-magpie/constructor', ownProto)).toBe(5);
-  });
-
-  test('isLowQuota compares remaining percent against the resolved threshold', () => {
-    const thresholds = { claude: 20, codex: 0, gemini: 100 };
-    expect(isLowQuota(null, 'r-magpie/claude', thresholds)).toBe(false);
-    expect(isLowQuota(20, 'r-magpie/claude', thresholds)).toBe(true);
-    expect(isLowQuota(20.1, 'r-magpie/claude', thresholds)).toBe(false);
-    expect(isLowQuota(0, 'r-magpie/codex', thresholds)).toBe(true);
-    expect(isLowQuota(0.1, 'r-magpie/codex', thresholds)).toBe(false);
-    expect(isLowQuota(100, 'r-magpie/gemini', thresholds)).toBe(true);
-    expect(isLowQuota(0.5, 'r-magpie/other', thresholds)).toBe(true);
-    expect(isLowQuota(0.6, 'r-magpie/other', thresholds)).toBe(false);
   });
 });
 

@@ -290,10 +290,3 @@ export const lowQuotaThresholdFor = (
   }
   return DEFAULT_LOW_QUOTA_THRESHOLD;
 };
-
-/** True when `leftPercent` is present and at or below the provider's warning threshold. */
-export const isLowQuota = (
-  leftPercent: number | null,
-  target: LowQuotaTarget,
-  overrides?: Readonly<Record<string, number>> | null,
-): boolean => leftPercent !== null && leftPercent <= lowQuotaThresholdFor(target, overrides);

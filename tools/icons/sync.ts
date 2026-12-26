@@ -484,9 +484,6 @@ const readTar = (bytes: Uint8Array, options: ReadTarOptions = {}): TarRead => {
   return { entries, globalComment };
 };
 
-/** Minimal ustar/pax reader: GitHub codeload archives use these headers. */
-export const parseTar = (bytes: Uint8Array): TarEntry[] => readTar(bytes).entries;
-
 export const archiveUrl = (repo: string, ref: string): string =>
   `https://codeload.github.com/${repo}/tar.gz/${
     /^[0-9a-f]{40}$/.test(ref) ? ref : `refs/heads/${ref}`

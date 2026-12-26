@@ -21,7 +21,6 @@ import {
   tokenizeGo,
   parseStringConstants,
   parsePresetIcons,
-  parseAgentIcons,
   parsePackageAgentIcons,
   parseGoogleAppIcons,
   parseAccountCardIcons,
@@ -39,7 +38,6 @@ import {
   parseLsRemote,
   parseCache,
   serializeCache,
-  emptyCache,
   readCache,
   writeCache,
   type HttpResponse,
@@ -55,7 +53,6 @@ import {
 } from '../tools/icons/preload.ts';
 import {
   runIconSync,
-  parseTar,
   bundleFromArchive,
   MAX_ARCHIVE_UNCOMPRESSED_BYTES,
   MAX_TAR_ENTRIES,
@@ -683,11 +680,11 @@ describe('parsers: real tests/fixtures/icons files', () => {
     const constants = parseStringConstants([agentsFixture]);
     expect(constants.get('CursorLocalID')).toBe('cursor-local');
     expect(constants.get('ScienceID')).toBeUndefined();
-    expect(parseAgentIcons(agentsFixture, constants)).toEqual([
-      { id: 'magpie', icon: 'magpie' },
-      { id: 'raft', icon: 'generic' },
+    expect(parsePackageAgentIcons([agentsFixture], constants)).toEqual([
       { id: 'codex', icon: 'codex-color' },
       { id: 'cursor-local', icon: 'cursor' },
+      { id: 'magpie', icon: 'magpie' },
+      { id: 'raft', icon: 'generic' },
     ]);
   });
 
@@ -746,7 +743,7 @@ describe('parsers: real tests/fixtures/icons files', () => {
   test('all four fixtures merge without conflicts; ghost ids never surface', () => {
     const merged = mergeProviderIcons({
       presets: parsePresetIcons(presetsFixture, parseStringConstants([presetsFixture])),
-      agents: parseAgentIcons(agentsFixture, parseStringConstants([agentsFixture])),
+      agents: parsePackageAgentIcons([agentsFixture], parseStringConstants([agentsFixture])),
       googleApps: parseGoogleAppIcons(googleCardsFixture),
       accountCards: parseAccountCardIcons(googleCardsFixture),
       market: parseMarketIcons(marketFixture),
@@ -870,7 +867,7 @@ describe('parse: lexical layer', () => {
 /* ---------------------------------------------------- synthetic upstream: pure */
 
 describe('synthetic upstream: shapes and merge rule', () => {
-  test('parseAgentIcons resolves same-function local consts without leaking across functions, files, or blocks', () => {
+  test('parsePackageAgentIcons resolves same-function local consts without leaking across functions, files, or blocks', () => {
     const agentsSource = [
       'package agent',
       'const pkgIcon = "pkg-default"',
@@ -910,14 +907,14 @@ describe('synthetic upstream: shapes and merge rule', () => {
     expect(agentConstants.get('id')).toBeUndefined();
     expect(agentConstants.get('pkgIcon')).toBe('pkg-default');
 
-    expect(parseAgentIcons(agentsSource, agentConstants)).toEqual([]);
-    expect(parseAgentIcons(tuanjieSource, agentConstants)).toEqual([
-      { id: 'tuanjie-cowork', icon: 'tuanjie-cowork-color' },
+    expect(parsePackageAgentIcons([agentsSource], agentConstants)).toEqual([]);
+    expect(parsePackageAgentIcons([tuanjieSource], agentConstants)).toEqual([
       { id: 'scoped-agent', icon: 'local-override' },
+      { id: 'tuanjie-cowork', icon: 'tuanjie-cowork-color' },
     ]);
   });
 
-  test('parseAgentIcons rejects concatenated field expressions while keeping static literals', () => {
+  test('parsePackageAgentIcons rejects concatenated field expressions while keeping static literals', () => {
     const hermesSource = [
       'package agent',
       'func hermesProfile(name string) *Agent {',
@@ -937,7 +934,7 @@ describe('synthetic upstream: shapes and merge rule', () => {
       '}',
     ].join('\n');
 
-    expect(parseAgentIcons(hermesSource)).toEqual([
+    expect(parsePackageAgentIcons([hermesSource])).toEqual([
       { id: 'hermes', icon: 'hermes' },
     ]);
   });
@@ -1014,18 +1011,18 @@ describe('synthetic upstream: shapes and merge rule', () => {
       gatewayConstants,
     );
 
-    expect(parseAgentIcons(almaSource, agentConstants)).toEqual([
+    expect(parsePackageAgentIcons([almaSource], agentConstants)).toEqual([
       { id: 'alma', icon: 'alma' },
     ]);
-    expect(parseAgentIcons(claudeScienceSource, agentConstants)).toEqual([
+    expect(parsePackageAgentIcons([claudeScienceSource], agentConstants)).toEqual([
       { id: 'claude-science', icon: 'claude-color' },
     ]);
-    expect(parseAgentIcons(vscodeSource, agentConstants)).toEqual([
+    expect(parsePackageAgentIcons([vscodeSource], agentConstants)).toEqual([
       { id: 'vscode', icon: 'vscode' },
       { id: 'vscode-insiders', icon: 'vscode' },
       { id: 'vscodium', icon: 'vscode' },
     ]);
-    expect(parseAgentIcons(wslSource, agentConstants)).toEqual([]);
+    expect(parsePackageAgentIcons([wslSource], agentConstants)).toEqual([]);
   });
 
   test('helper-struct agents support method receivers, slice tables, and per-struct icon fields', () => {
@@ -1039,9 +1036,9 @@ describe('synthetic upstream: shapes and merge rule', () => {
       '\treturn &Agent{ID: k.id, Icon: k.icon}',
       '}',
     ].join('\n');
-    expect(parseAgentIcons(source)).toEqual([
-      { id: 'zed', icon: 'zed-icon' },
+    expect(parsePackageAgentIcons([source])).toEqual([
       { id: 'helix', icon: 'helix-icon' },
+      { id: 'zed', icon: 'zed-icon' },
     ]);
   });
 
@@ -1103,7 +1100,7 @@ describe('synthetic upstream: shapes and merge rule', () => {
     });
   });
 
-  test('parseAgentIcons resolves indirect struct-field IDs while skipping unresolved ones', () => {
+  test('parsePackageAgentIcons resolves indirect struct-field IDs while skipping unresolved ones', () => {
     const source = [
       'package agent',
       '',
@@ -1132,7 +1129,7 @@ describe('synthetic upstream: shapes and merge rule', () => {
       '\treturn &Agent{ID: live.ID, Name: live.Name, Icon: live.Icon}',
       '}',
     ].join('\n');
-    expect(parseAgentIcons(source, parseStringConstants([source]))).toEqual([
+    expect(parsePackageAgentIcons([source], parseStringConstants([source]))).toEqual([
       { id: 'alma', icon: 'alma' },
       { id: 'vscode', icon: 'vscode' },
       { id: 'vscode-insiders', icon: 'vscode' },
@@ -1145,7 +1142,7 @@ describe('synthetic upstream: shapes and merge rule', () => {
     expect(iconFileCandidates('mark.png')).toEqual(['mark.png']);
   });
 
-  test('parseAgentIcons resolves struct-parameter selector IDs (alma/vscode shape) without leaking', () => {
+  test('parsePackageAgentIcons resolves struct-parameter selector IDs (alma/vscode shape) without leaking', () => {
     const source = [
       'package agent',
       '',
@@ -1171,7 +1168,7 @@ describe('synthetic upstream: shapes and merge rule', () => {
       '\treturn &Agent{ID: other.id, Icon: "ghost"}',
       '}',
     ].join('\n');
-    expect(parseAgentIcons(source)).toEqual([
+    expect(parsePackageAgentIcons([source])).toEqual([
       { id: 'alma', icon: 'alma' },
       { id: 'vscode', icon: 'vscode' },
       { id: 'vscode-insiders', icon: 'vscode' },
@@ -1276,7 +1273,7 @@ describe('synthetic upstream: shapes and merge rule', () => {
     expect(parseMoreIcons(jsWithDecoys)).toEqual(['real-icon']);
   });
 
-  test('parseAgentIcons resolves package-level constant Icon (ocr.go shape) and skips unresolved Icon identifiers', () => {
+  test('parsePackageAgentIcons resolves package-level constant Icon (ocr.go shape) and skips unresolved Icon identifiers', () => {
     const ocrSource = [
       'package agent',
       '',
@@ -1296,11 +1293,11 @@ describe('synthetic upstream: shapes and merge rule', () => {
 
     const constants = parseStringConstants([ocrSource]);
     expect(constants.get('ocrID')).toBe('open-code-review');
-    expect(parseAgentIcons(ocrSource, constants)).toEqual([
+    expect(parsePackageAgentIcons([ocrSource], constants)).toEqual([
       { id: 'open-code-review', icon: 'open-code-review' },
     ]);
     // Without constants, the constant-referenced Icon/ID cannot resolve.
-    expect(parseAgentIcons(ocrSource)).toEqual([]);
+    expect(parsePackageAgentIcons([ocrSource])).toEqual([]);
   });
 
   test('mergeProviderIcons merges overrides at lowest priority so parsed upstream icons win', () => {
@@ -1537,7 +1534,7 @@ describe('cache plumbing', () => {
     const runtime = makeRuntime(base);
     writeCache(runtime, { etag: 'e', sha: 's' }, CACHE);
     expect(readCache(runtime, CACHE)).resolves.toEqual({ etag: 'e', sha: 's' });
-    expect(serializeCache(emptyCache())).toBe('{}\n');
+    expect(serializeCache({})).toBe('{}\n');
   });
 
   test('fetchCommit sends If-None-Match and handles 304/200', async () => {
@@ -2293,7 +2290,6 @@ describe('sync engine: codeload snapshot fallback', () => {
       'magpie-0000000000000000000000000000000000000000/test.txt',
       '-1000\0',
     );
-    expect(() => parseTar(negativeSizeTar)).toThrow('invalid octal');
     expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(negativeSizeTar))))
       .toThrow('invalid octal');
 
@@ -2303,7 +2299,6 @@ describe('sync engine: codeload snapshot fallback', () => {
         'magpie-0000000000000000000000000000000000000000/test.txt',
         badSize,
       );
-      expect(() => parseTar(badOctalTar)).toThrow('invalid octal');
       expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(badOctalTar))))
         .toThrow('invalid octal');
     }
@@ -2313,7 +2308,6 @@ describe('sync engine: codeload snapshot fallback', () => {
       'magpie-0000000000000000000000000000000000000000/test.txt',
       '100\0',
     );
-    expect(() => parseTar(truncatedTar)).toThrow('exceeds archive bounds');
     expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(truncatedTar))))
       .toThrow('exceeds archive bounds');
 
@@ -2324,17 +2318,16 @@ describe('sync engine: codeload snapshot fallback', () => {
       '5',
     );
     const fileHeader = makeHeader(
-      'magpie-0000000000000000000000000000000000000000/empty.txt',
+      'magpie-0000000000000000000000000000000000000000/internal/agent/empty.go',
       '\0',
       '0',
     );
     const validZeroSizeTar = new Uint8Array(1024);
     validZeroSizeTar.set(dirHeader, 0);
     validZeroSizeTar.set(fileHeader, 512);
-    const parsed = parseTar(validZeroSizeTar);
-    expect(parsed).toHaveLength(1);
-    expect(parsed[0]!.path).toBe('magpie-0000000000000000000000000000000000000000/empty.txt');
-    expect(parsed[0]!.data.length).toBe(0);
+    const bundle = bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(validZeroSizeTar)));
+    expect(bundle.agentFiles).toEqual(['internal/agent/empty.go']);
+    expect(bundle.texts.get('internal/agent/empty.go')).toBe('');
   });
 
   test('bundleFromArchive rejects gzip bombs exceeding uncompressed limit and enforces tar entry limits', () => {
@@ -2364,7 +2357,7 @@ describe('sync engine: codeload snapshot fallback', () => {
     for (let i = 0; i <= MAX_TAR_ENTRIES; i += 1) {
       tooManyEntries.set(baseHeader, i * 512);
     }
-    expect(() => parseTar(tooManyEntries))
+    expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(tooManyEntries))))
       .toThrow(`tar archive exceeds entry limit of ${MAX_TAR_ENTRIES}`);
 
     // A single tar entry exceeding MAX_TAR_ENTRY_BYTES is rejected.
@@ -2374,7 +2367,7 @@ describe('sync engine: codeload snapshot fallback', () => {
       makeHeader('magpie-0000000000000000000000000000000000000000/huge.bin', oversizedEntrySize),
       0,
     );
-    expect(() => parseTar(oversizedTar))
+    expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(oversizedTar))))
       .toThrow(`exceeds entry limit of ${MAX_TAR_ENTRY_BYTES} bytes`);
   });
 

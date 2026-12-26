@@ -1512,7 +1512,6 @@ const collectPostConstructionPairs = (
 const parseAgentSourcesInternal = (
   sources: readonly string[],
   constants: ReadonlyMap<string, string>,
-  sortDeterministic: boolean,
 ): IconPair[] => {
   const files: ParsedAgentFile[] = sources.map((source) => {
     const tokens = tokenizeGo(source);
@@ -1625,11 +1624,9 @@ const parseAgentSourcesInternal = (
     deduped.push(pair);
   }
 
-  if (sortDeterministic) {
-    deduped.sort((a, b) =>
-      a.id < b.id ? -1 : a.id > b.id ? 1 : a.icon < b.icon ? -1 : a.icon > b.icon ? 1 : 0,
-    );
-  }
+  deduped.sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : a.icon < b.icon ? -1 : a.icon > b.icon ? 1 : 0,
+  );
 
   return deduped;
 };
@@ -1646,17 +1643,7 @@ const parseAgentSourcesInternal = (
 export const parsePackageAgentIcons = (
   sources: readonly string[],
   constants: ReadonlyMap<string, string> = new Map(),
-): IconPair[] => parseAgentSourcesInternal(sources, constants, true);
-
-/**
- * `Agent{ID, Icon}` entries in a single agent/*.go file. Delegates to the
- * package-level parser while preserving discovery order for single-file
- * callers. Test files are excluded by the caller.
- */
-export const parseAgentIcons = (
-  source: string,
-  constants: ReadonlyMap<string, string> = new Map(),
-): IconPair[] => parseAgentSourcesInternal([source], constants, false);
+): IconPair[] => parseAgentSourcesInternal(sources, constants);
 
 /** `googleApp{agent: "...", icon: "..."}` descriptors in provider/*.go. */
 export const parseGoogleAppIcons = (source: string): IconPair[] => {
