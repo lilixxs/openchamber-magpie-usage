@@ -599,6 +599,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         return t('error.service.schema');
       case 'upstream-redirect':
         return t('error.service.redirect');
+      case 'upstream-too-large':
+        return t('error.service.tooLarge');
       default:
         return t('error.service.unknown');
     }

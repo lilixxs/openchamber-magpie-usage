@@ -57,6 +57,8 @@ export type ServiceOptions = {
   configPath?: string;
   /** Upstream read timeout. Defaults to 15 s. */
   upstreamTimeoutMs?: number;
+  /** Maximum upstream HTTP response body size in bytes. Defaults to 4 MiB. */
+  maxUpstreamResponseBytes?: number;
   /** Shortest gap between two fresh quota reads. Defaults to 30 s. */
   refreshMinIntervalMs?: number;
   /** Test seam: runs between the fresh read and the publish check of an order save. */
@@ -188,6 +190,7 @@ export const createService = (options: ServiceOptions): LocalService => {
     token,
     configPath = defaultConfigPath(),
     upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
+    maxUpstreamResponseBytes,
     refreshMinIntervalMs = DEFAULT_REFRESH_MIN_INTERVAL_MS,
     beforeConfigPublish,
     now = Date.now,
@@ -216,7 +219,15 @@ export const createService = (options: ServiceOptions): LocalService => {
   const loadConfig = async () => readConfig(configPath);
 
   const callUpstream = (baseUrl: string, apiKey: string | null, path: string, query: Record<string, string>) =>
-    requestUpstream({ baseUrl, apiKey, path, query, timeoutMs: upstreamTimeoutMs, fetchImpl });
+    requestUpstream({
+      baseUrl,
+      apiKey,
+      path,
+      query,
+      timeoutMs: upstreamTimeoutMs,
+      fetchImpl,
+      ...(maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }),
+    });
 
   const answerUpstreamFailure = (response: ServerResponse, failure: UpstreamFailure, endpoint: string): void => {
     const kind = failure.kind;

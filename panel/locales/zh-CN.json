@@ -199,6 +199,7 @@
   "error.service.notJson": "网关有响应，但不是 JSON。",
   "error.service.schema": "网关返回了 JSON，但不是 magpie 用量数据。",
   "error.service.redirect": "网关重定向到了其他源。面板未跟随重定向，因此密钥不会离开原源。",
+  "error.service.tooLarge": "网关返回的响应过大。",
   "error.service.unknown": "本地服务返回了未知错误。",
   "time.justNow": "刚刚",
   "time.in": "{duration}后",

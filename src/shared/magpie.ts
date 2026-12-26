@@ -913,7 +913,8 @@ export type ServiceErrorKind =
   | 'upstream-network'
   | 'upstream-not-json'
   | 'upstream-schema'
-  | 'upstream-redirect';
+  | 'upstream-redirect'
+  | 'upstream-too-large';
 
 export type ServiceErrorBody = {
   error: {
@@ -949,6 +950,8 @@ export const describeServiceError = (kind: ServiceErrorKind | undefined): string
       return 'The gateway answered with JSON, but not with magpie usage data.';
     case 'upstream-redirect':
       return 'The gateway redirected to another origin. The redirect was not followed, so the key never leaves its origin.';
+    case 'upstream-too-large':
+      return 'The gateway response was too large.';
     default:
       return 'The local service answered with an unknown error.';
   }
