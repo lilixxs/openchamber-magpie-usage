@@ -2905,6 +2905,11 @@ var parseCreateBody = (text) => {
   return parseOrderArray(value.order, true);
 };
 var digestAuthHeader = (value) => createHash2("sha256").update(value, "utf8").digest();
+var quotaModeFor = (kept, refresh) => refresh ? "refresh" : kept ? "kept" : "plain";
+var inFlightKeyFor = (baseUrl, apiKey, mode) => {
+  const keyDigest = apiKey === null ? "none" : `key:${createHash2("sha256").update(apiKey, "utf8").digest("hex")}`;
+  return JSON.stringify([mode, baseUrl, keyDigest]);
+};
 var createService = (options) => {
   const {
     port,
@@ -2928,6 +2933,15 @@ var createService = (options) => {
   let lastGoodCards = null;
   let lastGoodAt = null;
   let lastFreshAt = null;
+  let quotaCacheGeneration = 0;
+  const inFlightQuotas = new Map;
+  const invalidateQuotaCache = () => {
+    quotaCacheGeneration += 1;
+    inFlightQuotas.clear();
+    lastGoodCards = null;
+    lastGoodAt = null;
+    lastFreshAt = null;
+  };
   let recoveryNotice = null;
   const loadConfig = async () => readConfig(configPath);
   const callUpstream = (baseUrl, apiKey, path, query) => requestUpstream({
@@ -3077,9 +3091,9 @@ var createService = (options) => {
     if (pathname === "/v1/magpie/quotas") {
       const kept = requestUrl.searchParams.get("kept") === "1";
       const refresh = requestUrl.searchParams.get("refresh") === "1";
+      const { config } = await loadConfig();
       const current = now();
       if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
-        const { config } = await loadConfig();
         const report = {
           endpoint: config.baseUrl,
           host: config.host,
@@ -3094,59 +3108,105 @@ var createService = (options) => {
         writeJson(response, 200, report);
         return;
       }
-      const { config } = await loadConfig();
-      const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", kept && !refresh ? { kept: "1" } : {});
-      if (!answer.ok) {
-        answerUpstreamFailure(response, answer.error, config.baseUrl);
+      const mode = quotaModeFor(kept, refresh);
+      const key = inFlightKeyFor(config.baseUrl, config.apiKey, mode);
+      let pending = inFlightQuotas.get(key);
+      if (!pending) {
+        const generation = quotaCacheGeneration;
+        const runQuotaFetch = async () => {
+          const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", kept && !refresh ? { kept: "1" } : {});
+          if (!answer.ok) {
+            return {
+              ok: false,
+              kind: answer.error.kind,
+              status: answer.error.status,
+              endpoint: config.baseUrl,
+              message: answer.error.message
+            };
+          }
+          const decoded = decodeQuotas(answer.value);
+          if (!decoded.ok) {
+            return {
+              ok: false,
+              kind: "upstream-schema",
+              endpoint: config.baseUrl,
+              message: decoded.message
+            };
+          }
+          let cards = decoded.value;
+          let stale = false;
+          let asOf = current;
+          let fromCache = kept && !refresh;
+          if (kept && !refresh && cards.length === 0) {
+            fromCache = false;
+            if (generation === quotaCacheGeneration && lastGoodCards !== null) {
+              cards = lastGoodCards;
+              stale = true;
+              asOf = lastGoodAt ?? current;
+            } else {
+              const full = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", {});
+              if (!full.ok) {
+                return {
+                  ok: false,
+                  kind: full.error.kind,
+                  status: full.error.status,
+                  endpoint: config.baseUrl,
+                  message: full.error.message
+                };
+              }
+              const fullDecoded = decodeQuotas(full.value);
+              if (!fullDecoded.ok) {
+                return {
+                  ok: false,
+                  kind: "upstream-schema",
+                  endpoint: config.baseUrl,
+                  message: fullDecoded.message
+                };
+              }
+              cards = fullDecoded.value;
+            }
+          }
+          if (generation === quotaCacheGeneration) {
+            if (refresh)
+              lastFreshAt = current;
+            if (cards.length > 0 && !stale) {
+              lastGoodCards = cards;
+              lastGoodAt = current;
+            }
+          }
+          return {
+            ok: true,
+            report: {
+              endpoint: config.baseUrl,
+              host: config.host,
+              loopback: config.loopback,
+              fetchedAt: new Date(current).toISOString(),
+              kept: fromCache,
+              throttled: false,
+              stale,
+              asOf: new Date(asOf).toISOString(),
+              cards
+            }
+          };
+        };
+        const created = runQuotaFetch().finally(() => {
+          if (inFlightQuotas.get(key) === created) {
+            inFlightQuotas.delete(key);
+          }
+        });
+        inFlightQuotas.set(key, created);
+        pending = created;
+      }
+      const result = await pending;
+      if (!result.ok) {
+        fail(response, result.kind, {
+          status: result.status,
+          endpoint: result.endpoint,
+          message: result.message
+        });
         return;
       }
-      const decoded = decodeQuotas(answer.value);
-      if (!decoded.ok) {
-        fail(response, "upstream-schema", { endpoint: config.baseUrl, message: decoded.message });
-        return;
-      }
-      let cards = decoded.value;
-      let stale = false;
-      let asOf = current;
-      let fromCache = kept && !refresh;
-      if (kept && !refresh && cards.length === 0) {
-        fromCache = false;
-        if (lastGoodCards !== null) {
-          cards = lastGoodCards;
-          stale = true;
-          asOf = lastGoodAt ?? current;
-        } else {
-          const full = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", {});
-          if (!full.ok) {
-            answerUpstreamFailure(response, full.error, config.baseUrl);
-            return;
-          }
-          const fullDecoded = decodeQuotas(full.value);
-          if (!fullDecoded.ok) {
-            fail(response, "upstream-schema", { endpoint: config.baseUrl, message: fullDecoded.message });
-            return;
-          }
-          cards = fullDecoded.value;
-        }
-      }
-      if (refresh)
-        lastFreshAt = current;
-      if (cards.length > 0 && !stale) {
-        lastGoodCards = cards;
-        lastGoodAt = current;
-      }
-      const report = {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(current).toISOString(),
-        kept: fromCache,
-        throttled: false,
-        stale,
-        asOf: new Date(asOf).toISOString(),
-        cards
-      };
-      writeJson(response, 200, report);
+      writeJson(response, 200, result.report);
       return;
     }
     writeJson(response, 404, { error: "not-found" });
@@ -3218,9 +3278,7 @@ var createService = (options) => {
           saved = await saveConfigForm(configPath, validated.value, { expectedText, expectedRevision, hooks });
           const after = await loadConfig();
           if (after.config.baseUrl !== before.config.baseUrl || after.config.apiKey !== before.config.apiKey) {
-            lastGoodCards = null;
-            lastGoodAt = null;
-            lastFreshAt = null;
+            invalidateQuotaCache();
           }
         } else if (value.mode === "raw") {
           if (typeof value.text !== "string") {
@@ -3236,9 +3294,7 @@ var createService = (options) => {
           saved = await saveConfigRaw(configPath, value.text, { expectedText, expectedRevision, hooks });
           const after = await loadConfig();
           if (after.config.baseUrl !== before.config.baseUrl || after.config.apiKey !== before.config.apiKey) {
-            lastGoodCards = null;
-            lastGoodAt = null;
-            lastFreshAt = null;
+            invalidateQuotaCache();
           }
         } else {
           fail(response, "bad-request", { message: 'mode must be "form" or "raw".' });

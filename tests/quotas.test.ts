@@ -4,6 +4,7 @@ import { quotaPayload, sparseQuotaPayload } from './fixtures.ts';
 import {
   call,
   makeTempDir,
+  post,
   startGateway,
   startService,
   stopAll,
@@ -235,6 +236,222 @@ describe('GET /v1/magpie/quotas', () => {
     const answer = await call(service.url, '/v1/magpie/quotas?kept=1');
     expect(JSON.parse(answer.body).error.kind).toBe('upstream-unauthorized');
     await gateway.close();
+  });
+
+  test('coalesces 10 concurrent refresh=1 requests into one upstream call and throttles the next sequential refresh', async () => {
+    let clock = Date.parse('2026-11-01T12:00:00Z');
+    const gateway = await startGateway(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { status: 200, body: JSON.stringify(quotaPayload) };
+    });
+    const service = await serviceFor(gateway.url, {
+      refreshMinIntervalMs: 30_000,
+      now: () => clock,
+    });
+
+    try {
+      // Cold cache: 10 concurrent manual refreshes share one upstream call.
+      const coldAnswers = await Promise.all(
+        Array.from({ length: 10 }, () => call(service.url, '/v1/magpie/quotas?refresh=1')),
+      );
+      expect(gateway.requests).toHaveLength(1);
+      for (const answer of coldAnswers) {
+        expect(answer.status).toBe(200);
+        const report = JSON.parse(answer.body);
+        expect(report.throttled).toBe(false);
+        expect(report.stale).toBe(false);
+        expect(report.kept).toBe(false);
+        expect(report.cards).toHaveLength(7);
+      }
+
+      // Sequential refresh inside the throttle window returns cached cards with 0 new upstream calls.
+      clock += 1000;
+      const throttled = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(throttled.status).toBe(200);
+      const throttledBody = JSON.parse(throttled.body);
+      expect(throttledBody.throttled).toBe(true);
+      expect(throttledBody.stale).toBe(true);
+      expect(throttledBody.cards).toHaveLength(7);
+      expect(gateway.requests).toHaveLength(1);
+
+      // Warm cache after throttle window expires: 10 concurrent refreshes still share one upstream call.
+      clock += 30_000;
+      const warmAnswers = await Promise.all(
+        Array.from({ length: 10 }, () => call(service.url, '/v1/magpie/quotas?refresh=1')),
+      );
+      expect(gateway.requests).toHaveLength(2);
+      for (const answer of warmAnswers) {
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.body).throttled).toBe(false);
+      }
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('coalesces concurrent kept=1 requests and isolates refresh, kept, and plain modes', async () => {
+    const gateway = await startGateway(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { status: 200, body: JSON.stringify(quotaPayload) };
+    });
+    const service = await serviceFor(gateway.url);
+
+    try {
+      const keptBurst = await Promise.all(
+        Array.from({ length: 5 }, () => call(service.url, '/v1/magpie/quotas?kept=1')),
+      );
+      expect(gateway.requests).toHaveLength(1);
+      expect(gateway.requests[0]?.query).toEqual({ kept: '1' });
+      for (const answer of keptBurst) {
+        expect(answer.status).toBe(200);
+        expect(JSON.parse(answer.body).kept).toBe(true);
+      }
+
+      // Different modes must not coalesce with one another.
+      const [keptRes, refreshRes, plainRes] = await Promise.all([
+        call(service.url, '/v1/magpie/quotas?kept=1'),
+        call(service.url, '/v1/magpie/quotas?refresh=1'),
+        call(service.url, '/v1/magpie/quotas'),
+      ]);
+      expect(keptRes.status).toBe(200);
+      expect(refreshRes.status).toBe(200);
+      expect(plainRes.status).toBe(200);
+      expect(gateway.requests).toHaveLength(4);
+      expect(JSON.parse(keptRes.body).kept).toBe(true);
+      expect(JSON.parse(refreshRes.body).kept).toBe(false);
+      expect(JSON.parse(plainRes.body).kept).toBe(false);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('coalesces concurrent 401 failures without setting lastFreshAt so an immediate retry succeeds', async () => {
+    let shouldFail = true;
+    const gateway = await startGateway(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      if (shouldFail) return { status: 401, body: '{}' };
+      return { status: 200, body: JSON.stringify(quotaPayload) };
+    });
+    const service = await serviceFor(gateway.url, { refreshMinIntervalMs: 30_000 });
+
+    try {
+      const failed = await Promise.all(
+        Array.from({ length: 5 }, () => call(service.url, '/v1/magpie/quotas?refresh=1')),
+      );
+      expect(gateway.requests).toHaveLength(1);
+      for (const answer of failed) {
+        expect(answer.status).toBe(502);
+        expect(JSON.parse(answer.body).error.kind).toBe('upstream-unauthorized');
+      }
+
+      shouldFail = false;
+      const retry = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(retry.status).toBe(200);
+      const retryBody = JSON.parse(retry.body);
+      expect(retryBody.throttled).toBe(false);
+      expect(retryBody.cards).toHaveLength(7);
+      expect(gateway.requests).toHaveLength(2);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('coalesces concurrent upstream timeouts without setting lastFreshAt so an immediate retry succeeds', async () => {
+    let shouldTimeout = true;
+    const gateway = await startGateway(async () => {
+      if (shouldTimeout) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return { status: 200, body: JSON.stringify(quotaPayload) };
+    });
+    const service = await serviceFor(gateway.url, {
+      upstreamTimeoutMs: 50,
+      refreshMinIntervalMs: 30_000,
+    });
+
+    try {
+      const timedOut = await Promise.all(
+        Array.from({ length: 5 }, () => call(service.url, '/v1/magpie/quotas?refresh=1')),
+      );
+      expect(gateway.requests).toHaveLength(1);
+      for (const answer of timedOut) {
+        expect(answer.status).toBe(504);
+        expect(JSON.parse(answer.body).error.kind).toBe('upstream-timeout');
+      }
+
+      shouldTimeout = false;
+      const retry = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(retry.status).toBe(200);
+      const retryBody = JSON.parse(retry.body);
+      expect(retryBody.throttled).toBe(false);
+      expect(retryBody.cards).toHaveLength(7);
+      expect(gateway.requests).toHaveLength(2);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  test('config save during an in-flight refresh prevents stale cards and throttle state from polluting the new gateway', async () => {
+    const quotaBody = (name: string): string =>
+      JSON.stringify({ data: [{ name, provider: name.toLowerCase(), windows: [] }] });
+
+    let releaseGatewayA!: () => void;
+    const gatewayAGate = new Promise<void>((resolve) => {
+      releaseGatewayA = resolve;
+    });
+    let gatewayAReceived!: () => void;
+    const gatewayAStarted = new Promise<void>((resolve) => {
+      gatewayAReceived = resolve;
+    });
+
+    const gatewayA = await startGateway(async () => {
+      gatewayAReceived();
+      await gatewayAGate;
+      return { status: 200, body: quotaBody('A-card') };
+    });
+    const gatewayB = await startGateway((req) => {
+      if (req.query.kept === '1') {
+        return { status: 200, body: JSON.stringify({ data: [] }) };
+      }
+      return { status: 200, body: quotaBody('B-card') };
+    });
+
+    const service = await serviceFor(gatewayA.url, { refreshMinIntervalMs: 30_000 });
+
+    try {
+      const inFlightA = call(service.url, '/v1/magpie/quotas?refresh=1');
+      await gatewayAStarted;
+
+      // Switch to gateway B while gateway A's refresh is still in flight.
+      const save = await post(service.url, '/config/save', {
+        mode: 'raw',
+        text: JSON.stringify({ baseUrl: gatewayB.url }),
+      });
+      expect(save.status).toBe(200);
+
+      // Let gateway A finish; its response must not populate lastGoodCards or lastFreshAt for B.
+      releaseGatewayA();
+      const oldAnswer = await inFlightA;
+      expect(oldAnswer.status).toBe(200);
+      expect(JSON.parse(oldAnswer.body).cards.map((c: { name: string }) => c.name)).toEqual(['A-card']);
+
+      // An empty kept=1 from B must fall back to a real read on B, never serving A-card from lastGoodCards.
+      const keptB = await call(service.url, '/v1/magpie/quotas?kept=1');
+      expect(keptB.status).toBe(200);
+      expect(JSON.parse(keptB.body).cards.map((c: { name: string }) => c.name)).toEqual(['B-card']);
+
+      // A refresh against B must not be throttled by A's completed refresh.
+      const refreshB = await call(service.url, '/v1/magpie/quotas?refresh=1');
+      expect(refreshB.status).toBe(200);
+      const refreshBBody = JSON.parse(refreshB.body);
+      expect(refreshBBody.throttled).toBe(false);
+      expect(refreshBBody.endpoint).toBe(gatewayB.url);
+      expect(refreshBBody.cards.map((c: { name: string }) => c.name)).toEqual(['B-card']);
+      expect(gatewayA.requests).toHaveLength(1);
+    } finally {
+      await gatewayA.close();
+      await gatewayB.close();
+    }
   });
 });
 
