@@ -47,7 +47,7 @@ export const LOGOS: Readonly<Record<string, LogoEntry>> = { ...GENERATED_LOGOS, 
  * internals and render a broken mark.
  */
 export const logoEntry = (name: string): LogoEntry => {
-  if (!Object.prototype.hasOwnProperty.call(LOGOS, name)) return GENERIC;
+  if (!Object.hasOwn(LOGOS, name)) return GENERIC;
   return LOGOS[name] ?? GENERIC;
 };
 

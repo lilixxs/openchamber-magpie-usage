@@ -382,7 +382,7 @@ export const resolveEffectiveApiKey = (
 ): ResolvedApiKey => {
   const envName = config.apiKeyEnv ?? null;
   if (envName !== null) {
-    const raw = Object.prototype.hasOwnProperty.call(env, envName) ? env[envName] : undefined;
+    const raw = Object.hasOwn(env, envName) ? env[envName] : undefined;
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
     const parsedEnv = trimmed !== '' ? parseApiKeyValue(trimmed) : null;
     if (parsedEnv?.ok && parsedEnv.value !== null) {
@@ -464,7 +464,6 @@ export const parseProviderIcons = (value: unknown): Record<string, string> => {
   for (const key of Object.keys(value)) {
     if (count >= MAX_PROVIDER_ICONS) break;
     if (key === '' || key.length > MAX_PROVIDER_ICON_LENGTH) continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
     const raw = value[key];
     if (typeof raw !== 'string' || raw === '' || raw.length > MAX_PROVIDER_ICON_LENGTH) continue;
     Object.defineProperty(icons, key, {
@@ -512,7 +511,6 @@ export const parseLowQuotaThresholds = (value: unknown): Record<string, number> 
   for (const key of Object.keys(value)) {
     if (count >= MAX_LOW_QUOTA_THRESHOLDS) break;
     if (key === '' || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
     const raw = value[key];
     if (
       typeof raw !== 'number' ||
