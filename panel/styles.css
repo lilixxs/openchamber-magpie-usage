@@ -2,6 +2,15 @@
  * Type was authored at 12px. Each rem below is old px / 12; the 87.5% root
  * (14px at the 16px browser default) therefore renders the design at 14/12,
  * which is the requested size increase while scaling with browser settings. */
+/* True dark shadows and modal scrim independent of theme foreground/background tokens. */
+:root {
+  --oc-panel-scrim: color-mix(in srgb, black 45%, transparent);
+  --oc-panel-shadow-segment: 0 1px 3px color-mix(in srgb, black 16%, transparent);
+  --oc-panel-shadow-drag: 0 6px 16px color-mix(in srgb, black 28%, transparent);
+  --oc-panel-shadow-modal: 0 14px 40px color-mix(in srgb, black 34%, transparent);
+  --oc-panel-shadow-toast: 0 5px 18px color-mix(in srgb, black 26%, transparent);
+}
+
 html {
   margin: 0;
   background: transparent;
@@ -198,6 +207,9 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin: 0;
   padding: 8px 10px;
   border-radius: var(--oc-radius);
@@ -205,6 +217,23 @@ body .oc-sdk-badge[data-tone] {
   color: var(--oc-error-text);
   font-size: 0.9167rem;
   overflow-wrap: anywhere;
+}
+
+.banner[data-tone='warning'] {
+  background: color-mix(in srgb, var(--oc-warning) 14%, transparent);
+  color: var(--oc-warning-text);
+}
+
+.banner-text {
+  margin: 0;
+  min-width: 0;
+}
+
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .card {
@@ -446,8 +475,46 @@ body .oc-sdk-badge[data-tone] {
   overflow-wrap: anywhere;
 }
 
+.chart-shell {
+  position: relative;
+}
+
 .chart {
   min-height: 112px;
+  border-radius: calc(var(--oc-radius) - 2px);
+}
+
+.chart:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 2px;
+}
+
+.chart-tooltip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
+  width: max-content;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--oc-border);
+  border-radius: calc(var(--oc-radius) - 2px);
+  background: var(--oc-bg);
+  color: var(--oc-fg);
+  font: 0.75rem/1.35 var(--oc-mono);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--oc-fg) 14%, transparent);
+  overflow-wrap: anywhere;
+}
+
+/* Invisible hover bridge covering the 4px gap between the tooltip and bars. */
+.chart-tooltip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 6px;
 }
 
 .bars {
@@ -472,6 +539,11 @@ body .oc-sdk-badge[data-tone] {
 
 .bar:hover {
   background: color-mix(in srgb, var(--oc-fg) 6%, transparent);
+}
+
+.bar.is-active {
+  background: color-mix(in srgb, var(--oc-primary) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-focus) 70%, transparent);
 }
 
 .bar-track {
@@ -532,11 +604,11 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .bar-label-start {
-  left: 0;
+  inset-inline-start: 0;
 }
 
 .bar-label-end {
-  right: 0;
+  inset-inline-end: 0;
 }
 
 .bar-label-middle {
@@ -578,6 +650,16 @@ body .oc-sdk-badge[data-tone] {
   gap: 6px;
 }
 
+.quota-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.usage-stamp-slot,
 .stamp-slot {
   display: flex;
   flex-wrap: wrap;
@@ -588,6 +670,44 @@ body .oc-sdk-badge[data-tone] {
 
 .stamp-error {
   color: var(--oc-error-text);
+}
+
+.stamp-stale {
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--oc-warning) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--oc-warning) 12%, transparent);
+  color: var(--oc-warning-text);
+  font-weight: 600;
+}
+
+.quota-toggle {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--oc-border);
+  border-radius: calc(var(--oc-radius) - 2px);
+  background: transparent;
+  color: var(--oc-muted);
+  font-family: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.quota-toggle:hover {
+  background: color-mix(in srgb, var(--oc-fg) 7%, transparent);
+  color: var(--oc-fg);
+}
+
+.quota-toggle:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 1px;
+}
+
+.quota-toggle[hidden] {
+  display: none;
 }
 
 /* A quota card is its own container: the pool grid below switches to one
@@ -605,7 +725,7 @@ body .oc-sdk-badge[data-tone] {
 
 .quo-card[data-dragging='true'] {
   background: color-mix(in srgb, var(--oc-fg) 7%, transparent);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--oc-fg) 20%, transparent);
+  box-shadow: var(--oc-panel-shadow-drag);
   user-select: none;
 }
 
@@ -743,6 +863,11 @@ body .oc-sdk-badge[data-tone] {
   font-variant-numeric: tabular-nums;
 }
 
+.quo-fig[data-low='true'] {
+  color: var(--oc-warning-text);
+  font-weight: 600;
+}
+
 .quo-chev {
   flex: none;
   width: 8px;
@@ -820,7 +945,8 @@ body .oc-sdk-badge[data-tone] {
   font-weight: 600;
 }
 
-.q-win-low {
+.q-win-low,
+.quo-low {
   flex: none;
   padding: 0 5px;
   border: 1px solid color-mix(in srgb, var(--oc-warning) 45%, transparent);
@@ -912,6 +1038,13 @@ body .oc-sdk-badge[data-tone] {
   overflow-wrap: anywhere;
 }
 
+.quo-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .quo-foot {
   color: var(--oc-muted);
   font-size: 0.75rem;
@@ -947,7 +1080,7 @@ body .oc-sdk-badge[data-tone] {
   display: grid;
   place-items: center;
   padding: 12px;
-  background: color-mix(in srgb, var(--oc-bg) 72%, transparent);
+  background: var(--oc-panel-scrim);
 }
 
 .settings-modal {
@@ -959,7 +1092,7 @@ body .oc-sdk-badge[data-tone] {
   border-radius: calc(var(--oc-radius) + 2px);
   background: var(--oc-bg);
   color: var(--oc-fg);
-  box-shadow: 0 14px 40px color-mix(in srgb, var(--oc-fg) 22%, transparent);
+  box-shadow: var(--oc-panel-shadow-modal);
   overflow: hidden;
   container-type: inline-size;
 }
@@ -995,7 +1128,8 @@ body .oc-sdk-badge[data-tone] {
   place-items: center;
   width: 30px;
   height: 30px;
-  margin: -4px -4px 0 0;
+  margin-block: -4px 0;
+  margin-inline: 0 -4px;
   padding: 0;
   border: 0;
   border-radius: var(--oc-radius);
@@ -1011,8 +1145,17 @@ body .oc-sdk-badge[data-tone] {
   color: var(--oc-fg);
 }
 
+.settings-close:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 1px;
+}
+
 .settings-close:disabled {
   opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.settings-close:disabled[data-busy='true'] {
   cursor: progress;
 }
 
@@ -1122,7 +1265,7 @@ body .oc-sdk-badge[data-tone] {
   background: var(--oc-bg);
   color: var(--oc-fg);
   font-weight: 600;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--oc-fg) 10%, transparent);
+  box-shadow: var(--oc-panel-shadow-segment);
 }
 
 .settings-scroll {
@@ -1273,8 +1416,8 @@ body .oc-sdk-badge[data-tone] {
 .mapping-input {
   width: 100%;
   min-width: 0;
-  min-height: 32px;
-  padding: 5px 7px;
+  min-height: 2.2857rem;
+  padding: 0.3571rem 0.5rem;
   border: 1px solid var(--oc-border);
   border-radius: calc(var(--oc-radius) - 1px);
   background: var(--oc-bg);
@@ -1293,6 +1436,14 @@ body .oc-sdk-badge[data-tone] {
 
 .select-input {
   font-family: var(--oc-font);
+}
+
+.text-input:focus-visible,
+.number-input:focus-visible,
+.select-input:focus-visible,
+.mapping-input:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 1px;
 }
 
 [aria-invalid='true'] {
@@ -1441,6 +1592,11 @@ body .oc-sdk-badge[data-tone] {
   cursor: pointer;
 }
 
+.font-range:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 1px;
+}
+
 .settings-group {
   display: flex;
   flex-direction: column;
@@ -1507,7 +1663,7 @@ body .oc-sdk-badge[data-tone] {
   display: grid;
   flex: none;
   place-items: center;
-  width: 2.1429rem;
+  width: 2.2857rem;
   height: 2.2857rem;
   border: 1px solid var(--oc-border);
   border-radius: calc(var(--oc-radius) - 1px);
@@ -1757,6 +1913,11 @@ body .oc-sdk-badge[data-tone] {
   overflow: auto;
 }
 
+.raw-editor:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 1px;
+}
+
 /* The raw view's single result surface, pinned under the editor. */
 .raw-validation-card {
   margin-top: 8px;
@@ -1848,6 +2009,10 @@ body .oc-sdk-badge[data-tone] {
 
 .settings-action:disabled {
   opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.settings-action:disabled[data-busy='true'] {
   cursor: progress;
 }
 
@@ -1876,7 +2041,7 @@ body .oc-sdk-badge[data-tone] {
   border-radius: var(--oc-radius);
   background: var(--oc-bg);
   color: var(--oc-fg);
-  box-shadow: 0 5px 18px color-mix(in srgb, var(--oc-fg) 18%, transparent);
+  box-shadow: var(--oc-panel-shadow-toast);
   font-size: 0.8333rem;
 }
 

@@ -68,6 +68,7 @@ jobs:
       - name: Sync icons and compute the release
         id: release
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_RELEASE: ${{ steps.upstream.outputs.release }}
           INPUT_BUMP: ${{ inputs.bump || github.event.client_payload.bump || 'patch' }}
           INPUT_DRY_RUN: ${{ inputs.dry_run || github.event.client_payload.dry_run || false }}

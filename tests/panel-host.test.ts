@@ -16,6 +16,7 @@ import type {
 } from '@openchamber/sdk';
 
 import { effectiveRefreshSeconds, mountPanel, type PanelHandle } from '../src/panel/app.ts';
+import ar from '../panel/locales/ar.json';
 import {
   cardOrderKeys,
   type ConfigRawReport,
@@ -86,6 +87,7 @@ const start = (host: FakeHost, context: Partial<HostReadyContext> = {}): PanelHa
 const text = (node: Element | null): string => node?.textContent ?? '';
 
 const banner = (): HTMLElement => root.querySelector('.banner') as HTMLElement;
+const bannerText = (): HTMLElement => root.querySelector('.banner-text') as HTMLElement;
 
 const badge = (): HTMLElement => root.querySelector('.badge-slot .oc-sdk-badge') as HTMLElement;
 
@@ -1100,7 +1102,7 @@ describe('host request errors', () => {
       await tick();
 
       expect(banner().hidden).toBe(false);
-      expect(text(banner())).toBe(hostErrorCase(code));
+      expect(text(bannerText())).toBe(hostErrorCase(code));
       expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
     });
   }
@@ -1121,13 +1123,18 @@ const SERVICE_ERRORS: ServiceErrorCase[] = [
   { kind: 'internal', expected: 'The local service failed to build an answer.' },
   {
     kind: 'upstream-unauthorized',
-    expected: 'The gateway rejected the API key (HTTP 401). Check apiKey in the config file.',
+    expected: 'The gateway rejected the API key (HTTP 401). Check your API key in Settings.',
     upstreamStatus: 401,
   },
   {
     kind: 'upstream-forbidden',
     expected: 'The gateway refused this key (HTTP 403). It is limited to other models or accounts.',
     upstreamStatus: 403,
+  },
+  {
+    kind: 'upstream-rate-limited',
+    expected: 'The gateway is rate limiting requests (HTTP 429). Auto-refresh is temporarily paused.',
+    upstreamStatus: 429,
   },
   { kind: 'upstream-status', expected: 'The gateway answered with an unexpected status.' },
   { kind: 'upstream-timeout', expected: 'The gateway did not answer in time.' },
@@ -1166,9 +1173,12 @@ describe('service error vocabulary', () => {
       start(host);
       await tick();
 
-      const suffix = item.upstreamStatus === undefined ? '' : ` (HTTP ${item.upstreamStatus})`;
+      const suffix =
+        item.upstreamStatus === undefined || item.expected.includes(`HTTP ${item.upstreamStatus}`)
+          ? ''
+          : ` (HTTP ${item.upstreamStatus})`;
       expect(banner().hidden).toBe(false);
-      expect(text(banner())).toBe(`${item.expected}${suffix}`);
+      expect(text(bannerText())).toBe(`${item.expected}${suffix}`);
       expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
     });
   }
@@ -1181,7 +1191,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered HTTP 502 with something that is not JSON.');
+    expect(text(bannerText())).toBe('The local service answered HTTP 502 with something that is not JSON.');
     expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
   });
 
@@ -1190,7 +1200,7 @@ describe('malformed answers', () => {
     start(host);
     await tick();
 
-    expect(text(banner())).toBe('The local service answered HTTP 200 with something that is not JSON.');
+    expect(text(bannerText())).toBe('The local service answered HTTP 200 with something that is not JSON.');
   });
 
   test('a usage answer without totals is a shape error', async () => {
@@ -1199,7 +1209,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered /v1/magpie/usage with an unexpected shape.');
+    expect(text(bannerText())).toBe('The local service returned usage data in an unexpected format.');
   });
 
   test('a quota answer without a cards array is a shape error', async () => {
@@ -1210,7 +1220,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(text(root.querySelector('.quo-error .quota-err'))).toBe(
-      'The local service answered /v1/magpie/quotas with an unexpected shape.',
+      'The local service returned quota data in an unexpected format.',
     );
   });
 
@@ -1228,7 +1238,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered /config with an unexpected shape.');
+    expect(text(bannerText())).toBe('The local service returned configuration data in an unexpected format.');
     releaseUsage();
     await tick();
   });
@@ -1952,7 +1962,7 @@ describe('language selection', () => {
     await tick();
 
     expect(periodButton('today').textContent).toBe('今天');
-    expect(await languageNotice()).toBe(`${config.configPath} 中的 language 值不是字符串；使用宿主语言。`);
+    expect(await languageNotice()).toBe(`${config.configPath} 中的语言设置无效；当前使用宿主语言。`);
   });
 });
 
@@ -2144,6 +2154,172 @@ describe('chart labels', () => {
     await tick();
     expect(shownLabels()).toHaveLength(7);
     expect(root.querySelectorAll('.bar-label')).toHaveLength(7);
+  });
+});
+
+describe('chart accessibility and tooltip', () => {
+  const sampleBuckets = [
+    { label: '00', time: '2025-11-07T00:00:00Z', calls: 1, input: 1000, cacheRead: 200, cacheWrite: 0, output: 300, cost: 0 },
+    { label: '01', time: '2025-11-07T01:00:00Z', calls: 5, input: 2400, cacheRead: 0, cacheWrite: 100, output: 600, cost: 0 },
+    { label: '02', time: '2025-11-07T02:00:00Z', calls: 12, input: 4000, cacheRead: 500, cacheWrite: 500, output: 1200, cost: 0 },
+    { label: '03', time: '2025-11-07T03:00:00Z', calls: 3, input: 800, cacheRead: 0, cacheWrite: 0, output: 200, cost: 0 },
+  ];
+
+  const chartEl = (): HTMLElement => root.querySelector('.chart') as HTMLElement;
+  const tooltipEl = (): HTMLElement => root.querySelector('.chart-tooltip') as HTMLElement;
+  const barEls = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.chart .bar')];
+
+  const chartKey = (key: string): void => {
+    const event = new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    chartEl().dispatchEvent(event as unknown as Event);
+  };
+
+  test('exposes a single Tab stop on .chart with semantic role, localized label, and no bar title/tabindex', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: sampleBuckets }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    expect(chart.getAttribute('role')).toBe('listbox');
+    expect(chart.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(chart.getAttribute('tabindex')).toBe('0');
+    expect(chart.getAttribute('aria-label')).toContain('Today');
+    expect(chart.getAttribute('aria-label')).toContain('4');
+    expect(chart.querySelectorAll('[tabindex]')).toHaveLength(0);
+
+    const bars = barEls();
+    expect(bars).toHaveLength(4);
+    bars.forEach((bar, index) => {
+      expect(bar.id).toBe(`usage-chart-bar-${index}`);
+      expect(bar.getAttribute('role')).toBe('option');
+      expect(bar.getAttribute('tabindex')).toBeNull();
+      expect(bar.getAttribute('title')).toBeNull();
+      expect(bar.getAttribute('aria-label')).toContain(sampleBuckets[index]!.label);
+    });
+    expect(tooltipEl().hidden).toBe(true);
+  });
+
+  test('supports ArrowRight, ArrowLeft, Home, End navigation with aria-activedescendant and Escape dismissal', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: sampleBuckets }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    const tooltip = tooltipEl();
+
+    chart.focus();
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-0');
+    expect(chart.getAttribute('aria-describedby')).toBe('usage-chart-tooltip');
+    expect(barEls()[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(barEls()[0]?.classList.contains('is-active')).toBe(true);
+    expect(tooltip.hidden).toBe(false);
+    expect(text(tooltip)).toBe('00: in 1.2k · out 300 · 1 call');
+
+    chartKey('ArrowRight');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-1');
+    expect(barEls()[1]?.getAttribute('aria-selected')).toBe('true');
+    expect(text(tooltip)).toBe('01: in 2.5k · out 600 · 5 calls');
+
+    chartKey('End');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-3');
+    expect(text(tooltip)).toBe('03: in 800 · out 200 · 3 calls');
+
+    chartKey('ArrowLeft');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-2');
+    expect(text(tooltip)).toBe('02: in 5k · out 1.2k · 12 calls');
+
+    chartKey('Home');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-0');
+    expect(text(tooltip)).toBe('00: in 1.2k · out 300 · 1 call');
+
+    chartKey('Escape');
+    expect(tooltip.hidden).toBe(true);
+    expect(chart.getAttribute('aria-describedby')).toBeNull();
+    expect(dom.document.activeElement).toBe(chart as unknown as typeof dom.document.activeElement);
+  });
+
+  test('shows tooltip on bar hover, keeps it open when pointer enters tooltip, and dismisses on Escape', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: sampleBuckets }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const bar = barEls()[2]!;
+    const tooltip = tooltipEl();
+
+    bar.dispatchEvent(new dom.MouseEvent('mouseenter', { bubbles: false }) as unknown as Event);
+    expect(tooltip.hidden).toBe(false);
+    expect(text(tooltip)).toBe('02: in 5k · out 1.2k · 12 calls');
+
+    // Moving from bar to tooltip keeps the tooltip open beyond the close grace delay.
+    bar.dispatchEvent(new dom.MouseEvent('mouseleave', { bubbles: false }) as unknown as Event);
+    tooltip.dispatchEvent(new dom.MouseEvent('mouseenter', { bubbles: false }) as unknown as Event);
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    expect(tooltip.hidden).toBe(false);
+
+    // Pressing Escape dismisses the hovered tooltip even when .chart is not focused.
+    dom.document.dispatchEvent(
+      new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(tooltip.hidden).toBe(true);
+  });
+
+  test('preserves active bucket index and aria-activedescendant across periodic refreshes while focused', async () => {
+    let callsForBucket2 = 12;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') {
+        const series = sampleBuckets.map((bucket, index) =>
+          index === 2 ? { ...bucket, calls: callsForBucket2 } : bucket,
+        );
+        return json(usageReport('today', { series }));
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    chart.focus();
+    chartKey('ArrowRight');
+    chartKey('ArrowRight');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-2');
+    expect(text(tooltipEl())).toContain('12 calls');
+
+    callsForBucket2 = 19;
+    const refresh = root.querySelector('.refresh-slot button') as HTMLButtonElement;
+    refresh.click();
+    await drain();
+
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-2');
+    expect(barEls()[2]?.getAttribute('aria-selected')).toBe('true');
+    expect(tooltipEl().hidden).toBe(false);
+    expect(text(tooltipEl())).toContain('19 calls');
+  });
+
+  test('renders empty data series cleanly without interactive listbox semantics or tooltip', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: [] }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    expect(chart.getAttribute('role')).toBe('region');
+    expect(chart.getAttribute('tabindex')).toBeNull();
+    expect(chart.getAttribute('aria-activedescendant')).toBeNull();
+    expect(chart.getAttribute('aria-describedby')).toBeNull();
+    expect(chart.getAttribute('aria-label')).toContain('Today');
+    expect(text(chart)).toContain('The gateway reported no time buckets.');
+    expect(tooltipEl().hidden).toBe(true);
   });
 });
 
@@ -2619,7 +2795,7 @@ describe('configuration check failures', () => {
       noticeTexts().some(
         (entry) =>
           entry ===
-          'The configuration could not be checked: The local service answered /config with an unexpected shape.',
+          'The configuration could not be checked: The local service returned configuration data in an unexpected format.',
       ),
     ).toBe(true);
     expect(modalStatus()).not.toBe('Invalid');
@@ -3219,7 +3395,7 @@ describe('settings modal form', () => {
     const metas = [...root.querySelectorAll('.group-meta')].map((node) => text(node));
     expect(metas).toEqual([
       'At most 200 entries',
-      'Default 0.5% · at most 200 entries',
+      'Default 10% · at most 200 entries',
       '0 entries',
     ]);
     for (const node of root.querySelectorAll('.group-meta')) {
@@ -3318,10 +3494,10 @@ describe('settings tabs and raw editor', () => {
     const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
 
     const cases: Array<[string, string]> = [
-      ['{"baseUrl": "https://magpie.test",}', 'not valid JSONC'], // trailing comma
-      ['{"baseUrl": }', 'not valid JSONC'], // syntax error
-      ['{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}', 'repeats top-level keys'],
-      ['{"fontScale": 30}', 'fontScale must be an integer from 50 to 200'],
+      ['{"baseUrl": "https://magpie.test",}', 'JSONC syntax error at line 1'], // trailing comma
+      ['{"baseUrl": }', 'JSONC syntax error at line 1'], // syntax error
+      ['{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}', 'Duplicate top-level keys found: baseUrl.'],
+      ['{"fontScale": 30}', 'Font size must be an integer from 50 to 200.'],
     ];
     for (const [bad, expected] of cases) {
       setAndFire(editor, bad);
@@ -3503,11 +3679,11 @@ describe('settings tabs and raw editor', () => {
     // `exact` cases assert the full message; the syntax case asserts the
     // wording, because parser details may name the offending position.
     const cases: Array<[string, string, boolean]> = [
-      ['{"baseUrl": "https://magpie.test",}', 'The config file is not valid JSONC', false], // trailing comma
-      ['{"baseUrl": "http://example.test"}', 'A non-loopback baseUrl must use https.', true], // bad endpoint
+      ['{"baseUrl": "https://magpie.test",}', 'JSONC syntax error at line 1', false], // trailing comma
+      ['{"baseUrl": "http://example.test"}', 'A remote Gateway URL must use https.', true], // bad endpoint
       [
         '{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}',
-        'The config file repeats top-level keys: baseUrl.',
+        'Duplicate top-level keys found: baseUrl.',
         true, // duplicate key
       ],
     ];
@@ -4522,7 +4698,7 @@ describe('per-provider low-quota thresholds', () => {
     },
   ];
 
-  test('applies per-provider thresholds to data-low and falls back to 0.5% for unconfigured providers', async () => {
+  test('applies per-provider thresholds to data-low and falls back to 10% for unconfigured providers', async () => {
     const cfg = configReport({ lowQuotaThresholds: { claude: 20 } });
     const host = makeHost((request) => {
       if (request.path === '/config') return json(cfg);
@@ -4544,7 +4720,7 @@ describe('per-provider low-quota thresholds', () => {
 
     const codexFills = [...(cards[1]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
     expect(codexFills.length).toBe(2);
-    // 15% remaining > 0.5% default -> not low; 0.4% remaining <= 0.5% default -> low
+    // 15% remaining > 10% default -> not low; 0.4% remaining <= 10% default -> low
     expect(codexFills[0]?.dataset.low).toBeUndefined();
     expect(codexFills[1]?.dataset.low).toBe('true');
   });
@@ -4631,11 +4807,265 @@ describe('per-provider low-quota thresholds', () => {
     await drain();
 
     const claudeWin = cards[0]?.querySelector<HTMLElement>('.q-win');
-    // claude reverted to 0.5% default, so 15% remaining is no longer low
+    // claude reverted to 10% default, so 15% remaining is no longer low
     expect(claudeWin?.querySelector<HTMLElement>('.q-fill')?.dataset.low).toBeUndefined();
     expect(claudeWin?.querySelector<HTMLElement>('.q-win-fig')?.dataset.low).toBeUndefined();
     expect(claudeWin?.querySelector('.q-win-low')).toBeNull();
     expect(claudeWin?.querySelector('.q-track')?.getAttribute('aria-valuetext')).toBeNull();
+  });
+
+  test('collapsed 3rd+ cards surface low-quota summary styling, badge, ARIA hint, and header low count with live config sync', async () => {
+    const multiCards = (): QuotaCard[] => [
+      {
+        provider: 'r-magpie/healthy-1',
+        name: 'Healthy One',
+        kind: 'plan',
+        plan: 'Pro',
+        user: null,
+        balance: null,
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [quotaWindow({ name: '5 hours', used: 20, remaining: 80 })],
+      },
+      {
+        provider: 'r-magpie/balance-2',
+        name: 'Balance Two',
+        kind: 'balance',
+        plan: null,
+        user: null,
+        balance: '$12.50',
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [],
+      },
+      {
+        provider: 'r-magpie/claude',
+        name: 'Claude',
+        kind: 'plan',
+        plan: 'Max',
+        user: null,
+        balance: null,
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [
+          quotaWindow({ name: '5 hours', used: 90, remaining: 10 }),
+          quotaWindow({ name: '7 days', used: 40, remaining: 60 }),
+        ],
+      },
+      {
+        provider: 'r-magpie/codex',
+        name: 'Codex',
+        kind: 'plan',
+        plan: 'Plus',
+        user: null,
+        balance: null,
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [quotaWindow({ name: '5 hours', used: 85, remaining: 15 })],
+      },
+      {
+        provider: 'r-magpie/broken',
+        name: 'Broken',
+        kind: 'plan',
+        plan: null,
+        user: null,
+        balance: null,
+        error: 'upstream timeout',
+        readAt: null,
+        from: null,
+        windows: [quotaWindow({ name: '5 hours', used: 100, remaining: 0 })],
+      },
+    ];
+
+    let current = configReport({ lowQuotaThresholds: {} });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(current);
+      if (request.path === '/config/raw') return json(rawReport(current));
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: multiCards() }));
+      if (request.path === '/config/save') {
+        const body = JSON.parse(request.body ?? '{}') as { mode?: string; values?: ConfigSettingsValues };
+        if (body.mode === 'form' && body.values) {
+          current = configReport({ ...current, lowQuotaThresholds: body.values.lowQuotaThresholds });
+        }
+        return json({ ok: true, recovery: null });
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const cards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(cards.length).toBe(5);
+
+    // First two open, 3rd and 4th collapsed by default.
+    expect(cards[0]?.dataset.open).toBe('true');
+    expect(cards[1]?.dataset.open).toBe('true');
+    expect(cards[2]?.dataset.open).toBe('false');
+    expect(cards[3]?.dataset.open).toBe('false');
+
+    // 3rd card (Claude, 10% left <= 10% default) shows low-quota summary warning while collapsed.
+    const claudeCard = cards[2]!;
+    const claudeSummary = claudeCard.querySelector<HTMLButtonElement>('.quo-summary')!;
+    const claudeFig = claudeSummary.querySelector<HTMLElement>('.quo-fig')!;
+    expect(claudeFig.dataset.left).toBe('10');
+    expect(claudeFig.dataset.low).toBe('true');
+    expect(text(claudeSummary.querySelector('.quo-low'))).toBe('Low');
+    expect(claudeSummary.getAttribute('aria-description')).toBe('10% left, low');
+
+    // 4th card (Codex, 15% left > 10% default) is not low yet.
+    const codexCard = cards[3]!;
+    const codexSummary = codexCard.querySelector<HTMLButtonElement>('.quo-summary')!;
+    const codexFig = codexSummary.querySelector<HTMLElement>('.quo-fig')!;
+    expect(codexFig.dataset.left).toBe('15');
+    expect(codexFig.dataset.low).toBeUndefined();
+    expect(codexSummary.querySelector('.quo-low')).toBeNull();
+    expect(codexSummary.getAttribute('aria-description')).toBeNull();
+
+    // Balance card and error card do not show low-quota indicators.
+    expect(cards[1]?.querySelector('.quo-low')).toBeNull();
+    expect(cards[4]?.querySelector('.quo-low')).toBeNull();
+
+    // Quota header stamp reports 1 low card and 1 with error.
+    const stampText = (): string => text(root.querySelector('.stamp-slot .stamp:last-child'));
+    expect(stampText()).toContain('1 low');
+    expect(stampText()).toContain('1 with error');
+
+    // Update threshold for codex to 20 via settings modal -> live update without rebuilding card DOM.
+    await openSettings();
+    (buttonWith('Add threshold') as HTMLButtonElement).click();
+    await tick();
+    const rowInputs = root.querySelector('.threshold-row')?.querySelectorAll('input') ?? [];
+    (rowInputs[0] as HTMLInputElement).value = 'codex';
+    (rowInputs[0] as HTMLInputElement).dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
+    (rowInputs[1] as HTMLInputElement).value = '20';
+    (rowInputs[1] as HTMLInputElement).dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
+    await tick();
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    // Same DOM node, now marked low while still collapsed.
+    expect(root.querySelectorAll<HTMLElement>('.quo-card')[3] === codexCard).toBe(true);
+    expect(codexCard.dataset.open).toBe('false');
+    expect(codexFig.dataset.low).toBe('true');
+    expect(text(codexSummary.querySelector('.quo-low'))).toBe('Low');
+    expect(codexSummary.getAttribute('aria-description')).toBe('15% left, low');
+    expect(stampText()).toContain('2 low');
+  });
+
+  test('global expand/collapse all toggles collapsible cards in place, skips error cards, and persists openCards in host.storage', async () => {
+    const OPEN_CARDS_KEY = 'openchamber-magpie-usage:v1:open-cards';
+    const cardsWithError = (): QuotaCard[] => [
+      ...quotaCards(),
+      {
+        provider: 'r-magpie/err',
+        name: 'Broken',
+        kind: 'plan',
+        plan: null,
+        user: null,
+        balance: null,
+        error: 'upstream error',
+        readAt: null,
+        from: null,
+        windows: [],
+      },
+    ];
+
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards: cardsWithError() })) : respondOk(request),
+    );
+    let mounted = start(host);
+    await drain();
+
+    const toggleBtn = root.querySelector<HTMLButtonElement>('.quota-toggle')!;
+    expect(toggleBtn.hidden).toBe(false);
+    // 2 of 3 collapsible cards open -> button offers "Expand all".
+    expect(text(toggleBtn)).toBe('Expand all');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    const initialCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(initialCards.length).toBe(4);
+
+    // Click "Expand all": expands all 3 collapsible cards in place without rebuilding DOM.
+    toggleBtn.click();
+    await tick();
+    const afterExpand = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(afterExpand.length).toBe(initialCards.length);
+    for (let i = 0; i < initialCards.length; i += 1) {
+      expect(afterExpand[i] === initialCards[i]).toBe(true);
+    }
+    expect(initialCards[0]?.dataset.open).toBe('true');
+    expect(initialCards[1]?.dataset.open).toBe('true');
+    expect(initialCards[2]?.dataset.open).toBe('true');
+    expect(initialCards[3]?.dataset.open).toBeUndefined();
+    expect(text(toggleBtn)).toBe('Collapse all');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    const savedExpanded = host.state.storage.values.get(OPEN_CARDS_KEY) as { version: number; keys: string[] };
+    expect(savedExpanded.version).toBe(1);
+    expect(savedExpanded.keys.sort()).toEqual([DEEPSEEK_KEY, OPENCODE_KEY, OPENROUTER_KEY].sort());
+
+    // Click "Collapse all": collapses all 3 collapsible cards and persists empty keys array.
+    toggleBtn.click();
+    await tick();
+    expect(initialCards[0]?.dataset.open).toBe('false');
+    expect(initialCards[1]?.dataset.open).toBe('false');
+    expect(initialCards[2]?.dataset.open).toBe('false');
+    expect(text(toggleBtn)).toBe('Expand all');
+    expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [] });
+
+    // Reload panel with the saved empty array -> all cards stay collapsed (not reset to first 2).
+    mounted.dispose();
+    root.innerHTML = '';
+    mounted = start(host);
+    await drain();
+
+    const reloadedCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(reloadedCards[0]?.dataset.open).toBe('false');
+    expect(reloadedCards[1]?.dataset.open).toBe('false');
+    expect(reloadedCards[2]?.dataset.open).toBe('false');
+
+    // Expand just the 3rd card, reload, and verify only the 3rd card is open.
+    summary(2).click();
+    await tick();
+    expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [OPENCODE_KEY] });
+
+    mounted.dispose();
+    root.innerHTML = '';
+    mounted = start(host);
+    await drain();
+
+    const secondReload = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(secondReload[0]?.dataset.open).toBe('false');
+    expect(secondReload[1]?.dataset.open).toBe('false');
+    expect(secondReload[2]?.dataset.open).toBe('true');
+  });
+
+  test('hides global expand/collapse button when there are no collapsible cards and falls back safely when storage fails', async () => {
+    const OPEN_CARDS_KEY = 'openchamber-magpie-usage:v1:open-cards';
+
+    // 1. Corrupt/throwing storage falls back to default first 2 cards open.
+    const host = makeHost();
+    host.state.storage.values.set(OPEN_CARDS_KEY, 'corrupt-value');
+    const first = start(host);
+    await drain();
+    const cards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(cards[0]?.dataset.open).toBe('true');
+    expect(cards[1]?.dataset.open).toBe('true');
+    expect(cards[2]?.dataset.open).toBe('false');
+
+    // 2. Empty quota list hides the toggle button.
+    first.dispose();
+    root.innerHTML = '';
+    const emptyHost = makeHost((request) =>
+      request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards: [] })) : respondOk(request),
+    );
+    start(emptyHost);
+    await drain();
+    expect((root.querySelector('.quota-toggle') as HTMLElement).hidden).toBe(true);
   });
 });
 
@@ -4785,8 +5215,12 @@ describe('snapshot endpoint and fallback', () => {
     expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
       ['GET', '/v1/magpie/snapshot', { period: 'today', kept: '1' }],
     ]);
-    // Usage KPIs rendered normally, banner stays hidden, quota shows error card.
-    expect(banner().hidden).toBe(true);
+    // Usage KPIs rendered normally, degraded badge & banner reflect quota failure, quota shows error card with Retry.
+    expect(banner().hidden).toBe(false);
+    expect(banner().dataset.tone).toBe('warning');
+    expect(text(bannerText())).toContain('did not answer in time');
+    expect(text(badge())).toBe('degraded');
+    expect(badge().getAttribute('data-tone')).toBe('warning');
     expect([...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent)).toEqual([
       '3.5k',
       '66.7%',
@@ -4795,6 +5229,7 @@ describe('snapshot endpoint and fallback', () => {
       '3.5',
     ]);
     expect(text(root.querySelector('.quo-error .quota-err'))).toContain('did not answer in time');
+    expect(root.querySelector('.quo-error .quo-retry')).not.toBeNull();
   });
 
   test('preserves partial error rendering when usage fails and quotas succeeds', async () => {
@@ -5116,248 +5551,68 @@ describe('settings modal: apiKeyEnv, active key source, and connection test', ()
       expect(resultCard.dataset.tone).toBe(tone);
     }
   });
-});
 
-/* -------------------------------------------------------------------------- */
-/* Skeleton placeholders, affordances, chart polish, and throttle countdown   */
-/* -------------------------------------------------------------------------- */
-
-describe('panel skeletons, affordances, chart polish, and throttle countdown', () => {
-  test('renders initial skeletons before first snapshot and clears them after load', async () => {
-    let releaseSnapshot!: () => void;
-    const snapshotGate = new Promise<void>((resolve) => {
-      releaseSnapshot = resolve;
+  test('zh-CN localizes unreadable file notices and unavailable host.storage', async () => {
+    const unreadableConfig = configReport({
+      present: false,
+      validity: 'unreadable',
+      issue: {
+        kind: 'unreadable',
+        code: 'config.fileNotRegular',
+        message: 'The config path is not a regular file.',
+      },
+      issues: [
+        {
+          field: 'document',
+          kind: 'unreadable',
+          code: 'config.fileNotRegular',
+          message: 'The config path is not a regular file.',
+        },
+      ],
     });
-    const host = makeHost(async (request) => {
-      if (request.path === '/v1/magpie/snapshot') {
-        await snapshotGate;
-      }
+    const hostUnreadable = makeHost((request) => {
+      if (request.path === '/config') return json(unreadableConfig);
+      if (request.path === '/config/raw') return json(rawReport(unreadableConfig));
       return respondOk(request);
     });
-
-    start(host);
-    // Before first snapshot resolves, KPIs, chart, and quota list show skeletons.
-    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(5);
-    expect(root.querySelectorAll('.kpi .skeleton-kpi-sub')).toHaveLength(5);
-    expect(root.querySelector('.chart .skeleton-bars')).not.toBeNull();
-    expect(root.querySelectorAll('.quotas .quo-skeleton').length).toBeGreaterThan(0);
-
-    releaseSnapshot();
+    (hostUnreadable.client as { storage?: unknown }).storage = undefined;
+    start(hostUnreadable, { locale: 'zh-CN' });
     await drain();
+    await openSettings();
 
-    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(0);
-    expect(root.querySelectorAll('.kpi .skeleton-kpi-sub')).toHaveLength(0);
-    expect(root.querySelector('.chart .skeleton-bars')).toBeNull();
-    expect(root.querySelectorAll('.quotas .quo-skeleton')).toHaveLength(0);
+    const notices = noticeTexts().join('\n');
+    expect(notices).toContain('配置路径不是普通文件。');
+    expect(notices).not.toContain('The config path is not a regular file.');
+    expect(notices).toContain('扩展存储不可用。');
+    expect(notices).not.toContain('Extension storage is unavailable.');
   });
 
-  test('sets loading state on usage card during period switch and clears on resolve and failure', async () => {
-    let releaseUsage!: () => void;
-    let failUsage = false;
-    const host = makeHost(async (request) => {
-      if (request.path === '/v1/magpie/usage' && request.query?.period !== 'today') {
-        await new Promise<void>((resolve) => {
-          releaseUsage = resolve;
-        });
-        if (failUsage) {
-          return { status: 502, body: JSON.stringify({ error: { kind: 'upstream-network', message: 'down' } }) };
-        }
-        return json(usageReport((request.query?.period as 'today' | '7d' | '30d') ?? 'today'));
-      }
-      return respondOk(request);
-    });
-
-    start(host);
-    await drain();
-
-    const usageCard = root.querySelectorAll<HTMLElement>('section.card')[0]!;
-    expect(usageCard.dataset.loading).toBeUndefined();
-
-    const btn7d = root.querySelector<HTMLButtonElement>('button.segment[data-period="7d"]')!;
-    btn7d.click();
-    await tick();
-
-    expect(usageCard.dataset.loading).toBe('true');
-    expect(usageCard.getAttribute('aria-busy')).toBe('true');
-
-    releaseUsage();
-    await drain();
-
-    expect(usageCard.dataset.loading).toBeUndefined();
-    expect(usageCard.getAttribute('aria-busy')).toBe('false');
-
-    // Also recovers cleanly on failure.
-    failUsage = true;
-    const btn30d = root.querySelector<HTMLButtonElement>('button.segment[data-period="30d"]')!;
-    btn30d.click();
-    await tick();
-    expect(usageCard.dataset.loading).toBe('true');
-
-    releaseUsage();
-    await drain();
-    expect(usageCard.dataset.loading).toBeUndefined();
-    expect(usageCard.getAttribute('aria-busy')).toBe('false');
-  });
-
-  test('settings modal shows skeleton while /config/raw is pending and reveals form once loaded', async () => {
-    let releaseRaw!: () => void;
-    const rawGate = new Promise<void>((resolve) => {
-      releaseRaw = resolve;
-    });
-    const host = makeHost(async (request) => {
-      if (request.path === '/config/raw') {
-        await rawGate;
-        return json(
-          rawReport(
-            configReport({
-              baseUrl: 'https://loaded.test',
-              host: 'loaded.test',
-              loopback: false,
-              refreshSeconds: 45,
-            }),
-          ),
-        );
-      }
-      return respondOk(request);
-    });
-
-    start(host);
-    await drain();
-
-    settingsTrigger().click();
-    await tick();
-
-    const skeleton = root.querySelector<HTMLElement>('.settings-skeleton')!;
-    const formPanel = root.querySelector<HTMLElement>('#settings-form-panel')!;
-    const rawPanel = root.querySelector<HTMLElement>('#settings-raw-panel')!;
-    expect(skeleton.hidden).toBe(false);
-    expect(formPanel.hidden).toBe(true);
-    expect(rawPanel.hidden).toBe(true);
-
-    releaseRaw();
-    await drain();
-
-    expect(skeleton.hidden).toBe(true);
-    expect(formPanel.hidden).toBe(false);
-    expect(formInput('#settings-base-url').value).toBe('https://loaded.test');
-  });
-
-  test('kpi-pick displays toggle icon and localized title, and quo-logo displays grip cue and title', async () => {
+  test('zh-CN localizes raw config syntax with line/column, duplicate keys, non-object root, and field errors', async () => {
     const host = makeHost();
-    start(host);
+    start(host, { locale: 'zh-CN' });
     await drain();
-
-    const pick = root.querySelector<HTMLButtonElement>('.kpi-pick')!;
-    expect(pick.querySelector('.kpi-pick-icon svg')).not.toBeNull();
-    expect(pick.title).toContain('cached tokens');
-
-    const handle = root.querySelector<HTMLButtonElement>('.quo-logo')!;
-    expect(handle.querySelector('.quo-grip svg')).not.toBeNull();
-    expect(handle.title).toBe(handle.getAttribute('aria-label') ?? '');
-    expect(handle.title).toContain('drag to reorder');
-  });
-
-  test('bindDrag does not set data-dragging on pointerdown until pointer moves at least 3px', async () => {
-    const host = makeHost();
-    start(host);
+    await openSettings();
+    (buttonWith('配置代码') as HTMLButtonElement).click();
     await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
 
-    const card = root.querySelector<HTMLElement>('.quo-card[data-key]')!;
-    const handle = card.querySelector<HTMLButtonElement>('.quo-logo')!;
-
-    const firePointer = (target: EventTarget, type: string, clientY: number): void => {
-      const ev = new dom.window.PointerEvent(type, {
-        button: 0,
-        pointerId: 1,
-        clientY,
-        bubbles: true,
-      });
-      target.dispatchEvent(ev as unknown as Event);
-    };
-
-    firePointer(handle, 'pointerdown', 100);
-    expect(card.dataset.dragging).toBeUndefined();
-
-    // Movement smaller than 3px should not activate dragging state.
-    firePointer(dom.window as unknown as EventTarget, 'pointermove', 102);
-    expect(card.dataset.dragging).toBeUndefined();
-
-    // Movement >= 3px activates dragging state.
-    firePointer(dom.window as unknown as EventTarget, 'pointermove', 104);
-    expect(card.dataset.dragging).toBe('true');
-
-    firePointer(dom.window as unknown as EventTarget, 'pointerup', 104);
-    expect(card.dataset.dragging).toBeUndefined();
-  });
-
-  test('renderChart enforces minimum 2px height for tiny non-zero segments, 0px for zero, and <= 72px total', async () => {
-    const host = makeHost((request) => {
-      if (request.path === '/v1/magpie/usage') {
-        return json(
-          usageReport('today', {
-            series: [
-              { label: '00', time: null, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
-              { label: '01', time: null, calls: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
-              { label: '02', time: null, calls: 10, input: 1, output: 1_000_000, cacheRead: 0, cacheWrite: 0, cost: 1 },
-            ],
-          }),
-        );
-      }
-      return respondOk(request);
-    });
-
-    start(host);
-    await drain();
-
-    const bars = [...root.querySelectorAll<HTMLElement>('.bars .bar')];
-    expect(bars).toHaveLength(3);
-
-    const heightsOf = (bar: HTMLElement): [number, number] => [
-      Number.parseFloat(bar.querySelector<HTMLElement>('.bar-in')!.style.height),
-      Number.parseFloat(bar.querySelector<HTMLElement>('.bar-out')!.style.height),
+    const zhCases: Array<[string, string[], string[]]> = [
+      ['{\n  "baseUrl": "https://magpie.test"\n  "refreshSeconds": 60\n}', ['第 3 行第 3 列', '缺少逗号'], ['CommaExpected']],
+      ['{"baseUrl": "https://magpie.test",}', ['第 1 行', '缺少属性名'], ['PropertyNameExpected']],
+      ['{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}', ['重复的顶层键', 'baseUrl'], ['repeats top-level']],
+      ['[1, 2]', ['根节点必须为 JSON 对象'], ['JSON object']],
+      ['{"providerIcons": {"claude": ""}}', ['厂商图标映射的值必须为 1 到 80 个字符的非空文本。'], ['providerIcons']],
+      ['{"lowQuotaThresholds": {"claude": 150}}', ['低配额预警阈值必须为 0 到 100 之间的数字。'], ['lowQuotaThresholds']],
     ];
-
-    // Zero bucket stays 0px.
-    expect(heightsOf(bars[0]!)).toEqual([0, 0]);
-    // Tiny non-zero bucket gets at least 2px for both input and output.
-    const [tinyIn, tinyOut] = heightsOf(bars[1]!);
-    expect(tinyIn).toBeGreaterThanOrEqual(2);
-    expect(tinyOut).toBeGreaterThanOrEqual(2);
-    expect(tinyIn + tinyOut).toBeLessThanOrEqual(72);
-
-    // Extreme skew bucket keeps tiny segment >= 2px and total <= 72px.
-    const [skewIn, skewOut] = heightsOf(bars[2]!);
-    expect(skewIn).toBeGreaterThanOrEqual(2);
-    expect(skewOut).toBeGreaterThanOrEqual(2);
-    expect(skewIn + skewOut).toBeLessThanOrEqual(72);
+    for (const [draft, mustContain, mustNotContain] of zhCases) {
+      setAndFire(editor, draft);
+      (root.querySelector('.raw-validate-btn') as HTMLButtonElement).click();
+      await tick();
+      const body = text(root.querySelector('.raw-validation-body'));
+      for (const expected of mustContain) expect(body).toContain(expected);
+      for (const forbidden of mustNotContain) expect(body).not.toContain(forbidden);
+    }
   });
-
-  for (const [label, locale, retryAfterSeconds, expectedSnippet] of [
-    ['en with countdown', 'en', 18, 'throttled (18s)'],
-    ['zh-CN with countdown', 'zh-CN', 18, '已限流 (18 秒)'],
-    ['en fallback without retryAfterSeconds', 'en', undefined, 'throttled'],
-  ] as const) {
-    test(`renderQuotaStamp shows throttled state (${label})`, async () => {
-      const host = makeHost((request) => {
-        if (request.path === '/v1/magpie/quotas') {
-          return json(
-            quotaReport({
-              kept: false,
-              throttled: true,
-              ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
-              stale: true,
-              asOf: new Date(Date.now() - 60_000).toISOString(),
-            }),
-          );
-        }
-        return respondOk(request);
-      });
-      start(host, { locale });
-      await drain();
-      const stamp = text(root.querySelector('.stamp-slot .stamp:last-child'));
-      expect(stamp).toContain(expectedSnippet);
-    });
-  }
 });
 
 describe('quota render signature skip and deferred config DOM refresh', () => {
@@ -5431,7 +5686,7 @@ describe('quota render signature skip and deferred config DOM refresh', () => {
       expect(queriedSelectors).not.toContain('.quo-logo');
       expect(queriedSelectors).not.toContain('.quo-card');
       expect(queriedSelectors).not.toContain('.q-win');
-      expect(text(quotaListEl.parentElement?.querySelector('.stamp:not(.stamp-error)') ?? null)).toContain('throttled');
+      expect(text(quotaListEl.parentElement?.querySelector('.stamp:not(.stamp-error):not(.stamp-stale)') ?? null)).toContain('throttled');
     } finally {
       timer.restore();
     }
@@ -5648,14 +5903,15 @@ describe('quota render signature skip and deferred config DOM refresh', () => {
       expect(dom.document.documentElement.lang).toBe('zh-CN');
       expect(text(root.querySelector('.q-win-low'))).toBe('低配额');
 
-      // 6. Error -> recovery with identical payload rebuilds cards
+      // 6. Error -> recovery preserves stale cards and clears stale indicator on recovery
       failQuotas = true;
       await timer.trigger();
-      expect(root.querySelector('.quo-card.quo-error')).not.toBeNull();
+      expect(root.querySelector<HTMLElement>('.quota-head-actions .stamp-stale')?.hidden).toBe(false);
+      expect(cardKeys()).toEqual([secondKey!, firstKey!]);
 
       failQuotas = false;
       await timer.trigger();
-      expect(root.querySelector('.quo-card.quo-error')).toBeNull();
+      expect(root.querySelector<HTMLElement>('.quota-head-actions .stamp-stale')?.hidden).toBe(true);
       expect(cardKeys()).toEqual([secondKey!, firstKey!]);
     } finally {
       Date.now = originalNow;
@@ -6444,5 +6700,796 @@ describe('settings row labels, validation bindings, and error live regions', () 
     (buttonWith('Check again') as HTMLButtonElement).click();
     await drain();
     expect(notices.querySelector('.settings-notice[data-tone="error"]')).toBeNull();
+  });
+});
+
+describe('stale-while-error, aggregated health, inline recovery, and rate-limit backoff', () => {
+  test('retains KPIs, chart, and quota cards with stale markers on transient failure and recovers on Retry', async () => {
+    let failSnapshot = false;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        if (failSnapshot) {
+          return json(
+            snapshotReport({
+              usage: {
+                ok: false,
+                error: { kind: 'upstream-timeout', message: 'timeout', endpoint: 'https://gw.example' },
+              },
+              quotas: {
+                ok: false,
+                error: { kind: 'upstream-timeout', message: 'timeout', endpoint: 'https://gw.example' },
+              },
+            }),
+          );
+        }
+        return json(snapshotReport());
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const kpisBefore = [...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent);
+    const barsBefore = root.querySelectorAll('.chart .bar').length;
+    const cardsBefore = [...root.querySelectorAll('.quo-card .quo-name')].map((n) => n.textContent);
+    expect(kpisBefore).toEqual(['3.5k', '66.7%', '10', '≈$1.23', '3.5']);
+    expect(barsBefore).toBeGreaterThan(0);
+    expect(cardsBefore).toEqual(['DeepSeek', 'OpenRouter', 'OpenCode Go']);
+    expect(text(badge())).toBe('ready');
+
+    // Trigger transient failure via manual refresh.
+    failSnapshot = true;
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await drain();
+
+    // All previously loaded data is preserved.
+    expect([...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent)).toEqual(kpisBefore);
+    expect(root.querySelectorAll('.chart .bar').length).toBe(barsBefore);
+    expect([...root.querySelectorAll('.quo-card .quo-name')].map((n) => n.textContent)).toEqual(cardsBefore);
+
+    // Stale markers, degraded badge, and warning banner with Retry are shown.
+    const staleBadges = [...root.querySelectorAll<HTMLElement>('.stamp-stale')];
+    expect(staleBadges.length).toBe(2);
+    expect(staleBadges.every((node) => !node.hidden)).toBe(true);
+    expect(text(badge())).toBe('degraded');
+    expect(badge().getAttribute('data-tone')).toBe('warning');
+    expect(banner().hidden).toBe(false);
+    expect(banner().dataset.tone).toBe('warning');
+    expect(text(bannerText())).toContain('https://gw.example');
+
+    // Click inline Retry to recover.
+    failSnapshot = false;
+    (root.querySelector('.banner-retry') as HTMLButtonElement).click();
+    await drain();
+
+    expect(banner().hidden).toBe(true);
+    expect(staleBadges.every((node) => node.hidden)).toBe(true);
+    expect(text(badge())).toBe('ready');
+    expect(badge().getAttribute('data-tone')).toBe('success');
+  });
+
+  test('clears old endpoint data when endpointChanged is true and new endpoint fails', async () => {
+    let failNewEndpoint = false;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        if (failNewEndpoint) {
+          return json(
+            snapshotReport({
+              config: configReport({ baseUrl: 'https://new-gw.example', host: 'new-gw.example', loopback: false }),
+              usage: {
+                ok: false,
+                error: { kind: 'upstream-unauthorized', status: 401, message: 'unauthorized', endpoint: 'https://new-gw.example' },
+              },
+              quotas: {
+                ok: false,
+                error: { kind: 'upstream-unauthorized', status: 401, message: 'unauthorized', endpoint: 'https://new-gw.example' },
+              },
+            }),
+          );
+        }
+        return json(snapshotReport());
+      }
+      if (request.method === 'POST' && request.path === '/config/save') {
+        failNewEndpoint = true;
+        return json({ ok: true, revision: 'rev-2' });
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+    expect(root.querySelectorAll('.quo-card .quo-name').length).toBe(3);
+
+    await openSettings();
+    setAndFire(formInput('#settings-base-url'), 'https://new-gw.example');
+    await tick();
+    (root.querySelector('.settings-action-primary') as HTMLButtonElement).click();
+    await drain();
+
+    // Old endpoint KPIs and quota cards must be cleared; first-load error card is shown.
+    expect([...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent)).toEqual(['—', '—', '—', '—', '—']);
+    expect(root.querySelectorAll('.quo-card.quo-error').length).toBe(1);
+    expect(root.querySelector('.quo-error .quo-retry')).not.toBeNull();
+    expect(root.querySelector('.quo-error .quo-open-settings')).not.toBeNull();
+    expect(text(badge())).toBe('error');
+    expect(text(root.querySelector('.panel-toast'))).toContain('refreshing data failed');
+  });
+
+  test('preserves config error banner and degraded badge when usage succeeds in snapshot', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json({
+          config: { invalidShape: true },
+          usage: { ok: true, value: usageReport('today') },
+          quotas: { ok: true, value: quotaReport({ kept: true }) },
+        });
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+    expect(banner().hidden).toBe(false);
+    expect(text(bannerText())).toBe('The local service returned configuration data in an unexpected format.');
+    expect(text(badge())).toBe('degraded');
+    expect(badge().getAttribute('data-tone')).toBe('warning');
+  });
+
+  test('deduplicates HTTP 401/403 status codes, displays endpoint, and opens settings from banner', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            usage: {
+              ok: false,
+              error: {
+                kind: 'upstream-unauthorized',
+                status: 401,
+                message: 'unauthorized',
+                endpoint: 'https://auth-gw.example',
+              },
+            },
+            quotas: {
+              ok: false,
+              error: {
+                kind: 'upstream-forbidden',
+                status: 403,
+                message: 'forbidden',
+                endpoint: 'https://auth-gw.example',
+              },
+            },
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const msg = text(bannerText());
+    expect(msg.match(/HTTP 401/g)?.length).toBe(1);
+    expect(msg.match(/HTTP 403/g)?.length).toBe(1);
+    expect(msg).toContain('https://auth-gw.example');
+
+    const openBtn = root.querySelector('.banner-settings') as HTMLButtonElement;
+    expect(openBtn.hidden).toBe(false);
+    openBtn.click();
+    await drain();
+    expect((root.querySelector('#settings-layer') as HTMLElement).hidden).toBe(false);
+  });
+
+  test('serializes saveSettings reload behind an in-flight cycle and shows failure toast when reload fails', async () => {
+    let releaseFirstSnapshot!: () => void;
+    const firstSnapshotGate = new Promise<void>((resolve) => {
+      releaseFirstSnapshot = resolve;
+    });
+    let snapshotCalls = 0;
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let failNextConfig = false;
+
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        snapshotCalls += 1;
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          if (snapshotCalls === 2) {
+            await firstSnapshotGate;
+          }
+          return json(snapshotReport());
+        } finally {
+          inFlight -= 1;
+        }
+      }
+      if (request.path === '/config' && failNextConfig) {
+        return json({ error: { kind: 'internal', message: 'boom' } }, 500);
+      }
+      if (request.method === 'POST' && request.path === '/config/save') {
+        failNextConfig = true;
+        return json({ ok: true, revision: 'rev-next' });
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+    expect(snapshotCalls).toBe(1);
+
+    await openSettings();
+    setAndFire(formInput('#settings-refresh'), '45');
+    await tick();
+
+    // Start a manual refresh that stays in flight while saveSettings runs.
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await tick();
+
+    // Click Save; it saves immediately and then waits for the in-flight snapshot before reloading config.
+    (root.querySelector('.settings-action-primary') as HTMLButtonElement).click();
+    await tick();
+    expect(maxConcurrent).toBe(1);
+
+    releaseFirstSnapshot();
+    await drain();
+
+    expect(maxConcurrent).toBe(1);
+    expect(text(root.querySelector('.panel-toast'))).toContain('refreshing data failed');
+  });
+
+  test('displays 429 wait hint, pauses auto-polling during Retry-After backoff, and still allows manual Retry', async () => {
+    let intervalCallback: (() => void) | null = null;
+    const origSetInterval = window.setInterval;
+    const origClearInterval = window.clearInterval;
+    window.setInterval = ((fn: () => void) => {
+      intervalCallback = fn;
+      return 12345 as unknown as ReturnType<typeof window.setInterval>;
+    }) as typeof window.setInterval;
+    window.clearInterval = (() => {}) as typeof window.clearInterval;
+
+    try {
+      let rateLimited = false;
+      let snapshotCalls = 0;
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          snapshotCalls += 1;
+          if (rateLimited) {
+            return json(
+              snapshotReport({
+                usage: {
+                  ok: false,
+                  error: {
+                    kind: 'upstream-rate-limited',
+                    status: 429,
+                    retryAfterSeconds: 120,
+                    message: 'rate limited',
+                    endpoint: 'https://gw.example',
+                  },
+                },
+                quotas: {
+                  ok: false,
+                  error: {
+                    kind: 'upstream-rate-limited',
+                    status: 429,
+                    retryAfterSeconds: 120,
+                    message: 'rate limited',
+                    endpoint: 'https://gw.example',
+                  },
+                },
+              }),
+            );
+          }
+          return json(snapshotReport());
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+      expect(snapshotCalls).toBe(1);
+      expect(intervalCallback).not.toBeNull();
+
+      // Next auto-poll hits HTTP 429 with Retry-After: 120s.
+      rateLimited = true;
+      intervalCallback!();
+      await drain();
+      expect(snapshotCalls).toBe(2);
+      expect(banner().hidden).toBe(false);
+      expect(text(bannerText())).toContain('HTTP 429');
+      expect(text(bannerText())).toContain('2m');
+      expect(text(bannerText())).toContain('https://gw.example');
+      // Prior KPIs remain visible.
+      expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+
+      // Subsequent auto-poll inside the 120s backoff window is skipped!
+      intervalCallback!();
+      await drain();
+      expect(snapshotCalls).toBe(2);
+
+      // Manual Retry bypasses the auto-poll backoff and recovers.
+      rateLimited = false;
+      (root.querySelector('.banner-retry') as HTMLButtonElement).click();
+      await drain();
+      expect(snapshotCalls).toBe(3);
+      expect(banner().hidden).toBe(true);
+      expect(text(badge())).toBe('ready');
+    } finally {
+      window.setInterval = origSetInterval;
+      window.clearInterval = origClearInterval;
+    }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Skeleton placeholders, affordances, chart polish, and throttle countdown   */
+/* -------------------------------------------------------------------------- */
+
+describe('panel skeletons, affordances, chart polish, and throttle countdown', () => {
+  test('renders initial skeletons before first snapshot and clears them after load', async () => {
+    let releaseSnapshot!: () => void;
+    const snapshotGate = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        await snapshotGate;
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    // Before first snapshot resolves, KPIs, chart, and quota list show skeletons.
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(5);
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-sub')).toHaveLength(5);
+    expect(root.querySelector('.chart .skeleton-bars')).not.toBeNull();
+    expect(root.querySelectorAll('.quotas .quo-skeleton').length).toBeGreaterThan(0);
+
+    releaseSnapshot();
+    await drain();
+
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(0);
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-sub')).toHaveLength(0);
+    expect(root.querySelector('.chart .skeleton-bars')).toBeNull();
+    expect(root.querySelectorAll('.quotas .quo-skeleton')).toHaveLength(0);
+  });
+
+  test('sets loading state on usage card during period switch and clears on resolve and failure', async () => {
+    let releaseUsage!: () => void;
+    let failUsage = false;
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/usage' && request.query?.period !== 'today') {
+        await new Promise<void>((resolve) => {
+          releaseUsage = resolve;
+        });
+        if (failUsage) {
+          return { status: 502, body: JSON.stringify({ error: { kind: 'upstream-network', message: 'down' } }) };
+        }
+        return json(usageReport((request.query?.period as 'today' | '7d' | '30d') ?? 'today'));
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const usageCard = root.querySelectorAll<HTMLElement>('section.card')[0]!;
+    expect(usageCard.dataset.loading).toBeUndefined();
+
+    const btn7d = root.querySelector<HTMLButtonElement>('button.segment[data-period="7d"]')!;
+    btn7d.click();
+    await tick();
+
+    expect(usageCard.dataset.loading).toBe('true');
+    expect(usageCard.getAttribute('aria-busy')).toBe('true');
+
+    releaseUsage();
+    await drain();
+
+    expect(usageCard.dataset.loading).toBeUndefined();
+    expect(usageCard.getAttribute('aria-busy')).toBe('false');
+
+    // Also recovers cleanly on failure.
+    failUsage = true;
+    const btn30d = root.querySelector<HTMLButtonElement>('button.segment[data-period="30d"]')!;
+    btn30d.click();
+    await tick();
+    expect(usageCard.dataset.loading).toBe('true');
+
+    releaseUsage();
+    await drain();
+    expect(usageCard.dataset.loading).toBeUndefined();
+    expect(usageCard.getAttribute('aria-busy')).toBe('false');
+  });
+
+  test('settings modal shows skeleton while /config/raw is pending and reveals form once loaded', async () => {
+    let releaseRaw!: () => void;
+    const rawGate = new Promise<void>((resolve) => {
+      releaseRaw = resolve;
+    });
+    const host = makeHost(async (request) => {
+      if (request.path === '/config/raw') {
+        await rawGate;
+        return json(
+          rawReport(
+            configReport({
+              baseUrl: 'https://loaded.test',
+              host: 'loaded.test',
+              loopback: false,
+              refreshSeconds: 45,
+            }),
+          ),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    settingsTrigger().click();
+    await tick();
+
+    const skeleton = root.querySelector<HTMLElement>('.settings-skeleton')!;
+    const formPanel = root.querySelector<HTMLElement>('#settings-form-panel')!;
+    const rawPanel = root.querySelector<HTMLElement>('#settings-raw-panel')!;
+    expect(skeleton.hidden).toBe(false);
+    expect(formPanel.hidden).toBe(true);
+    expect(rawPanel.hidden).toBe(true);
+
+    releaseRaw();
+    await drain();
+
+    expect(skeleton.hidden).toBe(true);
+    expect(formPanel.hidden).toBe(false);
+    expect(formInput('#settings-base-url').value).toBe('https://loaded.test');
+  });
+
+  test('kpi-pick displays toggle icon and localized title, and quo-logo displays grip cue and title', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+
+    const pick = root.querySelector<HTMLButtonElement>('.kpi-pick')!;
+    expect(pick.querySelector('.kpi-pick-icon svg')).not.toBeNull();
+    expect(pick.title).toContain('cached tokens');
+
+    const handle = root.querySelector<HTMLButtonElement>('.quo-logo')!;
+    expect(handle.querySelector('.quo-grip svg')).not.toBeNull();
+    expect(handle.title).toBe(handle.getAttribute('aria-label') ?? '');
+    expect(handle.title).toContain('drag to reorder');
+  });
+
+  test('bindDrag does not set data-dragging on pointerdown until pointer moves at least 3px', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+
+    const card = root.querySelector<HTMLElement>('.quo-card[data-key]')!;
+    const handle = card.querySelector<HTMLButtonElement>('.quo-logo')!;
+
+    const firePointer = (target: EventTarget, type: string, clientY: number): void => {
+      const ev = new dom.window.PointerEvent(type, {
+        button: 0,
+        pointerId: 1,
+        clientY,
+        bubbles: true,
+      });
+      target.dispatchEvent(ev as unknown as Event);
+    };
+
+    firePointer(handle, 'pointerdown', 100);
+    expect(card.dataset.dragging).toBeUndefined();
+
+    // Movement smaller than 3px should not activate dragging state.
+    firePointer(dom.window as unknown as EventTarget, 'pointermove', 102);
+    expect(card.dataset.dragging).toBeUndefined();
+
+    // Movement >= 3px activates dragging state.
+    firePointer(dom.window as unknown as EventTarget, 'pointermove', 104);
+    expect(card.dataset.dragging).toBe('true');
+
+    firePointer(dom.window as unknown as EventTarget, 'pointerup', 104);
+    expect(card.dataset.dragging).toBeUndefined();
+  });
+
+  test('renderChart enforces minimum 2px height for tiny non-zero segments, 0px for zero, and <= 72px total', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') {
+        return json(
+          usageReport('today', {
+            series: [
+              { label: '00', time: null, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+              { label: '01', time: null, calls: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
+              { label: '02', time: null, calls: 10, input: 1, output: 1_000_000, cacheRead: 0, cacheWrite: 0, cost: 1 },
+            ],
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const bars = [...root.querySelectorAll<HTMLElement>('.bars .bar')];
+    expect(bars).toHaveLength(3);
+
+    const heightsOf = (bar: HTMLElement): [number, number] => [
+      Number.parseFloat(bar.querySelector<HTMLElement>('.bar-in')!.style.height),
+      Number.parseFloat(bar.querySelector<HTMLElement>('.bar-out')!.style.height),
+    ];
+
+    // Zero bucket stays 0px.
+    expect(heightsOf(bars[0]!)).toEqual([0, 0]);
+    // Tiny non-zero bucket gets at least 2px for both input and output.
+    const [tinyIn, tinyOut] = heightsOf(bars[1]!);
+    expect(tinyIn).toBeGreaterThanOrEqual(2);
+    expect(tinyOut).toBeGreaterThanOrEqual(2);
+    expect(tinyIn + tinyOut).toBeLessThanOrEqual(72);
+
+    // Extreme skew bucket keeps tiny segment >= 2px and total <= 72px.
+    const [skewIn, skewOut] = heightsOf(bars[2]!);
+    expect(skewIn).toBeGreaterThanOrEqual(2);
+    expect(skewOut).toBeGreaterThanOrEqual(2);
+    expect(skewIn + skewOut).toBeLessThanOrEqual(72);
+  });
+
+  for (const [label, locale, retryAfterSeconds, expectedSnippet] of [
+    ['en with countdown', 'en', 18, 'throttled (18s)'],
+    ['zh-CN with countdown', 'zh-CN', 18, '已限流 (18 秒)'],
+    ['en fallback without retryAfterSeconds', 'en', undefined, 'throttled'],
+  ] as const) {
+    test(`renderQuotaStamp shows throttled state (${label})`, async () => {
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/quotas') {
+          return json(
+            quotaReport({
+              kept: false,
+              throttled: true,
+              ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+              stale: true,
+              asOf: new Date(Date.now() - 60_000).toISOString(),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+      start(host, { locale });
+      await drain();
+      const stamp = text(root.querySelector('.stamp-slot .stamp:last-child'));
+      expect(stamp).toContain(expectedSnippet);
+    });
+  }
+});
+
+describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direction', () => {
+  test('mirrors collapsed quota card chevron in RTL (ar) and updates on locale switch', async () => {
+    const host = makeHost(servingConfig(configReport({ language: 'auto' })));
+    const mounted = mountPanel({ host: host.client, root, extraLocales: { ar } });
+    handle = mounted;
+    host.emitReady({ locale: 'en' });
+    await drain();
+
+    // Default LTR: first two cards open ('▾'), third card collapsed ('▸').
+    expect(dom.document.documentElement.dir).toBe('ltr');
+    const chevrons = (): string[] =>
+      [...root.querySelectorAll<HTMLElement>('.quo-chev')].map((node) => node.textContent ?? '');
+    expect(chevrons()[0]).toBe('▾');
+    expect(chevrons()[2]).toBe('▸');
+
+    // Toggle first card closed in LTR -> '▸'.
+    summary(0).click();
+    expect(chevrons()[0]).toBe('▸');
+
+    // Switch host locale to Arabic RTL -> collapsed cards mirror to '◂', expanded stays '▾'.
+    host.emitReady({ locale: 'ar' });
+    await drain();
+
+    expect(dom.document.documentElement.lang).toBe('ar');
+    expect(dom.document.documentElement.dir).toBe('rtl');
+    expect(chevrons()[0]).toBe('◂');
+    expect(chevrons()[1]).toBe('▾');
+    expect(chevrons()[2]).toBe('◂');
+
+    // Clicking a collapsed card in RTL opens to '▾' and clicking again closes to '◂'.
+    summary(2).click();
+    expect(chevrons()[2]).toBe('▾');
+    summary(2).click();
+    expect(chevrons()[2]).toBe('◂');
+  });
+
+  test('blocked disabled states omit data-busy while save and create operations set data-busy', async () => {
+    const resetRoot = (mounted: PanelHandle): void => {
+      mounted.dispose();
+      handle = null;
+      root.innerHTML = '';
+    };
+
+    // 1. Unreadable config: save is disabled (blocked), not busy.
+    const unreadableHost = makeHost(
+      servingConfig(
+        configReport({
+          validity: 'unreadable',
+          issue: { kind: 'unreadable', message: 'EACCES: permission denied' },
+        }),
+      ),
+    );
+    const unreadablePanel = start(unreadableHost);
+    await drain();
+    await openSettings();
+
+    const modal = (): HTMLElement => root.querySelector('.settings-modal') as HTMLElement;
+    const saveBtn = (): HTMLButtonElement => root.querySelector('.settings-action-primary') as HTMLButtonElement;
+    const cancelBtn = (): HTMLButtonElement => root.querySelector('.settings-action-cancel') as HTMLButtonElement;
+    const closeBtn = (): HTMLButtonElement => root.querySelector('.settings-close') as HTMLButtonElement;
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(saveBtn().dataset.busy).toBeUndefined();
+    expect(modal().dataset.busy).toBeUndefined();
+    expect(closeBtn().disabled).toBe(false);
+    expect(closeBtn().dataset.busy).toBeUndefined();
+
+    resetRoot(unreadablePanel);
+
+    // 2. Load failure (/config/raw fails): save is disabled (blocked), not busy.
+    const loadFailHost = makeHost((request) => {
+      if (request.path === '/config/raw') {
+        return { status: 500, body: JSON.stringify({ error: { kind: 'internal', message: 'boom' } }) };
+      }
+      return respondOk(request);
+    });
+    const loadFailPanel = start(loadFailHost);
+    await drain();
+    await openSettings();
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(saveBtn().dataset.busy).toBeUndefined();
+    expect(modal().dataset.busy).toBeUndefined();
+
+    resetRoot(loadFailPanel);
+
+    // 3. In-flight save sets data-busy="true" on modal, save, cancel, and close; clears when done.
+    let releaseSave: (() => void) | null = null;
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const saveHost = makeHost(async (request) => {
+      if (request.method === 'POST' && request.path === '/config/save') {
+        await saveGate;
+        return json(rawReport(configReport()));
+      }
+      return respondOk(request);
+    });
+    const savePanel = start(saveHost);
+    await drain();
+    await openSettings();
+
+    setAndFire(formInput('#settings-base-url'), 'http://127.0.0.1:4567');
+    await tick();
+    saveBtn().click();
+    await tick();
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(cancelBtn().disabled).toBe(true);
+    expect(closeBtn().disabled).toBe(true);
+    expect(modal().dataset.busy).toBe('true');
+    expect(saveBtn().dataset.busy).toBe('true');
+    expect(cancelBtn().dataset.busy).toBe('true');
+    expect(closeBtn().dataset.busy).toBe('true');
+
+    releaseSave!();
+    await drain();
+    expect(modal().dataset.busy).toBeUndefined();
+    expect(saveBtn().dataset.busy).toBeUndefined();
+
+    resetRoot(savePanel);
+
+    // 4. In-flight config creation (/config/create) sets data-busy="true"; clears when done.
+    let releaseCreate: (() => void) | null = null;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const missing = configReport({ validity: 'missing' });
+    const createHost = makeHost(async (request) => {
+      if (request.path === '/config') return json(missing);
+      if (request.path === '/config/raw') return json(rawReport(missing));
+      if (request.method === 'POST' && request.path === '/config/create') {
+        await createGate;
+        return json({ created: true, path: missing.configPath });
+      }
+      return respondOk(request);
+    });
+    // Mark first-open init as already done so manual Create button is shown in the modal.
+    createHost.state.storage.values.set('openchamber-magpie-usage:init:v1', true);
+    start(createHost);
+    await drain();
+    await openSettings();
+
+    const createBtn = buttonWith('Create config file');
+    expect(createBtn).toBeDefined();
+    createBtn!.click();
+    await tick();
+    const confirmBtn = buttonWith('Create');
+    expect(confirmBtn).toBeDefined();
+    confirmBtn!.click();
+    await tick();
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(cancelBtn().disabled).toBe(true);
+    expect(closeBtn().disabled).toBe(true);
+    expect(modal().dataset.busy).toBe('true');
+    expect(saveBtn().dataset.busy).toBe('true');
+    expect(cancelBtn().dataset.busy).toBe('true');
+    expect(closeBtn().dataset.busy).toBe('true');
+
+    releaseCreate!();
+    await drain();
+    expect(modal().dataset.busy).toBeUndefined();
+    expect(saveBtn().dataset.busy).toBeUndefined();
+    expect(closeBtn().dataset.busy).toBeUndefined();
+  });
+
+  test('panel/styles.css defines dark shadows/scrim, focus-visible rings, busy cursors, rem alignment, and RTL logical properties', async () => {
+    const css = await Bun.file(new URL('../panel/styles.css', import.meta.url)).text();
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      return match?.[1] ?? '';
+    };
+
+    // Dark shadows & scrim: no var(--oc-fg) shadows, no var(--oc-bg) backdrop scrim.
+    const rootVars = rule(':root');
+    expect(rootVars).toContain('--oc-panel-scrim: color-mix(in srgb, black');
+    expect(rootVars).toContain('--oc-panel-shadow-drag:');
+    expect(rootVars).toContain('--oc-panel-shadow-modal:');
+    expect(rootVars).toContain('--oc-panel-shadow-segment:');
+    expect(rootVars).toContain('--oc-panel-shadow-toast:');
+    expect(rule('.settings-layer')).toContain('background: var(--oc-panel-scrim);');
+    expect(rule('.settings-layer')).not.toContain('var(--oc-bg)');
+    expect(rule(".quo-card[data-dragging='true']")).toContain('box-shadow: var(--oc-panel-shadow-drag);');
+    expect(rule('.settings-modal')).toContain('box-shadow: var(--oc-panel-shadow-modal);');
+    expect(rule(".segment[aria-selected='true']")).toContain('box-shadow: var(--oc-panel-shadow-segment);');
+    expect(rule('.panel-toast')).toContain('box-shadow: var(--oc-panel-shadow-toast);');
+
+    // Focus-visible rings on form controls, range, raw editor, and settings close.
+    for (const selector of [
+      '.settings-close:focus-visible',
+      '.text-input:focus-visible,\n.number-input:focus-visible,\n.select-input:focus-visible,\n.mapping-input:focus-visible',
+      '.font-range:focus-visible',
+      '.raw-editor:focus-visible',
+    ]) {
+      const body = rule(selector);
+      expect(body).toContain('outline: 2px solid var(--oc-focus);');
+      expect(body).toContain('outline-offset: 1px;');
+    }
+
+    // Disabled vs busy cursors.
+    expect(rule('.settings-close:disabled')).toContain('cursor: not-allowed;');
+    expect(rule(".settings-close:disabled[data-busy='true']")).toContain('cursor: progress;');
+    expect(rule('.settings-action:disabled')).toContain('cursor: not-allowed;');
+    expect(rule(".settings-action:disabled[data-busy='true']")).toContain('cursor: progress;');
+
+    // Square rem icon preview and rem input min-height.
+    const inputs = rule('.text-input,\n.number-input,\n.select-input,\n.mapping-input');
+    expect(inputs).toContain('min-height: 2.2857rem;');
+    expect(inputs).not.toContain('min-height: 32px');
+    const preview = rule('.icon-preview');
+    expect(preview).toContain('width: 2.2857rem;');
+    expect(preview).toContain('height: 2.2857rem;');
+
+    // RTL logical directional properties.
+    expect(rule('.kpi-pick')).toContain('text-align: start;');
+    expect(rule('.kpi-pick')).not.toContain('text-align: left;');
+    expect(rule('.bar-label-start')).toContain('inset-inline-start: 0;');
+    expect(rule('.bar-label-start')).not.toContain('left: 0;');
+    expect(rule('.bar-label-end')).toContain('inset-inline-end: 0;');
+    expect(rule('.bar-label-end')).not.toContain('right: 0;');
+    expect(rule('.settings-close')).toContain('margin-block: -4px 0;');
+    expect(rule('.settings-close')).toContain('margin-inline: 0 -4px;');
+    expect(rule('.settings-close')).not.toContain('margin: -4px -4px 0 0;');
   });
 });
