@@ -51,7 +51,7 @@ import {
   recoverConfigValues,
   validateRawConfigText,
 } from '../shared/config-document.ts';
-import { defaultConfigPath, readConfig, readConfigFile } from './config.ts';
+import { defaultConfigPath, describeConfigFileFailure, readConfig, readConfigFile } from './config.ts';
 import { TEMPLATE_DEFAULTS, renderConfigTemplate } from './config-template.ts';
 import {
   ConfigWriteError,
@@ -568,31 +568,13 @@ export const createService = (options: ServiceOptions): LocalService => {
 
       // Not a regular file or not readable: the same safe issue `config.ts`
       // reports, built from this read instead of a second one.
-      const isNotRegular = file.kind === 'not-regular';
-      const errorCode = isNotRegular ? null : file.code;
-      const issueCode = isNotRegular
-        ? ('config.fileNotRegular' as const)
-        : errorCode
-          ? ('config.fileUnreadableCode' as const)
-          : ('config.fileUnreadable' as const);
-      const issueParams = errorCode ? { errorCode } : undefined;
-      const message = isNotRegular
-        ? 'The config path is not a regular file.'
-        : `The config file could not be read (${errorCode ?? 'unknown error'}).`;
+      const { issue, issues } = describeConfigFileFailure(file);
       const report: ConfigRawReport = {
         configPath,
         present: false,
         validity: 'unreadable',
-        issue: { kind: 'unreadable', code: issueCode, ...(issueParams ? { params: issueParams } : {}), message },
-        issues: [
-          {
-            field: 'document',
-            kind: 'unreadable',
-            code: issueCode,
-            ...(issueParams ? { params: issueParams } : {}),
-            message,
-          },
-        ],
+        issue,
+        issues,
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,

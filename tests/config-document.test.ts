@@ -1225,4 +1225,100 @@ describe('structured error codes and syntax line/column tracking', () => {
       }
     }
   });
+
+  test('parseConfigText and validateRawConfigDocument produce identical document-level errors without leaking kind or undefined keys', () => {
+    const cases: Array<{
+      text: string;
+      expectedKind: 'invalid-json' | 'duplicate-key' | 'invalid';
+      hasParams: boolean;
+      hasPosition: boolean;
+    }> = [
+      {
+        text: '{\n  "baseUrl": "https://magpie.example.com"\n  "refreshSeconds": 60\n}',
+        expectedKind: 'invalid-json',
+        hasParams: true,
+        hasPosition: true,
+      },
+      {
+        text: '',
+        expectedKind: 'invalid-json',
+        hasParams: true,
+        hasPosition: true,
+      },
+      {
+        text: '{"baseUrl":"https://a.test","apiKey":"k1","baseUrl":"https://b.test","apiKey":"k2"}',
+        expectedKind: 'duplicate-key',
+        hasParams: true,
+        hasPosition: false,
+      },
+      {
+        text: '[1, 2, 3]',
+        expectedKind: 'invalid',
+        hasParams: false,
+        hasPosition: false,
+      },
+      {
+        text: 'null',
+        expectedKind: 'invalid',
+        hasParams: false,
+        hasPosition: false,
+      },
+    ];
+
+    for (const { text, expectedKind, hasParams, hasPosition } of cases) {
+      const parsed = parseConfigText(text).config;
+      const raw = validateRawConfigDocument(text, DEFAULT_BASE_URL);
+
+      expect(parsed.validity).toBe('invalid');
+      expect(parsed.issue).not.toBeNull();
+      expect(raw.ok).toBe(false);
+      if (!parsed.issue || raw.ok) continue;
+
+      expect(parsed.issue.kind).toBe(expectedKind);
+      expect(parsed.issues[0]?.field).toBe('document');
+      expect(raw.code).toBe(parsed.issue.code);
+      expect(raw.message).toBe(parsed.issue.message);
+      expect(raw.params).toEqual(parsed.issue.params);
+      expect(raw.line).toBe(parsed.issue.line);
+      expect(raw.column).toBe(parsed.issue.column);
+
+      // RawConfigValidationResult must never leak `kind` or write `undefined` optional fields.
+      expect('kind' in raw).toBe(false);
+      expect('params' in raw).toBe(hasParams);
+      expect('line' in raw).toBe(hasPosition);
+      expect('column' in raw).toBe(hasPosition);
+    }
+  });
+
+  test('validateRawConfigDocument returns clean failure shapes for root map fields without undefined optional properties', () => {
+    const noParamsCases: Array<[string, ConfigErrorCode]> = [
+      ['{"providerIcons": "bad"}', 'config.providerIcons.notObject'],
+      ['{"lowQuotaThresholds": "bad"}', 'config.lowQuotaThresholds.notObject'],
+    ];
+    for (const [text, code] of noParamsCases) {
+      const result = validateRawConfigDocument(text, DEFAULT_BASE_URL);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe(code);
+        expect('params' in result).toBe(false);
+        expect('kind' in result).toBe(false);
+      }
+    }
+
+    const withParamsCases: Array<[string, ConfigErrorCode, Record<string, number>]> = [
+      ['{"providerIcons": {"": "claude"}}', 'config.providerIcons.invalidKey', { max: 80 }],
+      ['{"providerIcons": {"claude": ""}}', 'config.providerIcons.invalidValue', { max: 80 }],
+      ['{"lowQuotaThresholds": {"": 10}}', 'config.lowQuotaThresholds.invalidKey', { max: 80 }],
+      ['{"lowQuotaThresholds": {"claude": 101}}', 'config.lowQuotaThresholds.invalidValue', { min: 0, max: 100 }],
+    ];
+    for (const [text, code, params] of withParamsCases) {
+      const result = validateRawConfigDocument(text, DEFAULT_BASE_URL);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe(code);
+        expect(result.params).toEqual(params);
+        expect('kind' in result).toBe(false);
+      }
+    }
+  });
 });
