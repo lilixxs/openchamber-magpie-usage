@@ -925,6 +925,18 @@ export type ServiceErrorBody = {
   };
 };
 
+/** Discriminated result for one independent section of a combined snapshot. */
+export type SnapshotResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: ServiceErrorBody['error'] };
+
+/** What `GET /v1/magpie/snapshot` answers in a single round trip. */
+export type SnapshotReport = {
+  config: ConfigReport;
+  usage: SnapshotResult<UsageReport>;
+  quotas: SnapshotResult<QuotaReport>;
+};
+
 /** One sentence per kind, so the panel and the tests agree on the wording. */
 export const describeServiceError = (kind: ServiceErrorKind | undefined): string => {
   switch (kind) {
@@ -957,7 +969,8 @@ export const describeServiceError = (kind: ServiceErrorKind | undefined): string
   }
 };
 
-export const isServiceErrorBody = (value: unknown): value is ServiceErrorBody => {
-  if (!isRecord(value) || !isRecord(value.error)) return false;
-  return typeof value.error.kind === 'string' && typeof value.error.message === 'string';
-};
+export const isServiceError = (value: unknown): value is ServiceErrorBody['error'] =>
+  isRecord(value) && typeof value.kind === 'string' && typeof value.message === 'string';
+
+export const isServiceErrorBody = (value: unknown): value is ServiceErrorBody =>
+  isRecord(value) && isServiceError(value.error);

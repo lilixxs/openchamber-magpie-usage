@@ -25,6 +25,7 @@ import {
   cardOrderKeys,
   isLoopbackHostname,
   isPeriod,
+  isServiceError,
   isServiceErrorBody,
   normaliseBaseUrl,
   parseApiKeyValue,
@@ -39,6 +40,7 @@ import {
   type QuotaCard,
   type QuotaReport,
   type QuotaWindow,
+  type ServiceErrorBody,
   type ServiceErrorKind,
   type UsageBucket,
   type UsageReport,
@@ -608,7 +610,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   type Fetched =
     | { ok: true; value: unknown }
-    | { ok: false; message: string; kind?: ServiceErrorKind };
+    | { ok: false; message: string; kind?: ServiceErrorKind; status?: number };
+
+  const formatServiceError = (error: ServiceErrorBody['error']): string => {
+    const suffix = error.status === undefined ? '' : ` (HTTP ${error.status})`;
+    return `${serviceErrorText(error.kind)}${suffix}`;
+  };
 
   const fetchJson = async (path: string, query?: Record<string, string>): Promise<Fetched> => {
     let result: { status: number; body: string };
@@ -622,19 +629,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     try {
       parsed = JSON.parse(result.body);
     } catch {
-      return { ok: false, message: t('error.http.notJson', { status: result.status }) };
+      return { ok: false, status: result.status, message: t('error.http.notJson', { status: result.status }) };
     }
 
     if (result.status !== 200) {
       if (isServiceErrorBody(parsed)) {
-        const suffix = parsed.error.status === undefined ? '' : ` (HTTP ${parsed.error.status})`;
         return {
           ok: false,
+          status: result.status,
           kind: parsed.error.kind,
-          message: `${serviceErrorText(parsed.error.kind)}${suffix}`,
+          message: formatServiceError(parsed.error),
         };
       }
-      return { ok: false, message: t('error.http.status', { status: result.status }) };
+      return { ok: false, status: result.status, message: t('error.http.status', { status: result.status }) };
     }
 
     return { ok: true, value: parsed };
@@ -690,18 +697,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     void syncLocale();
   };
 
-  /**
-   * Reads `/config`. Answers `true` only when a fresh report landed; a failed
-   * read keeps the last good report and says so in the banner.
-   */
-  const loadConfig = async (): Promise<boolean> => {
-    const answer = await fetchJson('/config');
-    if (disposed) return false;
-    if (!answer.ok) {
-      noteConfigLoadFailure(answer.message);
-      return false;
-    }
-    const value = answer.value;
+  const applyConfigReport = (value: unknown): boolean => {
     if (!isRecord(value) || typeof value.configPath !== 'string' || typeof value.baseUrl !== 'string') {
       noteConfigLoadFailure(t('error.shape.config'));
       return false;
@@ -723,22 +719,56 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return true;
   };
 
-  const loadUsage = async (): Promise<void> => {
-    const answer = await fetchJson('/v1/magpie/usage', { period: state.period });
-    if (disposed) return;
+  /**
+   * Reads `/config`. Answers `true` only when a fresh report landed; a failed
+   * read keeps the last good report and says so in the banner.
+   */
+  const loadConfig = async (): Promise<boolean> => {
+    const answer = await fetchJson('/config');
+    if (disposed) return false;
     if (!answer.ok) {
-      state.usage = null;
-      renderUsageError(answer.message);
-      return;
+      noteConfigLoadFailure(answer.message);
+      return false;
     }
-    const value = answer.value;
+    return applyConfigReport(answer.value);
+  };
+
+  const applyUsageFailure = (message: string): void => {
+    state.usage = null;
+    renderUsageError(message);
+  };
+
+  const applyUsageReport = (value: unknown): void => {
     if (!isRecord(value) || !isRecord(value.totals) || !Array.isArray(value.series)) {
-      state.usage = null;
-      renderUsageError(t('error.shape.usage'));
+      applyUsageFailure(t('error.shape.usage'));
       return;
     }
     state.usage = value as unknown as UsageReport;
     renderUsage();
+  };
+
+  const loadUsage = async (): Promise<void> => {
+    const answer = await fetchJson('/v1/magpie/usage', { period: state.period });
+    if (disposed) return;
+    if (!answer.ok) {
+      applyUsageFailure(answer.message);
+      return;
+    }
+    applyUsageReport(answer.value);
+  };
+
+  const applyQuotaFailure = (message: string): void => {
+    state.quotas = null;
+    renderQuotaError(message);
+  };
+
+  const applyQuotaReport = (value: unknown): void => {
+    if (!isRecord(value) || !Array.isArray(value.cards)) {
+      applyQuotaFailure(t('error.shape.quotas'));
+      return;
+    }
+    state.quotas = value as unknown as QuotaReport;
+    renderQuotas();
   };
 
   const loadQuotas = async (manual: boolean): Promise<void> => {
@@ -746,18 +776,78 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const answer = await fetchJson('/v1/magpie/quotas', query);
     if (disposed) return;
     if (!answer.ok) {
-      state.quotas = null;
-      renderQuotaError(answer.message);
+      applyQuotaFailure(answer.message);
       return;
     }
+    applyQuotaReport(answer.value);
+  };
+
+  const applySnapshotSection = (
+    section: unknown,
+    applyValue: (value: unknown) => void,
+    applyFailure: (message: string) => void,
+    shapeError: string,
+  ): void => {
+    if (!isRecord(section) || typeof section.ok !== 'boolean') {
+      applyFailure(shapeError);
+      return;
+    }
+    if (section.ok) {
+      applyValue(section.value);
+      return;
+    }
+    if (isServiceError(section.error)) {
+      applyFailure(formatServiceError(section.error));
+      return;
+    }
+    applyFailure(shapeError);
+  };
+
+  const loadSnapshot = async (options: { manual: boolean; runInit: boolean }): Promise<void> => {
+    const { manual, runInit } = options;
+    const query: Record<string, string> = {
+      period: state.period,
+      ...(manual ? { refresh: '1' } : { kept: '1' }),
+    };
+    const answer = await fetchJson('/v1/magpie/snapshot', query);
+    if (disposed) return;
+
+    if (!answer.ok) {
+      // Older service builds do not serve `/v1/magpie/snapshot`; fall back
+      // cleanly to the three individual routes.
+      if (answer.status === 404) {
+        await loadConfig();
+        if (disposed) return;
+        if (runInit && initState === 'idle') {
+          await initializeConfig();
+          if (disposed) return;
+        }
+        await loadUsage();
+        if (disposed) return;
+        await loadQuotas(manual);
+        return;
+      }
+      noteConfigLoadFailure(answer.message);
+      applyUsageFailure(answer.message);
+      applyQuotaFailure(answer.message);
+      return;
+    }
+
     const value = answer.value;
-    if (!isRecord(value) || !Array.isArray(value.cards)) {
-      state.quotas = null;
-      renderQuotaError(t('error.shape.quotas'));
+    if (!isRecord(value)) {
+      noteConfigLoadFailure(t('error.shape.config'));
+      applyUsageFailure(t('error.shape.usage'));
+      applyQuotaFailure(t('error.shape.quotas'));
       return;
     }
-    state.quotas = value as unknown as QuotaReport;
-    renderQuotas();
+
+    applyConfigReport(value.config);
+    if (runInit && initState === 'idle') {
+      await initializeConfig();
+      if (disposed) return;
+    }
+    applySnapshotSection(value.usage, applyUsageReport, applyUsageFailure, t('error.shape.usage'));
+    applySnapshotSection(value.quotas, applyQuotaReport, applyQuotaFailure, t('error.shape.quotas'));
   };
 
   /**
@@ -1685,12 +1775,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (state.busy || disposed) return;
     setBusy(true);
     try {
-      if (mode !== 'period') {
-        await loadConfig();
-        await initializeConfig();
+      if (mode === 'period') {
+        await loadUsage();
+      } else {
+        await loadSnapshot({ manual: mode === 'manual', runInit: true });
       }
-      await loadUsage();
-      if (mode !== 'period') await loadQuotas(mode === 'manual');
     } finally {
       setBusy(false);
     }
@@ -3343,13 +3432,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     state.order = [...nextValues.cardOrder];
     state.orderError = null;
     updateOrderNote();
-    await loadConfig();
+    const needsDataRefresh = endpointChanged || state.usage === null || state.quotas === null;
+    if (!needsDataRefresh) {
+      await loadConfig();
+      if (disposed) return;
+      if (state.quotas) renderQuotas();
+      showToast(t('settings.saved', { scale, seconds }));
+      return;
+    }
+    await loadSnapshot({ manual: true, runInit: false });
     if (disposed) return;
-    if (state.quotas) renderQuotas();
     showToast(t('settings.saved', { scale, seconds }));
-    await loadUsage();
-    if (disposed) return;
-    await loadQuotas(endpointChanged);
   };
 
   const openSettings = (): void => {
