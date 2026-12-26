@@ -93,7 +93,7 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 创建与存储：
 
 - 首次打开：文件确实缺失且实例作用域的宿主存储标记 `openchamber-magpie-usage:v1:config-initialized` 不存在时，面板调用一次 `POST /config/create`，拿到完整的双语模板。标记已存在而文件后来被删除时，面板不会重建，设置弹窗改为显示创建按钮。
-- 那个标记是面板唯一存储的东西。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，标记里也绝不放配置、路径、密钥、顺序或折叠状态。标记读写失败时，面板既不自动创建，也不当作首次安装；设置弹窗里的手动按钮照常可用。
+- 面板仅通过 `host.storage` 保存两个实例作用域键：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径偏好 `openchamber-magpie-usage:v1:tokens-with-cache`。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，两者都绝不存配置、路径、密钥、顺序或折叠状态。首开标记读写失败时，面板既不自动创建，也不当作首次安装；设置弹窗里的手动按钮照常可用。Token 口径偏好读写失败时，面板静默回退默认值（默认含缓存），不阻塞使用。
 - 文件缺失时重排卡片或保存设置是明确的例外：它们会按当前顺序/设置创建模板。
 - 面板读取 `/config` 失败（服务错误或结构异常）时，设置弹窗状态显示 `config.status.unchecked`（`Unable to check`/「无法检查」，warning 色调，且顶部齿轮按钮显示提示圆点）而不是文件 `invalid`；`config.loadFailed` 显示原因，不回显上游原文。失败优先于上一次的有效性：旧的 `Valid` 不会存活到证明它的失败之后，下一轮读取成功即恢复真实状态。usage/quotas 请求失败不会把有效配置变成 `Unable to check`；失败期间不写存储、不触发创建，也不用陈旧的 `missing` 报告发起创建。
 
