@@ -22,6 +22,13 @@ body .oc-sdk-badge {
   line-height: 1.3333rem;
 }
 
+/* Keep toned SDK badges legible at >= 4.5:1 on light and dark host surfaces. */
+body .oc-sdk-badge[data-tone] {
+  background: color-mix(in srgb, var(--oc-sdk-tone) 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-sdk-tone) 22%, transparent);
+  color: color-mix(in srgb, var(--oc-sdk-tone-text, var(--oc-sdk-tone)) 88%, var(--oc-fg));
+}
+
 * {
   box-sizing: border-box;
 }
@@ -668,12 +675,12 @@ body .oc-sdk-badge {
 
 .quo-error {
   border-color: color-mix(in srgb, var(--oc-error) 45%, transparent);
-  background: color-mix(in srgb, var(--oc-error) 8%, transparent);
+  background: color-mix(in srgb, var(--oc-error) 4%, transparent);
 }
 
 .quota-err {
   margin: 0;
-  color: var(--oc-error-text);
+  color: color-mix(in srgb, var(--oc-error-text) 88%, var(--oc-fg));
   font-size: 0.875rem;
   overflow-wrap: anywhere;
 }
@@ -1518,7 +1525,7 @@ body .oc-sdk-badge {
 .settings-action-primary {
   border-color: var(--oc-primary);
   background: var(--oc-primary);
-  color: var(--oc-bg);
+  color: var(--oc-primary-fg, var(--oc-bg));
   font-weight: 600;
 }
 
