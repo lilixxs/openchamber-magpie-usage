@@ -366,7 +366,15 @@ const cString = (bytes: Uint8Array, start: number, length: number): string => {
 
 const parseOctal = (bytes: Uint8Array, start: number, length: number): number => {
   const text = cString(bytes, start, length).trim();
-  return text === '' ? 0 : Number.parseInt(text, 8) || 0;
+  if (text === '') return 0;
+  if (!/^[0-7]+$/.test(text)) {
+    throw new Error(`tar header has invalid octal value: ${JSON.stringify(text)}`);
+  }
+  const size = Number.parseInt(text, 8);
+  if (!Number.isSafeInteger(size)) {
+    throw new Error(`tar header octal value is not a safe integer: ${JSON.stringify(text)}`);
+  }
+  return size;
 };
 
 const parsePax = (text: string): Record<string, string> => {
@@ -414,6 +422,9 @@ const readTar = (bytes: Uint8Array): TarRead => {
     const prefix = cString(header, 345, 155);
     const headerPath = prefix ? `${prefix}/${name}` : name;
     const dataStart = offset + 512;
+    if (size < 0 || dataStart + size > bytes.length) {
+      throw new Error(`tar entry ${headerPath || '(unnamed)'} size ${size} exceeds archive bounds`);
+    }
     const data = bytes.subarray(dataStart, dataStart + size);
     if (type === 'L') {
       longPath = decode(data).replace(/\0+$/, '');
@@ -426,7 +437,11 @@ const readTar = (bytes: Uint8Array): TarRead => {
       longPath = undefined;
       paxPath = undefined;
     }
-    offset = dataStart + Math.ceil(size / 512) * 512;
+    const nextOffset = dataStart + Math.ceil(size / 512) * 512;
+    if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
+      throw new Error(`tar entry ${headerPath || '(unnamed)'} does not advance offset`);
+    }
+    offset = nextOffset;
   }
   return { entries, globalComment };
 };
