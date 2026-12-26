@@ -165,14 +165,21 @@ describe('GET /v1/magpie/quotas', () => {
     clock += 1000;
     const second = JSON.parse((await call(service.url, '/v1/magpie/quotas?refresh=1')).body);
     expect(second.throttled).toBe(true);
+    expect(second.retryAfterSeconds).toBe(29);
     expect(second.stale).toBe(true);
     expect(second.cards).toHaveLength(7);
     expect(second.asOf).toBe('2026-11-01T12:00:00.000Z');
     expect(gateway.requests).toHaveLength(2);
 
-    clock += 30_000;
+    clock += 28_500;
+    const nearEnd = JSON.parse((await call(service.url, '/v1/magpie/quotas?refresh=1')).body);
+    expect(nearEnd.throttled).toBe(true);
+    expect(nearEnd.retryAfterSeconds).toBe(1);
+
+    clock += 1_500;
     const third = JSON.parse((await call(service.url, '/v1/magpie/quotas?refresh=1')).body);
     expect(third.throttled).toBe(false);
+    expect(third.retryAfterSeconds).toBeUndefined();
     expect(third.asOf).toBe('2026-11-01T12:00:31.000Z');
     expect(gateway.requests).toHaveLength(3);
     await gateway.close();
