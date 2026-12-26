@@ -45,6 +45,12 @@ body .oc-sdk-badge[data-tone] {
   padding: 12px;
 }
 
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .top {
   display: flex;
   flex-wrap: wrap;
@@ -231,6 +237,7 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .label {
+  margin: 0;
   color: var(--oc-muted);
   font-size: 0.8333rem;
   font-weight: 600;
@@ -453,7 +460,7 @@ body .oc-sdk-badge[data-tone] {
   border-radius: 999px;
   background: color-mix(in srgb, var(--oc-warning) 12%, transparent);
   color: var(--oc-warning-text);
-  font-weight: 600;
+  font: 600 0.7917rem/1.4 var(--oc-mono);
 }
 
 /* A quota card is its own container: the pool grid below switches to one
@@ -526,6 +533,15 @@ body .oc-sdk-badge[data-tone] {
   background: currentColor;
 }
 
+.quo-heading {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
 .quo-summary {
   display: flex;
   flex: 1;
@@ -544,6 +560,7 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .quo-name {
+  margin: 0;
   min-width: 0;
   font-size: 1rem;
   font-weight: 600;
@@ -924,6 +941,18 @@ body .oc-sdk-badge[data-tone] {
   font: 0.75rem/1.45 var(--oc-mono);
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.settings-path-hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .settings-copy-status {

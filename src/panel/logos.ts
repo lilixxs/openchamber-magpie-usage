@@ -51,6 +51,8 @@ export const logoEntry = (name: string): LogoEntry => {
   return LOGOS[name] ?? GENERIC;
 };
 
+const svgDataUriCache = new WeakMap<LogoEntry, string>();
+
 /**
  * The inline URI for an entry: SVG documents are percent-encoded UTF-8; raster
  * marks already carry a data URL. `null` only for an entry that carries
@@ -58,7 +60,11 @@ export const logoEntry = (name: string): LogoEntry => {
  */
 export const logoDataUri = (entry: LogoEntry): string | null => {
   if (entry.svg !== undefined && entry.svg !== '') {
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(entry.svg)}`;
+    const cached = svgDataUriCache.get(entry);
+    if (cached !== undefined) return cached;
+    const uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(entry.svg)}`;
+    svgDataUriCache.set(entry, uri);
+    return uri;
   }
   if (entry.dataUrl !== undefined && entry.dataUrl !== '') return entry.dataUrl;
   return null;

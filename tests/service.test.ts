@@ -2522,4 +2522,32 @@ describe('structural rebuild comment redaction on disk', () => {
     expect(rawAfter.rawText).not.toContain(oldSecret);
     expect(rawAfter.rawText).toContain('"[REDACTED]"');
   });
+
+  test('rebuilding a damaged config with a Unicode-escaped apiKey via /config/save redacts plaintext on disk and in /config/raw', async () => {
+    const canary = 'inert-canary-key-999';
+    const damaged = `{\n  "\\u0061piKey": "${canary}",\n  "baseUrl": "http://127.0.0.1:8787"\n`;
+    const configPath = writeConfigText(tempDir(), damaged);
+    const service = await startService({ configPath });
+
+    const rawBefore = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(rawBefore.validity).toBe('invalid');
+
+    const saved = await post(service.url, '/config/save', {
+      mode: 'form',
+      expectedRevision: rawBefore.revision,
+      values: {
+        ...rawBefore.values,
+        apiKey: null,
+      },
+    });
+    expect(saved.status).toBe(200);
+
+    const onDisk = readFileSync(configPath, 'utf8');
+    expect(onDisk).not.toContain(canary);
+    expect(onDisk).toContain('"[REDACTED]"');
+
+    const rawAfter = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(rawAfter.rawText).not.toContain(canary);
+    expect(rawAfter.rawText).toContain('"[REDACTED]"');
+  });
 });

@@ -287,7 +287,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | --- | --- | --- |
 | `baseUrl` | 否 | 绝对 http(s) URL，不得带凭据、查询串或片段；非环回主机必须用 `https`，允许路径前缀（默认 `http://127.0.0.1:3425`）。 |
 | `apiKey` | 否 | 非空字符串（不含空白与控制字符）或 `null`；仅经 `Authorization: Bearer` 发送，绝不拼入 URL。 |
-| `refreshSeconds` | 否 | 整数 `5–3600`，默认 `60`。 |
+| `refreshSeconds` | 否 | 整数 `5–3600`，默认 `60`；面板处于隐藏态（`document.hidden`）时自动节流为 `Math.max(refreshSeconds * 5, 300)` 秒。 |
 | `fontScale` | 否 | 整数 `50–200`，默认 `100`（根字号 `87.5% × fontScale / 100`，`100` 在 `16px` 浏览器默认字号下等效于 `14px` 并随浏览器字号设置缩放）；非法时回退 `100` 并提示，不影响端点与密钥。 |
 | `cardOrder` | 否 | 字符串数组，最多 `500` 项、每项 `1–200` 字符；宽松解析，异常项静默丢弃。 |
 | `language` | 否 | `auto`（默认）、`en` 或 `zh-CN`（区分大小写）；非法或非运行时语言回退 `auto` 并提示，不影响端点与密钥。 |
@@ -302,6 +302,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。字段值错误不触发重建。
 - **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录两个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
 - **密钥驻留边界**：`apiKey` 仅在设置弹窗打开期间存于弹窗内存，关闭、取消、保存或销毁时立即清除；在「配置代码」视图复制原文时会包含已配置的密钥。
+- **后台轮询节流与延迟重绘**：当 `document.hidden` 为 `true` 时，面板将自动轮询间隔节流为 `Math.max(refreshSeconds * 5, 300)` 秒（原周期的 5 倍且至少 `300` 秒），后台轮询仍继续更新内存快照（`config`、`usage` 与 `quotas`），但跳过并延迟 DOM 重绘；当 `visibilitychange` 恢复可见时，立即从内存缓存补刷待渲染视图、恢复原 `refreshSeconds` 轮询周期，并仅在尚未完成首刷或距上次刷新已超过 `refreshSeconds` 时补发一次自动刷新（`kept=1`）。
 
 ## 服务接口
 
@@ -325,7 +326,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 写入与上游策略
 
 - **串行与原子写入**：进程内所有配置写入经单条 promise 链串行执行，写临时文件并保留原权限后校验文件基线，最后通过 `rename` 原子替换；新建文件使用排他写入。
-- **配额单飞合并**：并发到达的 `GET /v1/magpie/quotas` 请求按模式（`refresh`、`kept` 或 `plain`）、上游端点（`baseUrl`）与 `apiKey` 的 SHA-256 摘要（未配置密钥时为 `none`）进行单飞合并，复用同一条在途上游请求；配置变更清空额度缓存时递增缓存代次，隔离旧的在途响应以防污染新缓存与节流状态。
+- **上游单飞合并**：并发到达的 `GET /v1/magpie/quotas` 请求按模式（`refresh`、`kept` 或 `plain`）、上游端点（`baseUrl`）与 `apiKey` 的 SHA-256 摘要（未配置密钥时为 `none`）进行单飞合并，复用同一条在途上游请求；配置变更清空额度缓存时递增缓存代次，隔离旧的在途响应以防污染新缓存与节流状态。并发到达的 `GET /v1/magpie/usage` 请求（含 `GET /v1/magpie/snapshot` 触发的用量拉取）同样按周期（`period`）、上游 `baseUrl` 与 `apiKey` 的 SHA-256 摘要（未配置密钥时为 `none`）合并为同一条在途上游请求，结算后即释放且不做持久化或 TTL 缓存（顺序请求仍会访问上游）；当 `baseUrl` 或 `apiKey` 变更时同步清空在途用量映射表（不取消已发出的上游请求），使新端点或新密钥的后续请求立即独立发起，旧请求结算时仅在引用匹配时删除映射项。
 - **额度空缓存回退**：当上游对 `?kept=1` 返回空数组时（实测部分版本如此），服务回退至最近一次成功读数并标记 `stale`，无历史读数时改为普通请求一次。
 - **安全重定向、体积上限与脱敏错误**：上游请求使用 `redirect: "manual"`，仅允许同源重定向（最多 3 次），跨源重定向直接拒绝；响应体默认限制 `4 MiB`（`Content-Length` 预检与流式截断，`3xx`、非 `2xx` 或超限时及时取消响应体）；上游错误体不透传给面板，统一映射为以下分类返回 HTTP `502`/`504`：
 
