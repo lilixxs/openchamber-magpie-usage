@@ -291,7 +291,7 @@ Language support and apply timing:
 | `baseUrl` | No | Absolute http(s) URL without credentials, query strings, or fragments; non-loopback hosts require `https`; path prefixes allowed (default `http://127.0.0.1:3425`). |
 | `apiKey` | No | Non-empty string without whitespace or control characters, or `null`; sent only as `Authorization: Bearer`, never in URLs. |
 | `apiKeyEnv` | No | Valid environment variable name matching `/^[A-Za-z_][A-Za-z0-9_]*$/` (up to `128` characters), or `null` (default `null`); checked first (`env[apiKeyEnv]`), automatically falling back to `apiKey` when unset or empty. |
-| `refreshSeconds` | No | Integer `5–3600` (default `60`). |
+| `refreshSeconds` | No | Integer `5–3600` (default `60`). Automatically throttled to `Math.max(refreshSeconds * 5, 300)` seconds while the panel document is hidden (`document.hidden`). |
 | `fontScale` | No | Integer `50–200`, default `100` (root font-size `87.5% × fontScale / 100`; `100` equals `14px` at the `16px` browser default and scales with browser font-size settings); invalid values fall back to `100` with a notice without degrading endpoint or key. |
 | `cardOrder` | No | String array up to `500` items (`1–200` chars each); parsed leniently with invalid entries dropped silently. |
 | `language` | No | `auto` (default), `en`, or `zh-CN` (case-sensitive); invalid or non-runtime values fall back to `auto` with a notice without degrading endpoint or key. |
@@ -306,6 +306,7 @@ Language support and apply timing:
 - **In-place edit vs. structural rebuild**: valid files update target fields in place while preserving comments and unknown keys; structurally broken files (syntax errors, duplicate top-level keys, non-object root) are rebuilt in place on `cardOrder` or form save with old content appended as `//` comments (no `.bak` files). Before appending, `redactApiKeysInText` redacts plaintext `apiKey` string values to `"[REDACTED]"` while preserving `null` and `apiKeyEnv`. Field-value errors do not trigger rebuilds.
 - **First open and storage**: the panel never touches `localStorage`, `sessionStorage`, IndexedDB, or cookies; it stores only two instance-scoped host keys: the first-open marker (`openchamber-magpie-usage:v1:config-initialized`) and the token pick (`openchamber-magpie-usage:v1:tokens-with-cache`). When the config file is genuinely missing and no marker exists, it calls `POST /config/create` once; existing files are never overwritten, and deleted files are not auto-recreated afterward.
 - **Key boundary**: `apiKey` lives only in dialog memory while Settings is open and is cleared on close, cancel, save, or dispose; copying text in **Config code** includes a configured `apiKey`.
+- **Background polling throttling and deferred rendering**: while `document.hidden` is `true`, the panel throttles automatic polling to `Math.max(refreshSeconds * 5, 300)` seconds (`5×`, at least `300s`), continues updating in-memory snapshots (`config`, `usage`, and `quotas`), and defers DOM redraws. When `visibilitychange` restores visibility, pending DOM redraws flush immediately from the in-memory cache, polling returns to `refreshSeconds`, and an automatic catch-up refresh (`kept=1`) is triggered only if no initial refresh has completed yet or more than `refreshSeconds` have elapsed since the last refresh.
 
 ## Service API
 

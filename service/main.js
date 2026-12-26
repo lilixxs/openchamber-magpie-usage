@@ -2734,10 +2734,225 @@ var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
   ].join(`
 `);
 };
-var API_KEY_GAP = `(?:[ \\t\\r\\n]+|\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)*`;
-var DOUBLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|(?=\\r|\\n|$))`, "g");
-var SINGLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})'(?:[^'\\\\\\r\\n]|\\\\.)*(?:'|(?=\\r|\\n|$))`, "g");
-var redactApiKeysInText = (text) => text.replace(DOUBLE_QUOTED_API_KEY, '$1"[REDACTED]"').replace(SINGLE_QUOTED_API_KEY, "$1'[REDACTED]'");
+var MAX_COMMENT_REDACTION_DEPTH = 16;
+var isTriviaWhitespace = (code) => code === 32 || code === 9 || code === 13 || code === 10 || code === 11 || code === 12 || code === 160 || code === 65279;
+var hexDigitValue = (code) => {
+  if (code >= 48 && code <= 57)
+    return code - 48;
+  if (code >= 65 && code <= 70)
+    return code - 65 + 10;
+  if (code >= 97 && code <= 102)
+    return code - 97 + 10;
+  return -1;
+};
+var scanStringLiteral = (text, start, quote) => {
+  let i = start + 1;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === "\\") {
+      if (i + 1 < len && text[i + 1] !== "\r" && text[i + 1] !== `
+`) {
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === quote) {
+      return { end: i + 1, closed: true };
+    }
+    if (ch === "\r" || ch === `
+`) {
+      return { end: i, closed: false };
+    }
+    i += 1;
+  }
+  return { end: len, closed: false };
+};
+var decodeQuotedKey = (text, contentStart, contentEnd, quote) => {
+  if (text.indexOf("\\", contentStart) === -1 || text.indexOf("\\", contentStart) >= contentEnd) {
+    return text.slice(contentStart, contentEnd);
+  }
+  let result = "";
+  let segmentStart = contentStart;
+  let i = contentStart;
+  while (i < contentEnd) {
+    if (text[i] !== "\\") {
+      i += 1;
+      continue;
+    }
+    result += text.slice(segmentStart, i);
+    i += 1;
+    if (i >= contentEnd)
+      return null;
+    const esc = text[i];
+    i += 1;
+    switch (esc) {
+      case '"':
+        result += '"';
+        break;
+      case "\\":
+        result += "\\";
+        break;
+      case "/":
+        result += "/";
+        break;
+      case "b":
+        result += "\b";
+        break;
+      case "f":
+        result += "\f";
+        break;
+      case "n":
+        result += `
+`;
+        break;
+      case "r":
+        result += "\r";
+        break;
+      case "t":
+        result += "\t";
+        break;
+      case "'":
+        if (quote !== "'")
+          return null;
+        result += "'";
+        break;
+      case "u": {
+        if (i + 4 > contentEnd)
+          return null;
+        let codeUnit = 0;
+        for (let d = 0;d < 4; d += 1) {
+          const digit = hexDigitValue(text.charCodeAt(i + d));
+          if (digit < 0)
+            return null;
+          codeUnit = codeUnit << 4 | digit;
+        }
+        result += String.fromCharCode(codeUnit);
+        i += 4;
+        break;
+      }
+      default:
+        return null;
+    }
+    segmentStart = i;
+  }
+  result += text.slice(segmentStart, contentEnd);
+  return result;
+};
+var skipTrivia = (text, start) => {
+  let i = start;
+  const len = text.length;
+  while (i < len) {
+    if (isTriviaWhitespace(text.charCodeAt(i))) {
+      i += 1;
+      continue;
+    }
+    if (text[i] === "/" && i + 1 < len) {
+      const next = text[i + 1];
+      if (next === "/") {
+        i += 2;
+        while (i < len && text[i] !== "\r" && text[i] !== `
+`)
+          i += 1;
+        continue;
+      }
+      if (next === "*") {
+        const close = text.indexOf("*/", i + 2);
+        i = close === -1 ? len : close + 2;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+};
+var redactText = (text, depth) => {
+  const len = text.length;
+  const parts = [];
+  let pos = 0;
+  let plainStart = 0;
+  const flushPlain = (end) => {
+    if (end > plainStart)
+      parts.push(text.slice(plainStart, end));
+  };
+  while (pos < len) {
+    const ch = text[pos];
+    if (ch === "/" && pos + 1 < len) {
+      const next = text[pos + 1];
+      if (next === "/") {
+        flushPlain(pos);
+        let lineEnd = pos + 2;
+        while (lineEnd < len && text[lineEnd] !== "\r" && text[lineEnd] !== `
+`)
+          lineEnd += 1;
+        let bodyStart = pos + 2;
+        while (bodyStart < lineEnd) {
+          let probe = bodyStart;
+          while (probe < lineEnd && (text[probe] === " " || text[probe] === "\t"))
+            probe += 1;
+          if (probe + 1 < lineEnd && text[probe] === "/" && text[probe + 1] === "/") {
+            bodyStart = probe + 2;
+          } else {
+            break;
+          }
+        }
+        parts.push(text.slice(pos, bodyStart));
+        const body = text.slice(bodyStart, lineEnd);
+        parts.push(depth < MAX_COMMENT_REDACTION_DEPTH ? redactText(body, depth + 1) : body);
+        pos = lineEnd;
+        plainStart = pos;
+        continue;
+      }
+      if (next === "*") {
+        flushPlain(pos);
+        const close = text.indexOf("*/", pos + 2);
+        const innerEnd = close === -1 ? len : close;
+        const inner = text.slice(pos + 2, innerEnd);
+        parts.push("/*");
+        parts.push(depth < MAX_COMMENT_REDACTION_DEPTH ? redactText(inner, depth + 1) : inner);
+        if (close !== -1) {
+          parts.push("*/");
+          pos = close + 2;
+        } else {
+          pos = len;
+        }
+        plainStart = pos;
+        continue;
+      }
+    }
+    if (ch === '"' || ch === "'") {
+      const keyToken = scanStringLiteral(text, pos, ch);
+      if (keyToken.closed) {
+        const decodedKey = decodeQuotedKey(text, pos + 1, keyToken.end - 1, ch);
+        if (decodedKey === "apiKey") {
+          const colonPos = skipTrivia(text, keyToken.end);
+          if (colonPos < len && text[colonPos] === ":") {
+            const valueStart = skipTrivia(text, colonPos + 1);
+            if (valueStart < len && (text[valueStart] === '"' || text[valueStart] === "'")) {
+              const valueQuote = text[valueStart];
+              const valueToken = scanStringLiteral(text, valueStart, valueQuote);
+              flushPlain(keyToken.end);
+              const gap = text.slice(keyToken.end, valueStart);
+              parts.push(depth < MAX_COMMENT_REDACTION_DEPTH ? redactText(gap, depth + 1) : gap);
+              parts.push(`${valueQuote}[REDACTED]${valueQuote}`);
+              pos = valueToken.end;
+              plainStart = pos;
+              continue;
+            }
+          }
+        }
+      }
+      pos = keyToken.end;
+      continue;
+    }
+    pos += 1;
+  }
+  flushPlain(len);
+  return parts.join("");
+};
+var redactApiKeysInText = (text) => redactText(text, 0);
 var commentPreviousText = (text) => {
   const lines = text.split(/\r\n|\n|\r/);
   if (lines.length > 1 && lines[lines.length - 1] === "")
