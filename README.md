@@ -206,6 +206,7 @@ The Settings modal includes:
 - **Panel**: edits all nine settings (`baseUrl`, `apiKey`, `apiKeyEnv`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) with pill key badges.
   - `apiKey` is masked by default with show/hide and clear controls (leave empty when unconfigured).
   - `apiKeyEnv` names an environment variable holding the gateway key; checked first, falling back to `apiKey` when unset or empty.
+  - **Key source and connection test**: shows an active key-source status bar (whether the effective key comes from an environment variable, the config file, or is unconfigured), a **Test connection** button, and an accessible result feedback card (`role="status"`, `aria-live="polite"`); testing submits the current saved or unsaved draft values via `POST /config/test` without returning or exposing the plaintext key.
   - `lowQuotaThresholds` sets per-provider remaining-quota warning percentages (`0–100`, defaulting to `0.5%` when unconfigured).
   - `cardOrder` provides Up, Down, Remove, fill-from-current-cards, and clear icon buttons.
 - **Config code**: edits full `config.jsonc` JSONC text with copy/paste guidance for import/export.
@@ -315,17 +316,18 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | Returns `{ ok, name, apiVersion }`. |
-| `GET /config` | Returns effective settings, path, `validity`, `issues`, `recovery`, boolean `apiKeyConfigured`, and `apiKeyEnv` / `apiKeySource` / `apiKeyEnvPresent` (never returns the key). |
+| `GET /config` | Returns effective settings, path, `validity`, `issues`, `recovery`, boolean `apiKeyConfigured`, `apiKeyEnv`, `apiKeySource` (`env` \| `config` \| `none`), and `apiKeyEnvPresent` (never returns the plaintext key or environment variable value). |
 | `GET /config/raw` | Authorised Settings endpoint: returns `rawText`, `revision` (UTF-8 SHA-256 hex digest), `apiKeySource`, `apiKeyEnvPresent`, and the 9 current `values` including `apiKey` and `apiKeyEnv`. |
 | `POST /config/create` | Body `{}` or `{ "order"?: string[] }` (`64 KiB` cap); idempotently creates the template (`created: false` if already present). |
 | `POST /config/order` | Body `{ "order": string[] }` (`64 KiB` cap); updates `cardOrder` in place (or rebuilds structurally broken files). |
+| `POST /config/test` | Body `{}` or JSON object with optional draft `baseUrl`, `apiKey`, `apiKeyEnv` (`64 KiB` cap); probes upstream `/v1/magpie/usage?period=today` and returns a redacted `ConnectionTestReport` (`status`: `ok` \| `env-missing` \| `auth-failed` \| `timeout` \| `unreachable` \| `upstream-error`), never returning plaintext secrets or upstream response bodies. |
 | `POST /config/save` | Body `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }` (`256 KiB` cap); rejects stale baselines with `409 config-conflict` and clears cached quota cards when `baseUrl`, `apiKey`, or `apiKeyEnv` changes. |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | Normalised usage summary. |
 | `GET /v1/magpie/quotas?kept=1` | Reads upstream cache first. |
 | `GET /v1/magpie/quotas?refresh=1` | Fetches fresh quota readings (requests inside `30s` return `throttled`). |
 | `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | Reads config once and fetches usage and quotas in parallel, returning a `SnapshotReport` (`{ config, usage, quotas }`); `period` defaults to `today` (invalid values return `400 bad-request`, non-`GET` returns `405`). |
 
-- **Snapshot contract and panel fallback**: in `SnapshotReport`, `config` matches `GET /config` (exposes boolean `apiKeyConfigured` and never returns `apiKey`), while `usage` and `quotas` are each wrapped as `SnapshotResult<T>` (`{ ok: true, value }` or `{ ok: false, error }`) so a failure in one section never blocks the rest of the response. For initial load, periodic refreshes, manual refreshes, and post-save refreshes that need fresh data, the panel calls `/v1/magpie/snapshot` by default (`kept=1` for automatic refreshes, `refresh=1` for manual and post-save refreshes), falling back to `/config`, `/v1/magpie/usage`, and `/v1/magpie/quotas` only when an older service returns `404`.
+- **Snapshot contract and panel fallback**: in `SnapshotReport`, `config` matches `GET /config` (exposes `apiKeyConfigured`, `apiKeyEnv`, `apiKeySource`, and `apiKeyEnvPresent`, and never returns `apiKey` or environment variable values), while `usage` and `quotas` are each wrapped as `SnapshotResult<T>` (`{ ok: true, value }` or `{ ok: false, error }`) so a failure in one section never blocks the rest of the response. For initial load, periodic refreshes, manual refreshes, and post-save refreshes that need fresh data, the panel calls `/v1/magpie/snapshot` by default (`kept=1` for automatic refreshes, `refresh=1` for manual and post-save refreshes), falling back to `/config`, `/v1/magpie/usage`, and `/v1/magpie/quotas` only when an older service returns `404`.
 
 ### Write and upstream policy
 
@@ -350,7 +352,7 @@ upstream-too-large (502, exceeds 4 MiB; localized in panel)
 
 - **Sandboxed panel**: runs as a classic IIFE inside a sandboxed iframe with no `fetch`, XHR, or browser storage; all API actions route through `host.serviceRequest` and styling uses `--oc-*` host variables only.
 - **Single mount**: host controls (status badge and refresh button) mount once at module load; repeated `onReady` snapshots only update state.
-- **Service isolation and key hygiene**: runs under the current user on `127.0.0.1` without logging tokens; Bearer authentication compares SHA-256 digests via `crypto.timingSafeEqual`; outside `/config/raw` and `/config/save`, no endpoint, log, bundle, or URL carries `apiKey`.
+- **Service isolation and key hygiene**: runs under the current user on `127.0.0.1` without logging tokens; Bearer authentication compares SHA-256 digests via `crypto.timingSafeEqual`; outside `/config/raw` and `/config/save`, no endpoint, log, bundle, or URL carries `apiKey` (`POST /config/test` is an authorised Settings draft-check endpoint that uses submitted draft credentials only for that single probe and never logs or echoes secrets).
 
 ## Contributing
 

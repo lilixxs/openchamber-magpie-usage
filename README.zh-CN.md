@@ -206,6 +206,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **面板配置**：用键名气泡标注全部 9 项设置（`baseUrl`、`apiKey`、`apiKeyEnv`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`lowQuotaThresholds`、`cardOrder`）。
   - `apiKey` 默认掩码输入，支持显示/隐藏与清除，不配置时留空。
   - `apiKeyEnv` 用于指定存放网关密钥的环境变量名；优先读取，当环境变量未设置或为空时自动回退使用 `apiKey`。
+  - **密钥来源与连接测试**：展示当前生效的密钥来源状态栏（环境变量、配置文件或未配置）、**测试连接**按钮与可访问的结果反馈卡片（`role="status"`、`aria-live="polite"`）；测试时通过 `POST /config/test` 使用已保存或未保存的草稿凭据探测网关，绝不回传或泄露密钥原文。
   - `lowQuotaThresholds` 支持按供应商配置低额度警告百分比（`0–100`，未配置时默认 `0.5%`）。
   - `cardOrder` 支持通过上移、下移、移除、填入当前配额卡及清空顺序图标按钮维护。
 - **配置代码**：直接编辑完整 `config.jsonc` 文本，支持通过复制与粘贴导入或导出配置。
@@ -314,17 +315,18 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | 路径 | 作用 |
 | --- | --- |
 | `GET /health` | 返回 `{ ok, name, apiVersion }`。 |
-| `GET /config` | 返回当前生效配置、路径、`validity`、`issues`、`recovery`、布尔值 `apiKeyConfigured` 以及 `apiKeyEnv`、`apiKeySource`、`apiKeyEnvPresent`（绝不返回密钥）。 |
+| `GET /config` | 返回当前生效配置、路径、`validity`、`issues`、`recovery`、布尔值 `apiKeyConfigured`、`apiKeyEnv`、`apiKeySource`（`env` \| `config` \| `none`）与 `apiKeyEnvPresent`（绝不返回密钥原文或环境变量值）。 |
 | `GET /config/raw` | 授权设置读取接口：返回 `rawText`、`revision`（UTF-8 SHA-256 十六进制摘要）、`apiKeySource`、`apiKeyEnvPresent` 与含 `apiKey`、`apiKeyEnv` 的当前 9 项 `values`。 |
 | `POST /config/create` | 请求体 `{}` 或 `{ "order"?: string[] }`（上限 `64 KiB`）；幂等创建模板，文件已存在时原样保留并返回 `created: false`。 |
 | `POST /config/order` | 请求体 `{ "order": string[] }`（上限 `64 KiB`）；只就地更新 `cardOrder`（结构损坏时原地重建）。 |
+| `POST /config/test` | 请求体 `{}` 或包含可选草稿 `baseUrl`、`apiKey`、`apiKeyEnv` 的 JSON 对象（上限 `64 KiB`）；服务端探测上游 `/v1/magpie/usage?period=today` 并返回脱敏的 `ConnectionTestReport`（状态为 `ok` \| `env-missing` \| `auth-failed` \| `timeout` \| `unreachable` \| `upstream-error`），绝不返回密钥原文或上游响应体。 |
 | `POST /config/save` | 请求体 `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }`（上限 `256 KiB`）；校验基线防并发冲突（不一致返回 `409 config-conflict`），变更 `baseUrl`、`apiKey` 或 `apiKeyEnv` 后立即清空额度缓存。 |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | 获取规范化后的用量汇总。 |
 | `GET /v1/magpie/quotas?kept=1` | 优先读取上游缓存。 |
 | `GET /v1/magpie/quotas?refresh=1` | 拉取最新额度读数（30 秒内重复请求返回节流结果 `throttled`）。 |
 | `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | 读取一次配置后并行拉取用量与额度，返回 `SnapshotReport`（`{ config, usage, quotas }`）；`period` 默认为 `today`（非法值返回 `400 bad-request`，非 `GET` 方法返回 `405`）。 |
 
-- **快照契约与面板回退**：在 `SnapshotReport` 中，`config` 与 `GET /config` 一致（仅返回布尔值 `apiKeyConfigured`，绝不返回 `apiKey`），`usage` 与 `quotas` 各自封装为 `SnapshotResult<T>`（`{ ok: true, value }` 或 `{ ok: false, error }`），单路失败不会阻断其余字段返回。面板在首屏、定时刷新、手动刷新以及保存后需要重拉数据时默认请求 `/v1/magpie/snapshot`（自动刷新带 `kept=1`，手动刷新与保存后重拉带 `refresh=1`），仅在旧版服务返回 `404` 时回退至 `/config`、`/v1/magpie/usage` 与 `/v1/magpie/quotas`。
+- **快照契约与面板回退**：在 `SnapshotReport` 中，`config` 与 `GET /config` 一致（暴露 `apiKeyConfigured`、`apiKeyEnv`、`apiKeySource` 与 `apiKeyEnvPresent`，绝不返回 `apiKey` 或环境变量值），`usage` 与 `quotas` 各自封装为 `SnapshotResult<T>`（`{ ok: true, value }` 或 `{ ok: false, error }`），单路失败不会阻断其余字段返回。面板在首屏、定时刷新、手动刷新以及保存后需要重拉数据时默认请求 `/v1/magpie/snapshot`（自动刷新带 `kept=1`，手动刷新与保存后重拉带 `refresh=1`），仅在旧版服务返回 `404` 时回退至 `/config`、`/v1/magpie/usage` 与 `/v1/magpie/quotas`。
 
 ### 写入与上游策略
 
@@ -349,7 +351,7 @@ upstream-too-large (502，超过 4 MiB，面板多语言提示)
 
 - **沙箱面板**：以 classic IIFE 运行于沙箱 iframe，禁用 `fetch`、XHR 及浏览器本地存储；全部接口读写经 `host.serviceRequest` 代理，样式完全使用宿主 `--oc-*` 主题变量。
 - **单次挂载**：宿主状态徽章与刷新按钮在模块加载时挂载一次，重复 `onReady` 仅更新数值。
-- **本地服务与密钥保护**：以当前用户权限运行并绑定 `127.0.0.1`，token 不落日志；Bearer 鉴权对请求头与预期值取 SHA-256 摘要后使用 `crypto.timingSafeEqual` 常量时间比较；除授权设置的 `/config/raw` 与 `/config/save` 外，其余接口与日志、产物、URL 均不承载密钥。
+- **本地服务与密钥保护**：以当前用户权限运行并绑定 `127.0.0.1`，token 不落日志；Bearer 鉴权对请求头与预期值取 SHA-256 摘要后使用 `crypto.timingSafeEqual` 常量时间比较；除授权设置的 `/config/raw` 与 `/config/save` 外，其余接口与日志、产物、URL 均不承载密钥（`POST /config/test` 为授权设置草稿检测端点，仅用于当次探测且不记录或回传密钥）。
 
 ## 贡献
 
