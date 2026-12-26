@@ -88,6 +88,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 - 按上游 `series` 分桶绘制柱状图，每根柱拆分为**输入（含缓存）**与**输出**。
 - 横轴标签数量固定且不随 `fontScale` 缩放：30 天显示 7 个 `MM-DD` 标签，24 小时显示 6 个 `HH` 标签（首尾贴边，其余居中）。
+- **键盘无障碍交互**：非空趋势图采用单 Tab 聚焦（`role="listbox"`、`aria-orientation="horizontal"`、`tabIndex = 0`），每根柱子标记为 `role="option"` 并通过 `aria-activedescendant` 与 `aria-describedby` 联动可访问提示框；支持使用 <kbd>ArrowLeft</kbd>、<kbd>ArrowRight</kbd>、<kbd>Home</kbd>、<kbd>End</kbd> 切换分桶，并按 <kbd>Escape</kbd> 关闭提示框。
 
 <table>
 <tr>
@@ -324,7 +325,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | `POST /config/save` | 请求体 `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }`（上限 `256 KiB`）；校验基线防并发冲突（不一致返回 `409 config-conflict`），变更 `baseUrl`、`apiKey` 或 `apiKeyEnv` 后立即清空额度缓存。 |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | 获取规范化后的用量汇总。 |
 | `GET /v1/magpie/quotas?kept=1` | 优先读取上游缓存。 |
-| `GET /v1/magpie/quotas?refresh=1` | 拉取最新额度读数（30 秒内重复请求返回节流结果 `throttled`）。 |
+| `GET /v1/magpie/quotas?refresh=1` | 拉取最新额度读数（30 秒节流窗口内重复请求返回 `throttled`、`stale` 及剩余冷却秒数 `retryAfterSeconds` 供面板展示倒计时）。 |
 | `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | 读取一次配置后并行拉取用量与额度，返回 `SnapshotReport`（`{ config, usage, quotas }`）；`period` 默认为 `today`（非法值返回 `400 bad-request`，非 `GET` 方法返回 `405`）。 |
 
 - **快照契约与面板回退**：在 `SnapshotReport` 中，`config` 与 `GET /config` 一致（暴露 `apiKeyConfigured`、`apiKeyEnv`、`apiKeySource` 与 `apiKeyEnvPresent`，绝不返回 `apiKey` 或环境变量值），`usage` 与 `quotas` 各自封装为 `SnapshotResult<T>`（`{ ok: true, value }` 或 `{ ok: false, error }`），单路失败不会阻断其余字段返回。面板在首屏、定时刷新、手动刷新以及保存后需要重拉数据时默认请求 `/v1/magpie/snapshot`（自动刷新带 `kept=1`，手动刷新与保存后重拉带 `refresh=1`），仅在旧版服务返回 `404` 时回退至 `/config`、`/v1/magpie/usage` 与 `/v1/magpie/quotas`。
@@ -339,6 +340,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ```text
 upstream-unauthorized (401)
 upstream-forbidden (403)
+upstream-rate-limited (429，解析 Retry-After 并透传 retryAfterSeconds)
 upstream-status (其他状态码)
 upstream-timeout (504)
 upstream-network (连不上)
@@ -347,6 +349,8 @@ upstream-schema (结构不符)
 upstream-redirect (跨源重定向被拒)
 upstream-too-large (502，超过 4 MiB，面板多语言提示)
 ```
+
+- **限流退避与陈旧数据降级恢复**：上游返回 HTTP `429` 时，服务解析 `Retry-After` 请求头（整数秒或 HTTP-date）得到 `retryAfterSeconds` 并随 `upstream-rate-limited` 透传给面板；面板按该退避窗口暂缓自动刷新，同时仍允许用户手动重试。当面板已缓存用量或额度数据且后续请求失败时，会保留已缓存数据并显示陈旧提示，同时展示 `warning` 级别横幅并将宿主 `serviceStatus` 徽章切换为 `degraded` 降级态（`badge.degraded`，即 stale-while-error 恢复），直至下一次拉取成功。
 
 ## 边界与安全
 
