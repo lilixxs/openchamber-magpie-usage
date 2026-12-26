@@ -3,8 +3,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  loadMessages,
-  loadRegistry,
   readRegistry,
   resolveLocale,
   type LocaleEntry,
@@ -106,15 +104,6 @@ describe('locale registry', () => {
     expect(marker).not.toBe('');
     expect(readText(join(root, 'panel', 'main.js')).includes(marker)).toBe(false);
   });
-
-  test('loadRegistry reads index.json through the injected fetcher', async () => {
-    const body = readText(join(localesDir, 'index.json'));
-    const entries = await loadRegistry(async (path) => {
-      expect(path).toBe('./locales/index.json');
-      return body;
-    });
-    expect(entries).toEqual(registry());
-  });
 });
 
 describe('language bundles', () => {
@@ -155,17 +144,6 @@ describe('language bundles', () => {
         expect(placeholders(messages[key] ?? '')).toEqual(placeholders(english[key] ?? ''));
       }
     }
-  });
-
-  test('loadMessages accepts a bundle and rejects malformed documents', async () => {
-    expect(await loadMessages(async () => '{"a":"b"}', 'en')).toEqual({ a: 'b' });
-    expect(await loadMessages(async () => '{"a":1}', 'en')).toBeNull();
-    expect(await loadMessages(async () => '[]', 'en')).toBeNull();
-    expect(
-      await loadMessages(async () => {
-        throw new Error('offline');
-      }, 'en'),
-    ).toBeNull();
   });
 });
 

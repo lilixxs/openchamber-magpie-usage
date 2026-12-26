@@ -22,8 +22,6 @@ export type ResolvedLocale = {
   unsupported: boolean;
 };
 
-export type Fetcher = (path: string) => Promise<string>;
-
 export const FALLBACK_LOCALE = 'en';
 
 /** English fallback for the pure translator helpers; the panel imports every bundle directly. */
@@ -65,28 +63,4 @@ export const resolveLocale = (
   if (setting === 'auto') return { locale: auto, unsupported: false };
   if (codes.includes(setting)) return { locale: setting, unsupported: false };
   return { locale: auto, unsupported: true };
-};
-
-export const loadRegistry = async (fetchText: Fetcher): Promise<LocaleEntry[] | null> => {
-  try {
-    return readRegistry(await fetchText('./locales/index.json'));
-  } catch {
-    return null;
-  }
-};
-
-/** Loads one bundle; null on a failed request or a malformed document. */
-export const loadMessages = async (fetchText: Fetcher, code: string): Promise<Messages | null> => {
-  try {
-    const value: unknown = JSON.parse(await fetchText(`./locales/${code}.json`));
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-    const messages: Messages = {};
-    for (const [key, text] of Object.entries(value)) {
-      if (typeof text !== 'string' || text === '') return null;
-      messages[key] = text;
-    }
-    return messages;
-  } catch {
-    return null;
-  }
 };

@@ -411,11 +411,6 @@ const parsePax = (text: string): Record<string, string> => {
   return records;
 };
 
-type TarEntry = {
-  path: string;
-  data: Uint8Array;
-};
-
 export type TarStreamParserOptions = {
   maxEntries?: number;
   maxEntryBytes?: number;
@@ -620,22 +615,6 @@ export const createTarStreamParser = (options: TarStreamParserOptions = {}): Tar
       return { globalComment, entryCount, retainedBytes };
     },
   };
-};
-
-/** Minimal ustar/pax reader: GitHub codeload archives use these headers. */
-export const parseTar = (bytes: Uint8Array): TarEntry[] => {
-  const entries: TarEntry[] = [];
-  const parser = createTarStreamParser({
-    maxEntries: MAX_TAR_ENTRIES,
-    maxEntryBytes: MAX_TAR_ENTRY_BYTES,
-    maxRetainedBytes: Number.POSITIVE_INFINITY,
-    onFile(path, data) {
-      entries.push({ path, data: data ?? EMPTY_BYTES });
-    },
-  });
-  parser.push(bytes);
-  parser.finish();
-  return entries;
 };
 
 export const archiveUrl = (repo: string, ref: string): string =>

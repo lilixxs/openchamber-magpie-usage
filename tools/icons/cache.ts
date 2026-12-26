@@ -93,8 +93,6 @@ export const CACHE_FILE = `${CACHE_DIR}/commit.json`;
 /** One lock for the test preload and the manual `icons:sync` CLI. */
 export const SYNC_LOCK = `${CACHE_DIR}/sync.lock`;
 
-export const emptyCache = (): CacheState => ({});
-
 const asString = (value: unknown): string | undefined =>
   typeof value === 'string' && value !== '' ? value : undefined;
 
