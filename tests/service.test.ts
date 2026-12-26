@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 
 import { inspectConfigDocument, parseConfigText } from '../src/shared/config-document.ts';
 import { renderConfigTemplate } from '../src/service/config-template.ts';
 import {
+  TOKEN,
   call,
   makeTempDir,
   post,
@@ -15,6 +17,7 @@ import {
   stopAll,
   writeConfig,
   writeConfigText,
+  type Answer,
   type TempDir,
 } from './harness.ts';
 
@@ -50,6 +53,64 @@ describe('local service', () => {
     const service = await startService({ configPath: join(tempDir().path, 'config.jsonc') });
     const answer = await call(service.url, '/health', 'wrong');
     expect(answer.status).toBe(401);
+  });
+
+  test('enforces exact bearer authorization across missing, empty, length-mismatched, and bit-flipped headers', async () => {
+    const service = await startService({ configPath: join(tempDir().path, 'config.jsonc') });
+    const sendWithAuth = (authorization: string | undefined): Promise<Answer> =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest(
+          `${service.url}/health`,
+          {
+            method: 'GET',
+            headers: authorization === undefined ? {} : { authorization },
+          },
+          (response) => {
+            let body = '';
+            response.setEncoding('utf8');
+            response.on('data', (chunk: string) => {
+              body += chunk;
+            });
+            response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    const oneBitDifferentToken =
+      TOKEN.slice(0, -1) + String.fromCharCode(TOKEN.charCodeAt(TOKEN.length - 1) ^ 1);
+    const wrongPrefixToken = `X${TOKEN.slice(1)}`;
+    const wrongSuffixToken = `${TOKEN.slice(0, -1)}Z`;
+
+    const invalidHeaders: Array<{ label: string; header: string | undefined }> = [
+      { label: 'missing', header: undefined },
+      { label: 'empty', header: '' },
+      { label: 'shorter', header: `Bearer ${TOKEN.slice(0, -1)}` },
+      { label: 'longer', header: `Bearer ${TOKEN}x` },
+      { label: 'wrong scheme', header: `Basic ${TOKEN}` },
+      { label: 'lowercase scheme', header: `bearer ${TOKEN}` },
+      { label: 'wrong prefix', header: `Bearer ${wrongPrefixToken}` },
+      { label: 'wrong suffix', header: `Bearer ${wrongSuffixToken}` },
+      { label: 'single-bit difference', header: `Bearer ${oneBitDifferentToken}` },
+    ];
+
+    for (const { label, header } of invalidHeaders) {
+      const answer = await sendWithAuth(header);
+      expect({ label, status: answer.status, body: JSON.parse(answer.body) }).toEqual({
+        label,
+        status: 401,
+        body: { error: 'unauthorized' },
+      });
+    }
+
+    const unauthPost = await post(service.url, '/config/create', {}, oneBitDifferentToken);
+    expect(unauthPost.status).toBe(401);
+    expect(JSON.parse(unauthPost.body)).toEqual({ error: 'unauthorized' });
+
+    const valid = await sendWithAuth(`Bearer ${TOKEN}`);
+    expect(valid.status).toBe(200);
+    expect(JSON.parse(valid.body)).toEqual({ ok: true, name: 'magpie-usage', apiVersion: 1 });
   });
 
   test('answers /health with the shared contract', async () => {
