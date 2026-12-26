@@ -4865,3 +4865,141 @@ describe('snapshot endpoint and fallback', () => {
     ]);
   });
 });
+
+describe('semantic landmarks and heading hierarchy', () => {
+  test('mounts header, main, and footer landmarks with h1-h3 outline and aria-labelledby', async () => {
+    const cards: QuotaCard[] = [
+      ...quotaCards(),
+      {
+        provider: 'r-magpie/broken',
+        name: 'Broken Provider',
+        kind: 'plan',
+        plan: null,
+        user: null,
+        balance: null,
+        error: 'quota fetch timed out',
+        readAt: null,
+        from: null,
+        windows: [],
+      },
+    ];
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            quotas: { ok: true, value: quotaReport({ cards }) },
+          }),
+        );
+      }
+      return respondSnapshot(request);
+    });
+    start(host);
+    await drain();
+
+    const header = root.querySelector(':scope > header.top') as HTMLElement | null;
+    const main = root.querySelector(':scope > main.main') as HTMLElement | null;
+    const footer = root.querySelector(':scope > footer.footer') as HTMLElement | null;
+    expect(header).not.toBeNull();
+    expect(main).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(root.querySelectorAll('main')).toHaveLength(1);
+    expect(root.querySelectorAll(':scope > footer')).toHaveLength(1);
+    expect(footer!.textContent).toContain('magpie.test');
+
+    // Main wraps toolbar, banner, usageCard, and quotaCard.
+    const mainChildren = [...main!.children];
+    expect(mainChildren.map((node) => node.className)).toEqual([
+      'toolbar',
+      'banner',
+      'card',
+      'card',
+    ]);
+
+    // h1 in header.
+    const h1 = header!.querySelector('h1.title');
+    expect(h1?.textContent).toBe('Magpie Usage');
+
+    // Usage and Quotas cards have h2.label headings wired via aria-labelledby.
+    const [usageSection, quotaSection] = main!.querySelectorAll<HTMLElement>(':scope > section.card');
+    expect(usageSection).toBeDefined();
+    expect(quotaSection).toBeDefined();
+    const usageHeadingId = usageSection!.getAttribute('aria-labelledby');
+    const quotaHeadingId = quotaSection!.getAttribute('aria-labelledby');
+    expect(usageHeadingId).toBeTruthy();
+    expect(quotaHeadingId).toBeTruthy();
+    const usageHeading = dom.document.getElementById(usageHeadingId!);
+    const quotaHeading = dom.document.getElementById(quotaHeadingId!);
+    expect(usageHeading?.tagName).toBe('H2');
+    expect(usageHeading?.classList.contains('label')).toBe(true);
+    expect(quotaHeading?.tagName).toBe('H2');
+    expect(quotaHeading?.classList.contains('label')).toBe(true);
+
+    // Every provider quota card exposes an h3 heading wired via aria-labelledby.
+    const renderedCards = [...quotaSection!.querySelectorAll<HTMLElement>('section.quo-card')];
+    expect(renderedCards).toHaveLength(4);
+    for (const card of renderedCards) {
+      const headingId = card.getAttribute('aria-labelledby');
+      expect(headingId).toBeTruthy();
+      const heading = dom.document.getElementById(headingId!);
+      expect(heading?.tagName).toBe('H3');
+      if (card.classList.contains('quo-error')) {
+        expect(heading?.classList.contains('quo-name')).toBe(true);
+        expect(heading?.textContent).toBe('Broken Provider');
+      } else {
+        expect(heading?.classList.contains('quo-heading')).toBe(true);
+        const toggle = heading?.querySelector('button.quo-summary');
+        expect(toggle).not.toBeNull();
+        expect(toggle?.querySelector('h1, h2, h3, h4, h5, h6')).toBeNull();
+      }
+    }
+  });
+
+  test('renders h3 heading with aria-labelledby on quota load error card', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            quotas: { ok: false, error: { kind: 'upstream-network', message: 'offline' } },
+          }),
+        );
+      }
+      return respondSnapshot(request);
+    });
+    start(host);
+    await drain();
+
+    const errorCard = root.querySelector<HTMLElement>('section.quo-card.quo-error');
+    expect(errorCard).not.toBeNull();
+    const headingId = errorCard!.getAttribute('aria-labelledby');
+    expect(headingId).toBeTruthy();
+    const heading = dom.document.getElementById(headingId!);
+    expect(heading?.tagName).toBe('H3');
+    expect(heading?.classList.contains('quo-name')).toBe(true);
+  });
+
+  test('toggles inert on header, main, and footer when opening and closing Settings', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+
+    const header = root.querySelector(':scope > header.top') as HTMLElement;
+    const main = root.querySelector(':scope > main.main') as HTMLElement;
+    const footer = root.querySelector(':scope > footer.footer') as HTMLElement;
+
+    for (const landmark of [header, main, footer]) {
+      expect(landmark.hasAttribute('inert')).toBe(false);
+    }
+
+    await openSettings();
+    for (const landmark of [header, main, footer]) {
+      expect(landmark.hasAttribute('inert')).toBe(true);
+    }
+
+    (buttonWith('Cancel') as HTMLButtonElement).click();
+    await tick();
+    for (const landmark of [header, main, footer]) {
+      expect(landmark.hasAttribute('inert')).toBe(false);
+    }
+  });
+});
+
