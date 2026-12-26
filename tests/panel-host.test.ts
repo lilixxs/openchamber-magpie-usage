@@ -1341,10 +1341,22 @@ const tokenTile = (): { pick: HTMLButtonElement; value: string; sub: string } =>
 };
 
 describe('token pick', () => {
-  test('counts cache read and written by default, and the pick switches and saves', async () => {
+  const legendInEl = (): HTMLElement => root.querySelectorAll<HTMLElement>('.legend .legend-item')[0] as HTMLElement;
+  const chartBars = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.chart .bar')];
+  const barInHeights = (): string[] =>
+    [...root.querySelectorAll<HTMLElement>('.chart .bar .bar-in')].map((el) => el.style.height);
+  const barOutHeights = (): string[] =>
+    [...root.querySelectorAll<HTMLElement>('.chart .bar .bar-out')].map((el) => el.style.height);
+  const chartTooltipEl = (): HTMLElement => root.querySelector('.chart-tooltip') as HTMLElement;
+
+  test('counts cache read and written by default, and the pick switches KPI, chart bars, legend, and tooltips', async () => {
+    const series = [
+      { label: '00', time: '2025-11-07T00:00:00Z', calls: 1, input: 1000, cacheRead: 2000, cacheWrite: 100, output: 500, cost: 0 },
+      { label: '01', time: '2025-11-07T01:00:00Z', calls: 2, input: 0, cacheRead: 1800, cacheWrite: 200, output: 0, cost: 0 },
+    ];
     const host = makeHost((request) =>
       request.path === '/v1/magpie/usage'
-        ? json(usageReport('today', { totals: { ...usageReport().totals, cacheWrite: 100 } }))
+        ? json(usageReport('today', { totals: { ...usageReport().totals, cacheWrite: 100 }, series }))
         : respondOk(request),
     );
     start(host);
@@ -1354,6 +1366,17 @@ describe('token pick', () => {
     expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('true');
     expect(tokenTile().value).toBe('3.6k');
     expect(tokenTile().sub).toBe('in (with cache) 3.1k · out 500');
+    expect(text(legendInEl())).toBe('in (incl. cache)');
+
+    const withCacheInHeights = barInHeights();
+    expect(parseFloat(withCacheInHeights[0] ?? '0')).toBeGreaterThan(0);
+    expect(parseFloat(withCacheInHeights[1] ?? '0')).toBeGreaterThan(0);
+    expect(chartBars()[0]?.getAttribute('aria-label')).toBe('00: in (with cache) 3.1k · out 500 · 1 call');
+    expect(chartBars()[1]?.getAttribute('aria-label')).toBe('01: in (with cache) 2k · out 0 · 2 calls');
+
+    chartBars()[0]!.dispatchEvent(new dom.MouseEvent('mouseenter', { bubbles: false }) as unknown as Event);
+    expect(chartTooltipEl().hidden).toBe(false);
+    expect(text(chartTooltipEl())).toBe('00: in (with cache) 3.1k · out 500 · 1 call');
 
     tokenTile().pick.click();
     await tick();
@@ -1361,17 +1384,119 @@ describe('token pick', () => {
     expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('false');
     expect(tokenTile().value).toBe('1.5k');
     expect(tokenTile().sub).toBe('in 1k · out 500');
+    expect(text(legendInEl())).toBe('in');
     expect(host.state.storage.values.get(TOKENS_KEY)).toMatchObject({ version: 1, withCache: false });
+
+    // Bucket 01 only had cached tokens, so its input bar must drop to 0px (no MIN_NONZERO_BAR_PX).
+    const withoutCacheInHeights = barInHeights();
+    expect(parseFloat(withoutCacheInHeights[0] ?? '0')).toBeGreaterThan(0);
+    expect(withoutCacheInHeights[1]).toBe('0px');
+    expect(parseFloat(withoutCacheInHeights[0] ?? '0')).not.toBe(parseFloat(withCacheInHeights[0] ?? '0'));
+    expect(chartBars()[0]?.getAttribute('aria-label')).toBe('00: in 1k · out 500 · 1 call');
+    expect(chartBars()[1]?.getAttribute('aria-label')).toBe('01: in 0 · out 0 · 2 calls');
+    expect(text(chartTooltipEl())).toBe('00: in 1k · out 500 · 1 call');
+
+    // Focusing the chart and navigating with keyboard also reflects the without-cache tooltip.
+    chartBars()[0]!.dispatchEvent(new dom.MouseEvent('mouseleave', { bubbles: false }) as unknown as Event);
+    const chart = root.querySelector('.chart') as HTMLElement;
+    chart.focus();
+    chart.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }) as unknown as Event);
+    expect(text(chartTooltipEl())).toBe('01: in 0 · out 0 · 2 calls');
   });
 
-  test('a saved pick of without cache starts without cache', async () => {
-    const host = makeHost();
+  test('a saved pick of without cache updates legend before usage arrives and renders chart without cache', async () => {
+    let releaseUsage!: () => void;
+    const usageGate = new Promise<void>((resolve) => {
+      releaseUsage = resolve;
+    });
+    const series = [
+      { label: '00', time: '2025-11-07T00:00:00Z', calls: 1, input: 1000, cacheRead: 2000, cacheWrite: 0, output: 500, cost: 0 },
+      { label: '01', time: '2025-11-07T01:00:00Z', calls: 1, input: 0, cacheRead: 1500, cacheWrite: 0, output: 0, cost: 0 },
+    ];
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/usage') {
+        await usageGate;
+        return json(usageReport('today', { series }));
+      }
+      return respondOk(request);
+    });
     host.state.storage.values.set(TOKENS_KEY, { version: 1, withCache: false });
     start(host);
     await tick();
 
+    // Even before usage resolves, the legend and token button already reflect without-cache.
     expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('false');
+    expect(text(legendInEl())).toBe('in');
+
+    releaseUsage?.();
+    await drain();
+
     expect(tokenTile().value).toBe('1.5k');
+    expect(text(legendInEl())).toBe('in');
+    expect(barInHeights()[1]).toBe('0px');
+    expect(chartBars()[0]?.getAttribute('aria-label')).toBe('00: in 1k · out 500 · 1 call');
+    expect(chartBars()[1]?.getAttribute('aria-label')).toBe('01: in 0 · out 0 · 1 call');
+  });
+
+  test('avoids NaN bar heights when all buckets have zero non-cache tokens in without-cache mode', async () => {
+    const cacheOnlySeries = [
+      { label: '00', time: '2025-11-07T00:00:00Z', calls: 1, input: 0, cacheRead: 1200, cacheWrite: 300, output: 0, cost: 0 },
+      { label: '01', time: '2025-11-07T01:00:00Z', calls: 2, input: 0, cacheRead: 400, cacheWrite: 0, output: 0, cost: 0 },
+    ];
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/usage'
+        ? json(usageReport('today', { series: cacheOnlySeries }))
+        : respondOk(request),
+    );
+    start(host);
+    await tick();
+
+    expect(parseFloat(barInHeights()[0] ?? '0')).toBeGreaterThan(0);
+
+    tokenTile().pick.click();
+    await tick();
+
+    expect(barInHeights()).toEqual(['0px', '0px']);
+    expect(barOutHeights()).toEqual(['0px', '0px']);
+    expect(chartBars()[0]?.getAttribute('aria-label')).toBe('00: in 0 · out 0 · 1 call');
+  });
+
+  test('keeps chart legend, bar aria-labels, and tooltip synchronized across locale switches', async () => {
+    const series = [
+      { label: '00', time: '2025-11-07T00:00:00Z', calls: 2, input: 1000, cacheRead: 2000, cacheWrite: 0, output: 500, cost: 0 },
+    ];
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/usage'
+        ? json(usageReport('today', { series }))
+        : respondOk(request),
+    );
+    start(host);
+    await tick();
+
+    // Default with-cache in English -> switch to zh-CN.
+    host.emitReady({ locale: 'zh-CN' });
+    await drain();
+
+    expect(text(legendInEl())).toBe('输入（含缓存）');
+    expect(chartBars()[0]?.getAttribute('aria-label')).toBe('00：输入（含缓存）3k · 输出 500 · 2 次调用');
+    chartBars()[0]!.dispatchEvent(new dom.MouseEvent('mouseenter', { bubbles: false }) as unknown as Event);
+    expect(text(chartTooltipEl())).toBe('00：输入（含缓存）3k · 输出 500 · 2 次调用');
+
+    // Toggle to without-cache in zh-CN.
+    tokenTile().pick.click();
+    await tick();
+
+    expect(text(legendInEl())).toBe('输入');
+    expect(chartBars()[0]?.getAttribute('aria-label')).toBe('00：输入 1k · 输出 500 · 2 次调用');
+    expect(text(chartTooltipEl())).toBe('00：输入 1k · 输出 500 · 2 次调用');
+
+    // Switch back to English while remaining in without-cache mode.
+    host.emitReady({ locale: 'en' });
+    await drain();
+
+    expect(text(legendInEl())).toBe('in');
+    expect(chartBars()[0]?.getAttribute('aria-label')).toBe('00: in 1k · out 500 · 2 calls');
+    expect(text(chartTooltipEl())).toBe('00: in 1k · out 500 · 2 calls');
   });
 });
 
@@ -2219,24 +2344,24 @@ describe('chart accessibility and tooltip', () => {
     expect(barEls()[0]?.getAttribute('aria-selected')).toBe('true');
     expect(barEls()[0]?.classList.contains('is-active')).toBe(true);
     expect(tooltip.hidden).toBe(false);
-    expect(text(tooltip)).toBe('00: in 1.2k · out 300 · 1 call');
+    expect(text(tooltip)).toBe('00: in (with cache) 1.2k · out 300 · 1 call');
 
     chartKey('ArrowRight');
     expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-1');
     expect(barEls()[1]?.getAttribute('aria-selected')).toBe('true');
-    expect(text(tooltip)).toBe('01: in 2.5k · out 600 · 5 calls');
+    expect(text(tooltip)).toBe('01: in (with cache) 2.5k · out 600 · 5 calls');
 
     chartKey('End');
     expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-3');
-    expect(text(tooltip)).toBe('03: in 800 · out 200 · 3 calls');
+    expect(text(tooltip)).toBe('03: in (with cache) 800 · out 200 · 3 calls');
 
     chartKey('ArrowLeft');
     expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-2');
-    expect(text(tooltip)).toBe('02: in 5k · out 1.2k · 12 calls');
+    expect(text(tooltip)).toBe('02: in (with cache) 5k · out 1.2k · 12 calls');
 
     chartKey('Home');
     expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-0');
-    expect(text(tooltip)).toBe('00: in 1.2k · out 300 · 1 call');
+    expect(text(tooltip)).toBe('00: in (with cache) 1.2k · out 300 · 1 call');
 
     chartKey('Escape');
     expect(tooltip.hidden).toBe(true);
@@ -2257,7 +2382,7 @@ describe('chart accessibility and tooltip', () => {
 
     bar.dispatchEvent(new dom.MouseEvent('mouseenter', { bubbles: false }) as unknown as Event);
     expect(tooltip.hidden).toBe(false);
-    expect(text(tooltip)).toBe('02: in 5k · out 1.2k · 12 calls');
+    expect(text(tooltip)).toBe('02: in (with cache) 5k · out 1.2k · 12 calls');
 
     // Moving from bar to tooltip keeps the tooltip open beyond the close grace delay.
     bar.dispatchEvent(new dom.MouseEvent('mouseleave', { bubbles: false }) as unknown as Event);

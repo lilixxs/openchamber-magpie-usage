@@ -387,7 +387,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   chartTooltip.hidden = true;
   chartShell.append(chart, chartTooltip);
   const chartLegend = el('div', 'legend');
-  const legendIn = el('span', 'legend-item', t('usage.legend.in'));
+  const legendIn = el('span', 'legend-item', t('usage.legend.inWithCache'));
   const legendOut = el('span', 'legend-item legend-out', t('usage.legend.out'));
   chartLegend.append(legendIn, legendOut);
   const sinceLine = el('p', 'since', '—');
@@ -636,6 +636,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     kpiTokens.label.setAttribute('aria-pressed', tokensWithCache ? 'true' : 'false');
   };
 
+  const renderChartLegend = (): void => {
+    setText(legendIn, t(tokensWithCache ? 'usage.legend.inWithCache' : 'usage.legend.in'));
+  };
+
   const saveTokensWithCache = async (): Promise<void> => {
     try {
       if (!host.storage) return;
@@ -667,12 +671,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       // The default stands.
     }
     renderTokenLabel();
+    renderChartLegend();
     if (state.usage) renderUsage();
   };
 
   kpiTokens.label.addEventListener('click', () => {
     tokensWithCache = !tokensWithCache;
     renderTokenLabel();
+    renderChartLegend();
     if (state.usage) renderUsage();
     void saveTokensWithCache();
   });
@@ -750,7 +756,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     setText(kpiCalls.label, t('kpi.calls'));
     setText(kpiCost.label, t('kpi.cost'));
     setText(kpiCredits.label, t('kpi.credits'));
-    setText(legendIn, t('usage.legend.in'));
+    renderChartLegend();
     setText(legendOut, t('usage.legend.out'));
 
     setText(quotaLabel, t('quotas.title'));
@@ -1996,9 +2002,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     );
     chart.tabIndex = 0;
 
+    const bucketInputTokens = (bucket: UsageBucket): number =>
+      bucket.input + (tokensWithCache ? bucket.cacheRead + bucket.cacheWrite : 0);
+
     const peak = Math.max(
       1,
-      ...series.map((bucket) => bucket.input + bucket.cacheRead + bucket.cacheWrite + bucket.output),
+      ...series.map((bucket) => bucketInputTokens(bucket) + bucket.output),
     );
     const bars = el('div', 'bars');
     bars.setAttribute('role', 'presentation');
@@ -2006,8 +2015,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     const nextLabels: string[] = [];
 
     series.forEach((bucket, index) => {
-      const inTokens = bucket.input + bucket.cacheRead + bucket.cacheWrite;
-      const labelText = t('usage.barTitle', {
+      const inTokens = bucketInputTokens(bucket);
+      const labelText = t(tokensWithCache ? 'usage.barTitleWithCache' : 'usage.barTitle', {
         label: bucket.label,
         input: formatCompact(inTokens),
         output: formatCompact(bucket.output),
