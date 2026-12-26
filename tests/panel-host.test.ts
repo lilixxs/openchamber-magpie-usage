@@ -1780,10 +1780,10 @@ describe('font scale', () => {
     start(host);
     await tick();
 
-    expect(dom.document.documentElement.style.fontSize).toBe('21px');
+    expect(dom.document.documentElement.style.fontSize).toBe('131.25%');
     host.emitReady();
     await drain();
-    expect(dom.document.documentElement.style.fontSize).toBe('21px');
+    expect(dom.document.documentElement.style.fontSize).toBe('131.25%');
 
     await openSettings();
     expect(formInput('#settings-font-number').value).toBe('150');
@@ -1809,7 +1809,7 @@ describe('font scale', () => {
     start(host);
     await tick();
 
-    expect(dom.document.documentElement.style.fontSize).toBe('14px');
+    expect(dom.document.documentElement.style.fontSize).toBe('87.5%');
     await openSettings();
     const notices = settingsNoticesText();
     expect(notices).toContain('must be an integer from 50 to 200');
@@ -1826,9 +1826,45 @@ describe('font scale', () => {
     start(host);
     await tick();
 
-    expect(dom.document.documentElement.style.fontSize).toBe('14px');
+    expect(dom.document.documentElement.style.fontSize).toBe('87.5%');
     await openSettings();
     expect(formInput('#settings-font-number').value).toBe('100');
+  });
+
+  test('200% fontScale applies 175% relative root size and stylesheet allows 320px reflow', async () => {
+    const longHost = `https://${'very-long-gateway-hostname-segment'.repeat(3)}.example.test`;
+    const longKey = `provider:${'unspaced-card-key-segment'.repeat(3)}`;
+    const host = makeHost(
+      withConfig(
+        configReport({
+          baseUrl: longHost,
+          fontScale: 200,
+          cardOrder: [longKey],
+        }),
+      ),
+    );
+    start(host);
+    await tick();
+
+    expect(dom.document.documentElement.style.fontSize).toBe('175%');
+    host.emitReady();
+    await drain();
+    expect(dom.document.documentElement.style.fontSize).toBe('175%');
+
+    const css = await Bun.file(new URL('../panel/styles.css', import.meta.url)).text();
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      return match?.[1] ?? '';
+    };
+
+    expect(rule('html')).toContain('font-size: 87.5%;');
+    expect(rule('html')).not.toMatch(/font-size:\s*\d+px/);
+    expect(rule('.card-head')).toContain('flex-wrap: wrap;');
+    expect(rule('.stamp')).toContain('white-space: normal;');
+    expect(rule('.stamp')).toContain('overflow-wrap: anywhere;');
+    expect(rule('.quo-name')).toContain('white-space: normal;');
+    expect(rule('.quo-name')).toContain('overflow-wrap: anywhere;');
   });
 
   test('the font range and the number input stay in sync', async () => {
@@ -3406,7 +3442,7 @@ describe('settings save', () => {
 
     // The modal closed and the panel applied everything at once.
     expect(settingsLayer().hidden).toBe(true);
-    expect(dom.document.documentElement.style.fontSize).toBe('21px');
+    expect(dom.document.documentElement.style.fontSize).toBe('131.25%');
     expect(dom.document.documentElement.lang).toBe('zh-CN');
     expect(periodButton('today').textContent).toBe('今天');
     expect(settingsTrigger().getAttribute('aria-label')).toBe('设置，配置有效');

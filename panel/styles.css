@@ -1,12 +1,13 @@
 /* Colours come only from the host tokens that applyHostReady writes.
- * Type was authored at 12px. Each rem below is old px / 12; the 14px root
- * therefore renders the design at 14/12, which is the requested size increase. */
+ * Type was authored at 12px. Each rem below is old px / 12; the 87.5% root
+ * (14px at the 16px browser default) therefore renders the design at 14/12,
+ * which is the requested size increase while scaling with browser settings. */
 html {
   margin: 0;
   background: transparent;
   color: var(--oc-fg);
   /* Fallback before applyHostReady/applyFontScale; the panel overrides it inline. */
-  font-size: 14px;
+  font-size: 87.5%;
 }
 
 body {
@@ -46,6 +47,7 @@ body .oc-sdk-badge[data-tone] {
 
 .top {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: 8px;
 }
@@ -139,13 +141,15 @@ body .oc-sdk-badge[data-tone] {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
 .segmented {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
   min-width: 0;
   padding: 2px;
   border: 1px solid var(--oc-border);
@@ -216,6 +220,7 @@ body .oc-sdk-badge[data-tone] {
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
@@ -224,14 +229,13 @@ body .oc-sdk-badge[data-tone] {
 .stamp {
   color: var(--oc-muted);
   font: 0.7917rem/1.4 var(--oc-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .kpis {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
   gap: 6px;
 }
 
@@ -239,6 +243,7 @@ body .oc-sdk-badge[data-tone] {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
   padding: 6px 7px;
   border-radius: calc(var(--oc-radius) - 2px);
   background: color-mix(in srgb, var(--oc-fg) 4%, transparent);
@@ -281,6 +286,7 @@ body .oc-sdk-badge[data-tone] {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
 }
 
 .kpi-sub {
@@ -410,6 +416,7 @@ body .oc-sdk-badge[data-tone] {
 
 .stamp-slot {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
   min-width: 0;
@@ -510,9 +517,8 @@ body .oc-sdk-badge[data-tone] {
   min-width: 0;
   font-size: 1rem;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .quo-plan {
@@ -1644,6 +1650,7 @@ body .oc-sdk-badge[data-tone] {
   color: var(--oc-muted);
   font-size: 0.7917rem;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 /*

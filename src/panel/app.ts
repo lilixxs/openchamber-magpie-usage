@@ -434,7 +434,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const next = Math.min(MAX_FONT_SCALE, Math.max(MIN_FONT_SCALE, Math.round(safe)));
     const changed = next !== activeFontScale;
     activeFontScale = next;
-    document.documentElement.style.fontSize = `${(14 * next) / 100}px`;
+    document.documentElement.style.fontSize = `${(87.5 * next) / 100}%`;
     if (changed && state.usage) renderUsage();
   };
 
