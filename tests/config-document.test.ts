@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   inspectConfigDocument,
@@ -26,6 +29,7 @@ import {
   renderConfigTemplate,
   renderRebuiltConfig,
 } from '../src/service/config-template.ts';
+import { saveConfigForm } from '../src/service/config-write.ts';
 
 const fields = (text: string): string[] => parseConfigText(text).config.issues.map((issue) => issue.field);
 
@@ -919,6 +923,84 @@ describe('rebuild comment redaction', () => {
     expect(rebuilt).toContain('//   "baseUrl": "https://magpie.example.com",');
     const inspection = inspectConfigDocument(rebuilt);
     expect(inspection.state).toBe('ok');
+  });
+
+  test('redactApiKeysInText decodes Unicode-escaped double- and single-quoted apiKey names across comments, gaps, and truncated values', () => {
+    const secrets = [
+      'secret-unicode-prefix-1111',
+      'secret-unicode-upper-2222',
+      'secret-unicode-all-3333',
+      'secret-single-unicode-4444',
+      'secret-comment-line-5555',
+      'secret-double-comment-6666',
+      'secret-block-comment-7777',
+      'secret-gap-comment-8888',
+      'secret-escaped-backslash-9999',
+      'secret-truncated-eol-0000',
+      'secret-truncated-eof-aaaa',
+    ];
+    const damaged = [
+      '{',
+      `  "\\u0061piKey": "${secrets[0]}",`,
+      `  "api\\u004bey" /* comment */ : "${secrets[1]}",`,
+      `  "\\u0061\\u0070\\u0069\\u004B\\u0065\\u0079": "${secrets[2]}",`,
+      `  '\\u0061piKey': '${secrets[3]}',`,
+      `  // "\\u0061piKey": "${secrets[4]}",`,
+      `  // // "api\\u004bey": "${secrets[5]}",`,
+      `  /* "\\u0061piKey": "${secrets[6]}" */`,
+      `  "\\u0061piKey" /* "\\u0061piKey": "${secrets[7]}" */ : "${secrets[8]}\\\\",`,
+      `  "\\u0061piKey": "${secrets[9]}`,
+      `  "\\u0061piKey": null,`,
+      `  "\\u0061piKeyEnv": "MAGPIE_API_KEY",`,
+      `  "\\u006": "invalid-short-unicode-stays",`,
+      `  "\\uZZZZ": "invalid-hex-unicode-stays",`,
+      `  "\\u0061piKey": "${secrets[10]}`,
+    ].join('\n');
+
+    const redacted = redactApiKeysInText(damaged);
+    for (const leaked of secrets) {
+      expect(redacted).not.toContain(leaked);
+    }
+    expect(redacted).toContain('"\\u0061piKey": "[REDACTED]"');
+    expect(redacted).toContain(`'\\u0061piKey': '[REDACTED]'`);
+    expect(redacted).toContain('"\\u0061piKey": null,');
+    expect(redacted).toContain('"\\u0061piKeyEnv": "MAGPIE_API_KEY",');
+    expect(redacted).toContain('"\\u006": "invalid-short-unicode-stays",');
+    expect(redacted).toContain('"\\uZZZZ": "invalid-hex-unicode-stays",');
+  });
+
+  test('saveConfigForm rebuilds a damaged file with Unicode-escaped apiKey without leaking plaintext on disk', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'magpie-unicode-redact-'));
+    try {
+      const configPath = join(dir, 'config.jsonc');
+      const canary = 'inert-canary-key-999';
+      const damaged = [
+        '{',
+        `  "\\u0061piKey": "${canary}",`,
+        '  "baseUrl": "http://127.0.0.1:8787"',
+      ].join('\n');
+      writeFileSync(configPath, damaged, 'utf8');
+
+      const result = await saveConfigForm(configPath, {
+        baseUrl: 'http://127.0.0.1:8787',
+        apiKey: null,
+        apiKeyEnv: null,
+        refreshSeconds: 60,
+        fontScale: 100,
+        language: 'auto',
+        cardOrder: [],
+        providerIcons: { '~keys': 'magpie' },
+        lowQuotaThresholds: {},
+      });
+
+      expect(result.recovery).not.toBeNull();
+      const onDisk = readFileSync(configPath, 'utf8');
+      expect(onDisk).not.toContain(canary);
+      expect(onDisk).toContain('"[REDACTED]"');
+      expect(inspectConfigDocument(onDisk).state).toBe('ok');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
