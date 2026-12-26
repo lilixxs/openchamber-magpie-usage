@@ -758,6 +758,8 @@ export const bundleFromArchiveStream = async (
     resolveDone = resolve;
     rejectDone = reject;
   });
+  // Guard against unhandled rejection when reader.read() fails before `await donePromise`.
+  donePromise.catch(() => undefined);
 
   const abort = (error: Error): void => {
     if (!abortError) abortError = error;

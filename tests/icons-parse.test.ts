@@ -2367,7 +2367,7 @@ describe('sync engine: codeload snapshot fallback', () => {
     const oversizedEntrySize = MAX_TAR_ENTRY_BYTES + 1;
     const oversizedTar = new Uint8Array(512 + Math.ceil(oversizedEntrySize / 512) * 512);
     oversizedTar.set(
-      makeHeader('magpie-0000000000000000000000000000000000000000/huge.bin', oversizedEntrySize),
+      makeHeader('magpie-0000000000000000000000000000000000000000/internal/agent/huge.go', oversizedEntrySize),
       0,
     );
     expect(() => bundleFromArchive(new Uint8Array(gzipSync(oversizedTar))))
