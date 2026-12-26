@@ -1,5 +1,5 @@
 // src/service/server.ts
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash2, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
 // src/shared/magpie.ts
@@ -2825,6 +2825,7 @@ var parseCreateBody = (text) => {
     return [];
   return parseOrderArray(value.order, true);
 };
+var digestAuthHeader = (value) => createHash2("sha256").update(value, "utf8").digest();
 var createService = (options) => {
   const {
     port,
@@ -2836,6 +2837,12 @@ var createService = (options) => {
     now = Date.now,
     fetchImpl = fetch
   } = options;
+  const expectedAuthDigest = digestAuthHeader(`Bearer ${token}`);
+  const isAuthorized = (header) => {
+    if (typeof header !== "string" || header.length === 0)
+      return false;
+    return timingSafeEqual(digestAuthHeader(header), expectedAuthDigest);
+  };
   let server;
   let boundPort = port;
   let lastGoodCards = null;
@@ -3182,7 +3189,7 @@ var createService = (options) => {
       if (server)
         return;
       const next = createServer((request, response) => {
-        if (request.headers.authorization !== `Bearer ${token}`) {
+        if (!isAuthorized(request.headers.authorization)) {
           writeJson(response, 401, { error: "unauthorized" });
           return;
         }
