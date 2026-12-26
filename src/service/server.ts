@@ -8,6 +8,7 @@
 //   POST   /config/create              idempotent creation of the JSONC file
 //   POST   /config/order               merge `cardOrder`, or rebuild a damaged file
 //   POST   /config/save                write form values or validated raw text
+//   POST   /config/test                test gateway connection with saved or draft credentials
 //   GET    /v1/magpie/usage?period=    normalised usage summary
 //   GET    /v1/magpie/quotas[?kept=1]  normalised quota cards
 //   GET    /v1/magpie/quotas?refresh=1 a fresh read, throttled
@@ -21,14 +22,21 @@ import {
   decodeQuotas,
   decodeUsage,
   isPeriod,
+  normaliseBaseUrl,
+  parseApiKeyEnvValue,
+  parseApiKeyValue,
+  resolveEffectiveApiKey,
   validateConfigSettingsValues,
   type ConfigRawReport,
   type ConfigRecovery,
   type ConfigReport,
   type ConfigSettingsValues,
+  type ConnectionTestReport,
+  type ConnectionTestStatus,
   type Period,
   type QuotaCard,
   type QuotaReport,
+  type ResolvedApiKey,
   type ServiceConfig,
   type ServiceErrorBody,
   type ServiceErrorKind,
@@ -71,6 +79,8 @@ export type ServiceOptions = {
   now?: () => number;
   /** Test seam; defaults to the runtime `fetch`. */
   fetchImpl?: typeof fetch;
+  /** Test seam for environment variable resolution; defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
 };
 
 export type LocalService = {
@@ -211,6 +221,7 @@ export const createService = (options: ServiceOptions): LocalService => {
     beforeConfigPublish,
     now = Date.now,
     fetchImpl = fetch,
+    env = process.env,
   } = options;
 
   const expectedAuthDigest = digestAuthHeader(`Bearer ${token}`);
@@ -245,6 +256,9 @@ export const createService = (options: ServiceOptions): LocalService => {
 
   const loadConfig = async () => readConfig(configPath);
 
+  const resolveKey = (config: { apiKey: string | null; apiKeyEnv?: string | null }): ResolvedApiKey =>
+    resolveEffectiveApiKey(config, env);
+
   const callUpstream = (baseUrl: string, apiKey: string | null, path: string, query: Record<string, string>) =>
     requestUpstream({
       baseUrl,
@@ -263,36 +277,43 @@ export const createService = (options: ServiceOptions): LocalService => {
     endpoint,
   });
 
-  const buildConfigReport = (config: ServiceConfig, path: string): ConfigReport => ({
-    configPath: path,
-    baseUrl: config.baseUrl,
-    host: config.host,
-    loopback: config.loopback,
-    // Never the key itself, nor its length or a prefix of it.
-    apiKeyConfigured: config.apiKey !== null,
-    refreshSeconds: config.refreshSeconds,
-    fontScale: config.fontScale,
-    fontScaleInvalid: config.fontScaleInvalid,
-    cardOrder: config.cardOrder,
-    cardOrderInvalid: config.cardOrderInvalid,
-    language: config.language,
-    languageInvalid: config.languageInvalid,
-    providerIcons: config.providerIcons,
-    lowQuotaThresholds: config.lowQuotaThresholds,
-    recovery: recoveryNotice,
-    source: config.source,
-    present: config.present,
-    validity: config.validity,
-    issue: config.issue,
-    issues: config.issues,
-  });
+  const buildConfigReport = (config: ServiceConfig, path: string): ConfigReport => {
+    const resolved = resolveKey(config);
+    return {
+      configPath: path,
+      baseUrl: config.baseUrl,
+      host: config.host,
+      loopback: config.loopback,
+      // Never the key itself, nor its length or a prefix of it.
+      apiKeyConfigured: resolved.apiKey !== null,
+      apiKeyEnv: config.apiKeyEnv,
+      apiKeySource: resolved.source,
+      apiKeyEnvPresent: resolved.envPresent,
+      refreshSeconds: config.refreshSeconds,
+      fontScale: config.fontScale,
+      fontScaleInvalid: config.fontScaleInvalid,
+      cardOrder: config.cardOrder,
+      cardOrderInvalid: config.cardOrderInvalid,
+      language: config.language,
+      languageInvalid: config.languageInvalid,
+      providerIcons: config.providerIcons,
+      lowQuotaThresholds: config.lowQuotaThresholds,
+      recovery: recoveryNotice,
+      source: config.source,
+      present: config.present,
+      validity: config.validity,
+      issue: config.issue,
+      issues: config.issues,
+    };
+  };
 
   const fetchUsage = async (config: ServiceConfig, period: Period): Promise<SnapshotResult<UsageReport>> => {
-    const key = inFlightKeyFor(config.baseUrl, config.apiKey, period);
+    const resolved = resolveKey(config);
+    const key = inFlightKeyFor(config.baseUrl, resolved.apiKey, period);
     let pending = inFlightUsage.get(key);
     if (!pending) {
       const runUsageFetch = async (): Promise<SnapshotResult<UsageReport>> => {
-        const answer = await callUpstream(config.baseUrl, config.apiKey, '/v1/magpie/usage', { period });
+        const answer = await callUpstream(config.baseUrl, resolved.apiKey, '/v1/magpie/usage', { period });
         if (!answer.ok) {
           return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
         }
@@ -358,14 +379,15 @@ export const createService = (options: ServiceOptions): LocalService => {
     }
 
     const mode = quotaModeFor(kept, refresh);
-    const key = inFlightKeyFor(config.baseUrl, config.apiKey, mode);
+    const effectiveApiKey = resolveKey(config).apiKey;
+    const key = inFlightKeyFor(config.baseUrl, effectiveApiKey, mode);
     let pending = inFlightQuotas.get(key);
     if (!pending) {
       const generation = quotaCacheGeneration;
       const runQuotaFetch = async (): Promise<SnapshotResult<QuotaReport>> => {
         const answer = await callUpstream(
           config.baseUrl,
-          config.apiKey,
+          effectiveApiKey,
           '/v1/magpie/quotas',
           kept && !refresh ? { kept: '1' } : {},
         );
@@ -398,7 +420,7 @@ export const createService = (options: ServiceOptions): LocalService => {
             stale = true;
             asOf = lastGoodAt ?? current;
           } else {
-            const full = await callUpstream(config.baseUrl, config.apiKey, '/v1/magpie/quotas', {});
+            const full = await callUpstream(config.baseUrl, effectiveApiKey, '/v1/magpie/quotas', {});
             if (!full.ok) {
               return { ok: false, error: upstreamError(full.error, config.baseUrl) };
             }
@@ -479,6 +501,7 @@ export const createService = (options: ServiceOptions): LocalService => {
           values = {
             baseUrl: config.baseUrl,
             apiKey: config.apiKey,
+            apiKeyEnv: config.apiKeyEnv,
             refreshSeconds: config.refreshSeconds,
             fontScale: config.fontScale,
             cardOrder: config.cardOrder,
@@ -496,6 +519,7 @@ export const createService = (options: ServiceOptions): LocalService => {
           };
         }
 
+        const resolved = resolveKey(config);
         const report: ConfigRawReport = {
           configPath,
           present: true,
@@ -506,6 +530,8 @@ export const createService = (options: ServiceOptions): LocalService => {
           rawText: file.text,
           fromFile: true,
           revision: createHash('sha256').update(file.text, 'utf8').digest('hex'),
+          apiKeySource: resolved.source,
+          apiKeyEnvPresent: resolved.envPresent,
           values,
         };
         writeJson(response, 200, report);
@@ -526,6 +552,8 @@ export const createService = (options: ServiceOptions): LocalService => {
           rawText: renderConfigTemplate([]),
           fromFile: false,
           revision: null,
+          apiKeySource: 'none',
+          apiKeyEnvPresent: false,
           values: defaults,
         };
         writeJson(response, 200, report);
@@ -548,6 +576,8 @@ export const createService = (options: ServiceOptions): LocalService => {
         rawText: renderConfigTemplate([]),
         fromFile: false,
         revision: null,
+        apiKeySource: 'none',
+        apiKeyEnvPresent: false,
         values: defaults,
       };
       writeJson(response, 200, report);
@@ -648,6 +678,127 @@ export const createService = (options: ServiceOptions): LocalService => {
       return;
     }
 
+    if (pathname === '/config/test') {
+      let value: Record<string, unknown> = {};
+      if (body.text.trim() !== '') {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(body.text);
+        } catch {
+          parsed = undefined;
+        }
+        if (!isRecord(parsed)) {
+          fail(response, 'bad-request', { message: 'The test body must be a JSON object.' });
+          return;
+        }
+        value = parsed;
+      }
+
+      const { config: current } = await loadConfig();
+
+      let baseUrl = current.baseUrl;
+      if (value.baseUrl !== undefined) {
+        if (typeof value.baseUrl !== 'string') {
+          fail(response, 'bad-request', { message: 'baseUrl must be a string.' });
+          return;
+        }
+        const endpoint = normaliseBaseUrl(value.baseUrl);
+        if (!endpoint.ok) {
+          fail(response, 'bad-request', { message: endpoint.message });
+          return;
+        }
+        baseUrl = endpoint.baseUrl;
+      }
+
+      let apiKey = current.apiKey;
+      if (value.apiKey !== undefined) {
+        const parsedKey = parseApiKeyValue(value.apiKey);
+        if (!parsedKey.ok) {
+          fail(response, 'bad-request', { message: parsedKey.message });
+          return;
+        }
+        apiKey = parsedKey.value;
+      }
+
+      let apiKeyEnv = current.apiKeyEnv;
+      if (value.apiKeyEnv !== undefined) {
+        const parsedEnv = parseApiKeyEnvValue(value.apiKeyEnv);
+        if (!parsedEnv.ok) {
+          fail(response, 'bad-request', { message: parsedEnv.message });
+          return;
+        }
+        apiKeyEnv = parsedEnv.value;
+      }
+
+      const resolved = resolveKey({ apiKey, apiKeyEnv });
+      if (resolved.envMissing && resolved.apiKey === null) {
+        const report: ConnectionTestReport = {
+          ok: false,
+          status: 'env-missing',
+          endpoint: baseUrl,
+          keySource: 'none',
+          apiKeyEnv: resolved.envName,
+          envMissing: true,
+          message: `Environment variable ${resolved.envName} is not set or is empty.`,
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+
+      const answer = await callUpstream(baseUrl, resolved.apiKey, '/v1/magpie/usage', { period: 'today' });
+      if (!answer.ok) {
+        const status: ConnectionTestStatus =
+          answer.error.kind === 'upstream-unauthorized' || answer.error.kind === 'upstream-forbidden'
+            ? 'auth-failed'
+            : answer.error.kind === 'upstream-timeout'
+              ? 'timeout'
+              : answer.error.kind === 'upstream-network'
+                ? 'unreachable'
+                : 'upstream-error';
+        const report: ConnectionTestReport = {
+          ok: false,
+          status,
+          endpoint: baseUrl,
+          keySource: resolved.source,
+          apiKeyEnv: resolved.envName,
+          envMissing: resolved.envMissing,
+          ...(answer.error.status === undefined ? {} : { httpStatus: answer.error.status }),
+          errorKind: answer.error.kind,
+          message: answer.error.message,
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+
+      const decoded = decodeUsage(answer.value);
+      if (!decoded.ok) {
+        const report: ConnectionTestReport = {
+          ok: false,
+          status: 'upstream-error',
+          endpoint: baseUrl,
+          keySource: resolved.source,
+          apiKeyEnv: resolved.envName,
+          envMissing: resolved.envMissing,
+          errorKind: 'upstream-schema',
+          message: decoded.message,
+        };
+        writeJson(response, 200, report);
+        return;
+      }
+
+      const report: ConnectionTestReport = {
+        ok: true,
+        status: 'ok',
+        endpoint: baseUrl,
+        keySource: resolved.source,
+        apiKeyEnv: resolved.envName,
+        envMissing: resolved.envMissing,
+        message: 'Connected to the gateway.',
+      };
+      writeJson(response, 200, report);
+      return;
+    }
+
     if (pathname === '/config/save') {
       let value: unknown;
       try {
@@ -685,9 +836,10 @@ export const createService = (options: ServiceOptions): LocalService => {
           saved = await saveConfigForm(configPath, validated.value, { expectedText, expectedRevision, hooks });
           if (
             validated.value.baseUrl !== before.config.baseUrl ||
-            validated.value.apiKey !== before.config.apiKey
+            validated.value.apiKey !== before.config.apiKey ||
+            (validated.value.apiKeyEnv ?? null) !== before.config.apiKeyEnv
           ) {
-            // A different gateway or key: the cached cards belong to the old one.
+            // A different gateway or key config: the cached cards belong to the old one.
             invalidateQuotaCache();
           }
         } else if (value.mode === 'raw') {
@@ -704,7 +856,8 @@ export const createService = (options: ServiceOptions): LocalService => {
           saved = await saveConfigRaw(configPath, value.text, { expectedText, expectedRevision, hooks });
           if (
             validated.values.baseUrl !== before.config.baseUrl ||
-            validated.values.apiKey !== before.config.apiKey
+            validated.values.apiKey !== before.config.apiKey ||
+            (validated.values.apiKeyEnv ?? null) !== before.config.apiKeyEnv
           ) {
             invalidateQuotaCache();
           }
@@ -774,7 +927,8 @@ export const createService = (options: ServiceOptions): LocalService => {
           method === 'POST' &&
           (url.pathname === '/config/order' ||
             url.pathname === '/config/create' ||
-            url.pathname === '/config/save')
+            url.pathname === '/config/save' ||
+            url.pathname === '/config/test')
         ) {
           void handleConfigWrite(url.pathname, request, response).catch(() => {
             if (!response.headersSent) fail(response, 'internal');

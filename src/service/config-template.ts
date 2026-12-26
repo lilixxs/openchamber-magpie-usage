@@ -3,10 +3,7 @@
  * panel's explicit create button, and for rebuilding a structurally damaged
  * file. Existing valid files are never rewritten into this shape.
  */
-import type {
-  ConfigRecoveryResult,
-  ConfigRecoveryValues,
-} from '../shared/config-document.ts';
+import type { ConfigRecoveryResult } from '../shared/config-document.ts';
 import {
   DEFAULT_LOW_QUOTA_THRESHOLD,
   DEFAULT_LOW_QUOTA_THRESHOLDS,
@@ -17,6 +14,7 @@ import {
 export type TemplateValues = {
   baseUrl: string;
   apiKey: string | null;
+  apiKeyEnv?: string | null;
   refreshSeconds: number;
   fontScale: number;
   language: string;
@@ -27,6 +25,7 @@ export type TemplateValues = {
 export const TEMPLATE_DEFAULTS: TemplateValues = {
   baseUrl: 'http://127.0.0.1:3425',
   apiKey: null,
+  apiKeyEnv: null,
   refreshSeconds: 60,
   fontScale: 100,
   language: 'auto',
@@ -41,14 +40,18 @@ const orderBlock = (order: string[]): string =>
     .join('\n');
 
 /**
- * Eight active settings plus fixed bilingual comments. Examples are comments,
- * so a fictional key or order can never become an active value.
+ * Active settings plus fixed bilingual comments. Examples are comments,
+ * so a fictional key, env name, or order can never become an active value.
  */
 export const renderConfigTemplate = (
   order: string[] = [],
   values: TemplateValues = TEMPLATE_DEFAULTS,
 ): string => {
   const key = values.apiKey === null ? 'null' : JSON.stringify(values.apiKey);
+  const keyEnv =
+    values.apiKeyEnv === undefined || values.apiKeyEnv === null
+      ? 'null'
+      : JSON.stringify(values.apiKeyEnv);
   return [
     '{',
     '  // baseUrl: absolute http(s) URL of the magpie gateway. Plain http is accepted only for a loopback host.',
@@ -59,6 +62,11 @@ export const renderConfigTemplate = (
     '  // apiKey：网关密钥。仅由本地服务发往网关，可在面板设置弹窗中查看与编辑。',
     '  // Example / 示例: "apiKey": "replace-with-your-gateway-key"',
     `  "apiKey": ${key},`,
+    '',
+    '  // apiKeyEnv: environment variable name holding the gateway key. Checked first; falls back to apiKey when unset or empty.',
+    '  // apiKeyEnv：存放网关密钥的环境变量名。优先读取；当环境变量未设置或为空时，自动回退使用 apiKey。',
+    '  // Example / 示例: "apiKeyEnv": "MAGPIE_API_KEY"',
+    `  "apiKeyEnv": ${keyEnv},`,
     '',
     '  // refreshSeconds: integer from 5 to 3600.',
     '  // refreshSeconds：5 到 3600 的整数。',
@@ -96,6 +104,27 @@ export const renderConfigTemplate = (
   ].join('\n');
 };
 
+const API_KEY_GAP = `(?:[ \\t\\r\\n]+|\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)*`;
+const DOUBLE_QUOTED_API_KEY = new RegExp(
+  `(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|(?=\\r|\\n|$))`,
+  'g',
+);
+const SINGLE_QUOTED_API_KEY = new RegExp(
+  `(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})'(?:[^'\\\\\\r\\n]|\\\\.)*(?:'|(?=\\r|\\n|$))`,
+  'g',
+);
+
+/**
+ * Redacts plaintext string values of `apiKey` properties before appending old
+ * config text as comments during a structural rebuild. Covers complete strings,
+ * escaped quotes, truncated strings at EOL/EOF, duplicates, nested keys, and
+ * previously commented rebuild lines, while leaving `null` and `apiKeyEnv` intact.
+ */
+export const redactApiKeysInText = (text: string): string =>
+  text
+    .replace(DOUBLE_QUOTED_API_KEY, '$1"[REDACTED]"')
+    .replace(SINGLE_QUOTED_API_KEY, "$1'[REDACTED]'");
+
 /**
  * Every line of the old text becomes a line comment. Line comments are used
  * instead of a block comment because the old text may itself contain a block
@@ -109,17 +138,18 @@ export const commentPreviousText = (text: string): string => {
 
 /**
  * A rebuilt file starts with the full template and the submitted order, then
- * keeps the previous text as comments. No separate `.bak` file is created.
+ * keeps the previous text as comments with plaintext `apiKey` values redacted.
+ * No separate `.bak` file is created.
  */
 export const renderRebuiltConfig = (
   previousText: string,
   order: string[],
-  values: ConfigRecoveryValues,
+  values: TemplateValues,
   at: string,
 ): string => {
   const active = renderConfigTemplate(order, values);
   const marker = [
-    '// --- Previous config text, kept as comments / 旧配置原文（保留为注释）---',
+    '// --- Previous config text, kept as comments (apiKey redacted) / 旧配置原文（保留为注释，apiKey 已脱敏）---',
     `// Rebuilt on ${at} after a syntax, duplicate-key, or root-shape error.`,
     `// 因语法、重复键或根结构错误，已于 ${at} 重建。`,
     '// The active settings above are the template defaults plus any field that could be',
@@ -128,7 +158,7 @@ export const renderRebuiltConfig = (
     '',
   ].join('\n');
 
-  return `${active}\n${marker}${commentPreviousText(previousText)}\n`;
+  return `${active}\n${marker}${commentPreviousText(redactApiKeysInText(previousText))}\n`;
 };
 
 /** Builds the safe report kept in service memory. It never contains the text or key. */

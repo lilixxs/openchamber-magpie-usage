@@ -18,6 +18,7 @@ import {
   DEFAULT_FONT_SCALE,
   DEFAULT_LOW_QUOTA_THRESHOLD,
   DEFAULT_REFRESH_SECONDS,
+  MAX_API_KEY_ENV_LENGTH,
   MAX_CARD_ORDER,
   MAX_FONT_SCALE,
   MIN_FONT_SCALE,
@@ -31,9 +32,11 @@ import {
   cardOrderKeys,
   isLoopbackHostname,
   normaliseBaseUrl,
+  parseApiKeyEnvValue,
   parseCardOrder,
   parseLowQuotaThresholds,
   parseProviderIcons,
+  resolveEffectiveApiKey,
   validateConfigSettingsValues,
   type QuotaCard,
 } from '../src/shared/magpie.ts';
@@ -517,6 +520,7 @@ describe('validateConfigSettingsValues', () => {
     expect(result.value).toEqual({
       baseUrl: 'https://magpie.example.com',
       apiKey: 'sk-live-key',
+      apiKeyEnv: null,
       refreshSeconds: 90,
       fontScale: 150,
       cardOrder: ['a|b|', 'c|d|'],
@@ -903,5 +907,135 @@ describe('readConfig stat cache', () => {
     const miss0 = await readConfig(paths[0]!);
     expect(miss0.config).not.toBe(first0.config);
     expect(miss0.config).toEqual(first0.config);
+  });
+});
+
+describe('apiKeyEnv parsing, validation, and fallback resolution', () => {
+  test('parseApiKeyEnvValue accepts null, undefined, and valid POSIX env names', () => {
+    expect(parseApiKeyEnvValue(null)).toEqual({ ok: true, value: null });
+    expect(parseApiKeyEnvValue(undefined)).toEqual({ ok: true, value: null });
+    expect(parseApiKeyEnvValue('MAGPIE_API_KEY')).toEqual({ ok: true, value: 'MAGPIE_API_KEY' });
+    expect(parseApiKeyEnvValue('  _MAGPIE_KEY_2  ')).toEqual({ ok: true, value: '_MAGPIE_KEY_2' });
+    const atLimit = 'A' + 'B'.repeat(MAX_API_KEY_ENV_LENGTH - 1);
+    expect(parseApiKeyEnvValue(atLimit)).toEqual({ ok: true, value: atLimit });
+  });
+
+  test('parseApiKeyEnvValue rejects empty, non-string, oversized, or non-POSIX names', () => {
+    for (const bad of ['', '   ', '1STARTS_WITH_DIGIT', 'HAS-DASH', '$MAGPIE', 'A=B', 'A B', 'A\nB', 42, true, {}]) {
+      expect(parseApiKeyEnvValue(bad).ok).toBe(false);
+    }
+    expect(parseApiKeyEnvValue('A'.repeat(MAX_API_KEY_ENV_LENGTH + 1)).ok).toBe(false);
+  });
+
+  test('parseConfigText and validateConfigSettingsValues accept valid apiKeyEnv and reject invalid ones', () => {
+    const valid = parseConfigText(JSON.stringify({ baseUrl: 'https://magpie.example.com', apiKeyEnv: 'MAGPIE_API_KEY' }));
+    expect(valid.config.issue).toBeNull();
+    expect(valid.config.apiKeyEnv).toBe('MAGPIE_API_KEY');
+
+    const invalid = parseConfigText(JSON.stringify({ baseUrl: 'https://magpie.example.com', apiKeyEnv: 'BAD-NAME' }));
+    expect(invalid.config.issue?.kind).toBe('invalid');
+    expect(invalid.config.issues.some((i) => i.field === 'apiKeyEnv')).toBe(true);
+    expect(invalid.config.apiKeyEnv).toBeNull();
+
+    const settingsOk = validateConfigSettingsValues({
+      baseUrl: 'https://magpie.example.com',
+      apiKey: null,
+      apiKeyEnv: '  MAGPIE_TOKEN  ',
+      refreshSeconds: 60,
+      fontScale: 100,
+      language: 'auto',
+    });
+    expect(settingsOk.ok).toBe(true);
+    if (settingsOk.ok) expect(settingsOk.value.apiKeyEnv).toBe('MAGPIE_TOKEN');
+
+    const settingsBad = validateConfigSettingsValues({
+      baseUrl: 'https://magpie.example.com',
+      apiKey: null,
+      apiKeyEnv: '123_BAD',
+      refreshSeconds: 60,
+      fontScale: 100,
+      language: 'auto',
+    });
+    expect(settingsBad.ok).toBe(false);
+  });
+
+  test('resolveEffectiveApiKey prioritises apiKeyEnv over apiKey and falls back when unset or empty', () => {
+    // 1. Both set and env present -> env wins, trimmed.
+    expect(
+      resolveEffectiveApiKey(
+        { apiKey: 'config-key', apiKeyEnv: 'MAGPIE_API_KEY' },
+        { MAGPIE_API_KEY: '  env-key-123  ' },
+      ),
+    ).toEqual({
+      apiKey: 'env-key-123',
+      source: 'env',
+      envName: 'MAGPIE_API_KEY',
+      envPresent: true,
+      envMissing: false,
+    });
+
+    // 2. apiKeyEnv unset, apiKey present -> falls back to config.
+    expect(
+      resolveEffectiveApiKey({ apiKey: 'config-key', apiKeyEnv: 'MAGPIE_API_KEY' }, {}),
+    ).toEqual({
+      apiKey: 'config-key',
+      source: 'config',
+      envName: 'MAGPIE_API_KEY',
+      envPresent: false,
+      envMissing: true,
+    });
+
+    // 3. apiKeyEnv empty/whitespace-only, apiKey present -> falls back to config.
+    expect(
+      resolveEffectiveApiKey({ apiKey: 'config-key', apiKeyEnv: 'MAGPIE_API_KEY' }, { MAGPIE_API_KEY: '   \t ' }),
+    ).toEqual({
+      apiKey: 'config-key',
+      source: 'config',
+      envName: 'MAGPIE_API_KEY',
+      envPresent: false,
+      envMissing: true,
+    });
+
+    // 4. apiKeyEnv contains internal whitespace/control chars -> unusable, falls back to config.
+    expect(
+      resolveEffectiveApiKey({ apiKey: 'config-key', apiKeyEnv: 'MAGPIE_API_KEY' }, { MAGPIE_API_KEY: 'bad\nkey' }),
+    ).toEqual({
+      apiKey: 'config-key',
+      source: 'config',
+      envName: 'MAGPIE_API_KEY',
+      envPresent: false,
+      envMissing: true,
+    });
+
+    // 5. apiKeyEnv unset and apiKey null -> none.
+    expect(
+      resolveEffectiveApiKey({ apiKey: null, apiKeyEnv: 'MAGPIE_API_KEY' }, {}),
+    ).toEqual({
+      apiKey: null,
+      source: 'none',
+      envName: 'MAGPIE_API_KEY',
+      envPresent: false,
+      envMissing: true,
+    });
+
+    // 6. Only apiKey set -> config without fallback flag.
+    expect(
+      resolveEffectiveApiKey({ apiKey: 'config-key', apiKeyEnv: null }, { MAGPIE_API_KEY: 'unused' }),
+    ).toEqual({
+      apiKey: 'config-key',
+      source: 'config',
+      envName: null,
+      envPresent: false,
+      envMissing: false,
+    });
+
+    // 7. Neither set -> none.
+    expect(resolveEffectiveApiKey({ apiKey: null, apiKeyEnv: null }, {})).toEqual({
+      apiKey: null,
+      source: 'none',
+      envName: null,
+      envPresent: false,
+      envMissing: false,
+    });
   });
 });

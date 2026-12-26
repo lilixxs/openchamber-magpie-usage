@@ -9,7 +9,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { usagePayload } from './fixtures.ts';
-import { call, makeTempDir, startGateway, startService, stopAll, writeConfig, type TempDir } from './harness.ts';
+import { call, makeTempDir, post, startGateway, startService, stopAll, writeConfig, type TempDir } from './harness.ts';
 
 const root = join(import.meta.dir, '..');
 const SENTINEL = 'sk-LEAK-CANARY-4f7a19c2e5';
@@ -135,5 +135,34 @@ describe('the API key stays inside the service process, out of /config, /v1/magp
     // The header is built from the config at request time; a literal key would
     // have to appear here as a quoted string.
     expect(/Bearer\s+sk-/.test(text)).toBe(false);
+  });
+
+  test('an env-sourced API key never leaks into /config, /config/raw, /config/test, /v1/magpie/*, or logs', async () => {
+    const ENV_SENTINEL = 'env-canary-secret-9e8d7c6b5a';
+    let status = 200;
+    const gateway = await startGateway(() => ({
+      status,
+      body: status === 200 ? JSON.stringify(usagePayload) : JSON.stringify({ error: 'unauthorized' }),
+    }));
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url, apiKeyEnv: 'MAGPIE_SECRET_CANARY' });
+    const service = await startService({ configPath, env: { MAGPIE_SECRET_CANARY: ENV_SENTINEL } });
+
+    for (const path of ['/config', '/config/raw', '/v1/magpie/usage?period=today', '/v1/magpie/quotas?kept=1', '/v1/magpie/snapshot?period=today&kept=1']) {
+      const answer = await call(service.url, path);
+      expect(answer.body.includes(ENV_SENTINEL)).toBe(false);
+    }
+
+    const testOk = await post(service.url, '/config/test', {});
+    expect(testOk.status).toBe(200);
+    expect(testOk.body.includes(ENV_SENTINEL)).toBe(false);
+    expect(gateway.requests[0]?.authorization).toBe(`Bearer ${ENV_SENTINEL}`);
+
+    status = 401;
+    const testFail = await post(service.url, '/config/test', { apiKeyEnv: 'MAGPIE_SECRET_CANARY' });
+    expect(testFail.status).toBe(200);
+    expect(testFail.body.includes(ENV_SENTINEL)).toBe(false);
+    expect(captured.join('\n').includes(ENV_SENTINEL)).toBe(false);
+
+    await gateway.close();
   });
 });
