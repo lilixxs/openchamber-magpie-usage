@@ -153,6 +153,8 @@ export type PanelOptions = {
   host: HostClient;
   /** The element the panel builds itself into. */
   root: HTMLElement;
+  /** Optional extra locale bundles (used by tests to mount fixture locales such as `ar`). */
+  extraLocales?: Readonly<Record<string, Messages>>;
 };
 
 export type PanelHandle = {
@@ -164,7 +166,7 @@ export type PanelHandle = {
  * Builds the panel and starts its first cycle. Called once by the entry after
  * `connectHost`; tests call it with a fake host and their own root.
  */
-export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
+export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHandle => {
   let disposed = false;
 
   /**
@@ -666,13 +668,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const MESSAGES: Record<string, Messages> = {
     en,
     'zh-CN': zhCN as Messages,
+    ...extraLocales,
   };
 
   const messagesFor = (code: string): Messages | null => MESSAGES[code] ?? null;
 
   /** Test locales (for example the Arabic RTL fixture) are never offered at runtime. */
   const localeCodes = (): string[] =>
-    registry?.filter((entry) => !entry.test).map((entry) => entry.code) ?? [];
+    registry
+      ?.filter((entry) => !entry.test || Object.hasOwn(extraLocales ?? {}, entry.code))
+      .map((entry) => entry.code) ?? [];
 
   const localizedDuration = (ms: number): string => {
     const { days, hours, minutes, seconds } = durationParts(ms);
@@ -2403,7 +2408,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       node.dataset.open = next ? 'true' : 'false';
       body.hidden = !next;
       summary.setAttribute('aria-expanded', next ? 'true' : 'false');
-      chevron.textContent = next ? '▾' : '▸';
+      chevron.textContent = next ? '▾' : activeDir === 'rtl' ? '◂' : '▸';
     };
     applyOpen(open);
 
@@ -2836,7 +2841,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   type CycleMode = 'auto' | 'manual' | 'period' | 'save-config' | 'save-snapshot';
   let activeCycle: Promise<boolean> | null = null;
 
-  const cycle = async (mode: CycleMode): Promise<boolean> => {
+  const cycle = async (
+    mode: CycleMode,
+    options?: { rerenderQuotas?: boolean },
+  ): Promise<boolean> => {
     if (disposed) return false;
     if (mode === 'auto' && rateLimitUntil !== null && Date.now() < rateLimitUntil) {
       return false;
@@ -2859,7 +2867,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         }
         if (mode === 'save-config') {
           const ok = await loadConfig();
-          if (!disposed && state.quotas) renderQuotas();
+          if (!disposed && state.quotas && options?.rerenderQuotas !== false) renderQuotas();
           return ok;
         }
         if (mode === 'save-snapshot') {
@@ -4812,6 +4820,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
   };
 
+  const setSettingsBusy = (busy: boolean): void => {
+    for (const control of [settingsModal, saveButton, cancelButton, settingsClose]) {
+      if (busy) control.dataset.busy = 'true';
+      else delete control.dataset.busy;
+    }
+  };
+
   const renderSettingsControls = (): void => {
     const blocked =
       settingsLoading ||
@@ -4838,6 +4853,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       ? t('settings.test.busy')
       : t('settings.test.button');
     saveButton.textContent = settingsSaving ? t('settings.save.busy') : t('settings.save');
+    setSettingsBusy(busy);
     settingsModal.setAttribute('aria-busy', blocked || busy ? 'true' : 'false');
     renderOrderList();
     updateApiKeyIndicator();
@@ -4945,6 +4961,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsLoading = false;
     settingsOpen = false;
     settingsLayer.hidden = true;
+    setSettingsBusy(false);
     for (const node of [header, main, footer]) {
       node.removeAttribute('inert');
       (node as HTMLElement & { inert?: boolean }).inert = false;
@@ -5187,7 +5204,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       state.quotasError = null;
       rateLimitUntil = null;
     }
-    const refreshOk = await cycle(needsDataRefresh ? 'save-snapshot' : 'save-config');
+    const refreshOk = await cycle(
+      needsDataRefresh ? 'save-snapshot' : 'save-config',
+      { rerenderQuotas: orderChanged },
+    );
     if (disposed) return;
     showToast(t(refreshOk ? 'settings.saved' : 'settings.savedRefreshFailed', { scale, seconds }));
   };

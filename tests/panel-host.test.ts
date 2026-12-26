@@ -16,6 +16,7 @@ import type {
 } from '@openchamber/sdk';
 
 import { effectiveRefreshSeconds, mountPanel, type PanelHandle } from '../src/panel/app.ts';
+import ar from '../panel/locales/ar.json';
 import {
   cardOrderKeys,
   type ConfigRawReport,
@@ -5685,7 +5686,7 @@ describe('quota render signature skip and deferred config DOM refresh', () => {
       expect(queriedSelectors).not.toContain('.quo-logo');
       expect(queriedSelectors).not.toContain('.quo-card');
       expect(queriedSelectors).not.toContain('.q-win');
-      expect(text(quotaListEl.parentElement?.querySelector('.stamp:not(.stamp-error)') ?? null)).toContain('throttled');
+      expect(text(quotaListEl.parentElement?.querySelector('.stamp:not(.stamp-error):not(.stamp-stale)') ?? null)).toContain('throttled');
     } finally {
       timer.restore();
     }
@@ -5902,14 +5903,15 @@ describe('quota render signature skip and deferred config DOM refresh', () => {
       expect(dom.document.documentElement.lang).toBe('zh-CN');
       expect(text(root.querySelector('.q-win-low'))).toBe('低配额');
 
-      // 6. Error -> recovery with identical payload rebuilds cards
+      // 6. Error -> recovery preserves stale cards and clears stale indicator on recovery
       failQuotas = true;
       await timer.trigger();
-      expect(root.querySelector('.quo-card.quo-error')).not.toBeNull();
+      expect(root.querySelector<HTMLElement>('.quota-head-actions .stamp-stale')?.hidden).toBe(false);
+      expect(cardKeys()).toEqual([secondKey!, firstKey!]);
 
       failQuotas = false;
       await timer.trigger();
-      expect(root.querySelector('.quo-card.quo-error')).toBeNull();
+      expect(root.querySelector<HTMLElement>('.quota-head-actions .stamp-stale')?.hidden).toBe(true);
       expect(cardKeys()).toEqual([secondKey!, firstKey!]);
     } finally {
       Date.now = originalNow;
@@ -6832,7 +6834,7 @@ describe('stale-while-error, aggregated health, inline recovery, and rate-limit 
 
     expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
     expect(banner().hidden).toBe(false);
-    expect(text(bannerText())).toBe('The local service answered /config with an unexpected shape.');
+    expect(text(bannerText())).toBe('The local service returned configuration data in an unexpected format.');
     expect(text(badge())).toBe('degraded');
     expect(badge().getAttribute('data-tone')).toBe('warning');
   });
@@ -7264,3 +7266,230 @@ describe('panel skeletons, affordances, chart polish, and throttle countdown', (
   }
 });
 
+describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direction', () => {
+  test('mirrors collapsed quota card chevron in RTL (ar) and updates on locale switch', async () => {
+    const host = makeHost(servingConfig(configReport({ language: 'auto' })));
+    const mounted = mountPanel({ host: host.client, root, extraLocales: { ar } });
+    handle = mounted;
+    host.emitReady({ locale: 'en' });
+    await drain();
+
+    // Default LTR: first two cards open ('▾'), third card collapsed ('▸').
+    expect(dom.document.documentElement.dir).toBe('ltr');
+    const chevrons = (): string[] =>
+      [...root.querySelectorAll<HTMLElement>('.quo-chev')].map((node) => node.textContent ?? '');
+    expect(chevrons()[0]).toBe('▾');
+    expect(chevrons()[2]).toBe('▸');
+
+    // Toggle first card closed in LTR -> '▸'.
+    summary(0).click();
+    expect(chevrons()[0]).toBe('▸');
+
+    // Switch host locale to Arabic RTL -> collapsed cards mirror to '◂', expanded stays '▾'.
+    host.emitReady({ locale: 'ar' });
+    await drain();
+
+    expect(dom.document.documentElement.lang).toBe('ar');
+    expect(dom.document.documentElement.dir).toBe('rtl');
+    expect(chevrons()[0]).toBe('◂');
+    expect(chevrons()[1]).toBe('▾');
+    expect(chevrons()[2]).toBe('◂');
+
+    // Clicking a collapsed card in RTL opens to '▾' and clicking again closes to '◂'.
+    summary(2).click();
+    expect(chevrons()[2]).toBe('▾');
+    summary(2).click();
+    expect(chevrons()[2]).toBe('◂');
+  });
+
+  test('blocked disabled states omit data-busy while save and create operations set data-busy', async () => {
+    const resetRoot = (mounted: PanelHandle): void => {
+      mounted.dispose();
+      handle = null;
+      root.innerHTML = '';
+    };
+
+    // 1. Unreadable config: save is disabled (blocked), not busy.
+    const unreadableHost = makeHost(
+      servingConfig(
+        configReport({
+          validity: 'unreadable',
+          issue: { kind: 'unreadable', message: 'EACCES: permission denied' },
+        }),
+      ),
+    );
+    const unreadablePanel = start(unreadableHost);
+    await drain();
+    await openSettings();
+
+    const modal = (): HTMLElement => root.querySelector('.settings-modal') as HTMLElement;
+    const saveBtn = (): HTMLButtonElement => root.querySelector('.settings-action-primary') as HTMLButtonElement;
+    const cancelBtn = (): HTMLButtonElement => root.querySelector('.settings-action-cancel') as HTMLButtonElement;
+    const closeBtn = (): HTMLButtonElement => root.querySelector('.settings-close') as HTMLButtonElement;
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(saveBtn().dataset.busy).toBeUndefined();
+    expect(modal().dataset.busy).toBeUndefined();
+    expect(closeBtn().disabled).toBe(false);
+    expect(closeBtn().dataset.busy).toBeUndefined();
+
+    resetRoot(unreadablePanel);
+
+    // 2. Load failure (/config/raw fails): save is disabled (blocked), not busy.
+    const loadFailHost = makeHost((request) => {
+      if (request.path === '/config/raw') {
+        return { status: 500, body: JSON.stringify({ error: { kind: 'internal', message: 'boom' } }) };
+      }
+      return respondOk(request);
+    });
+    const loadFailPanel = start(loadFailHost);
+    await drain();
+    await openSettings();
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(saveBtn().dataset.busy).toBeUndefined();
+    expect(modal().dataset.busy).toBeUndefined();
+
+    resetRoot(loadFailPanel);
+
+    // 3. In-flight save sets data-busy="true" on modal, save, cancel, and close; clears when done.
+    let releaseSave: (() => void) | null = null;
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const saveHost = makeHost(async (request) => {
+      if (request.method === 'POST' && request.path === '/config/save') {
+        await saveGate;
+        return json(rawReport(configReport()));
+      }
+      return respondOk(request);
+    });
+    const savePanel = start(saveHost);
+    await drain();
+    await openSettings();
+
+    setAndFire(formInput('#settings-base-url'), 'http://127.0.0.1:4567');
+    await tick();
+    saveBtn().click();
+    await tick();
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(cancelBtn().disabled).toBe(true);
+    expect(closeBtn().disabled).toBe(true);
+    expect(modal().dataset.busy).toBe('true');
+    expect(saveBtn().dataset.busy).toBe('true');
+    expect(cancelBtn().dataset.busy).toBe('true');
+    expect(closeBtn().dataset.busy).toBe('true');
+
+    releaseSave!();
+    await drain();
+    expect(modal().dataset.busy).toBeUndefined();
+    expect(saveBtn().dataset.busy).toBeUndefined();
+
+    resetRoot(savePanel);
+
+    // 4. In-flight config creation (/config/create) sets data-busy="true"; clears when done.
+    let releaseCreate: (() => void) | null = null;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const missing = configReport({ validity: 'missing' });
+    const createHost = makeHost(async (request) => {
+      if (request.path === '/config') return json(missing);
+      if (request.path === '/config/raw') return json(rawReport(missing));
+      if (request.method === 'POST' && request.path === '/config/create') {
+        await createGate;
+        return json({ created: true, path: missing.configPath });
+      }
+      return respondOk(request);
+    });
+    // Mark first-open init as already done so manual Create button is shown in the modal.
+    createHost.state.storage.values.set('openchamber-magpie-usage:init:v1', true);
+    start(createHost);
+    await drain();
+    await openSettings();
+
+    const createBtn = buttonWith('Create config file');
+    expect(createBtn).toBeDefined();
+    createBtn!.click();
+    await tick();
+    const confirmBtn = buttonWith('Create');
+    expect(confirmBtn).toBeDefined();
+    confirmBtn!.click();
+    await tick();
+
+    expect(saveBtn().disabled).toBe(true);
+    expect(cancelBtn().disabled).toBe(true);
+    expect(closeBtn().disabled).toBe(true);
+    expect(modal().dataset.busy).toBe('true');
+    expect(saveBtn().dataset.busy).toBe('true');
+    expect(cancelBtn().dataset.busy).toBe('true');
+    expect(closeBtn().dataset.busy).toBe('true');
+
+    releaseCreate!();
+    await drain();
+    expect(modal().dataset.busy).toBeUndefined();
+    expect(saveBtn().dataset.busy).toBeUndefined();
+    expect(closeBtn().dataset.busy).toBeUndefined();
+  });
+
+  test('panel/styles.css defines dark shadows/scrim, focus-visible rings, busy cursors, rem alignment, and RTL logical properties', async () => {
+    const css = await Bun.file(new URL('../panel/styles.css', import.meta.url)).text();
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      return match?.[1] ?? '';
+    };
+
+    // Dark shadows & scrim: no var(--oc-fg) shadows, no var(--oc-bg) backdrop scrim.
+    const rootVars = rule(':root');
+    expect(rootVars).toContain('--oc-panel-scrim: color-mix(in srgb, black');
+    expect(rootVars).toContain('--oc-panel-shadow-drag:');
+    expect(rootVars).toContain('--oc-panel-shadow-modal:');
+    expect(rootVars).toContain('--oc-panel-shadow-segment:');
+    expect(rootVars).toContain('--oc-panel-shadow-toast:');
+    expect(rule('.settings-layer')).toContain('background: var(--oc-panel-scrim);');
+    expect(rule('.settings-layer')).not.toContain('var(--oc-bg)');
+    expect(rule(".quo-card[data-dragging='true']")).toContain('box-shadow: var(--oc-panel-shadow-drag);');
+    expect(rule('.settings-modal')).toContain('box-shadow: var(--oc-panel-shadow-modal);');
+    expect(rule(".segment[aria-selected='true']")).toContain('box-shadow: var(--oc-panel-shadow-segment);');
+    expect(rule('.panel-toast')).toContain('box-shadow: var(--oc-panel-shadow-toast);');
+
+    // Focus-visible rings on form controls, range, raw editor, and settings close.
+    for (const selector of [
+      '.settings-close:focus-visible',
+      '.text-input:focus-visible,\n.number-input:focus-visible,\n.select-input:focus-visible,\n.mapping-input:focus-visible',
+      '.font-range:focus-visible',
+      '.raw-editor:focus-visible',
+    ]) {
+      const body = rule(selector);
+      expect(body).toContain('outline: 2px solid var(--oc-focus);');
+      expect(body).toContain('outline-offset: 1px;');
+    }
+
+    // Disabled vs busy cursors.
+    expect(rule('.settings-close:disabled')).toContain('cursor: not-allowed;');
+    expect(rule(".settings-close:disabled[data-busy='true']")).toContain('cursor: progress;');
+    expect(rule('.settings-action:disabled')).toContain('cursor: not-allowed;');
+    expect(rule(".settings-action:disabled[data-busy='true']")).toContain('cursor: progress;');
+
+    // Square rem icon preview and rem input min-height.
+    const inputs = rule('.text-input,\n.number-input,\n.select-input,\n.mapping-input');
+    expect(inputs).toContain('min-height: 2.2857rem;');
+    expect(inputs).not.toContain('min-height: 32px');
+    const preview = rule('.icon-preview');
+    expect(preview).toContain('width: 2.2857rem;');
+    expect(preview).toContain('height: 2.2857rem;');
+
+    // RTL logical directional properties.
+    expect(rule('.kpi-pick')).toContain('text-align: start;');
+    expect(rule('.kpi-pick')).not.toContain('text-align: left;');
+    expect(rule('.bar-label-start')).toContain('inset-inline-start: 0;');
+    expect(rule('.bar-label-start')).not.toContain('left: 0;');
+    expect(rule('.bar-label-end')).toContain('inset-inline-end: 0;');
+    expect(rule('.bar-label-end')).not.toContain('right: 0;');
+    expect(rule('.settings-close')).toContain('margin-block: -4px 0;');
+    expect(rule('.settings-close')).toContain('margin-inline: 0 -4px;');
+    expect(rule('.settings-close')).not.toContain('margin: -4px -4px 0 0;');
+  });
+});
