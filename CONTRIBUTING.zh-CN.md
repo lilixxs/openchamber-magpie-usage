@@ -12,7 +12,7 @@
 - OpenChamber 2.5.0 或更高版本。
 - 本仓库的检出。没有开发服务器或监听模式。上游图标自动发版链路见[安装、版本、CI](#安装版本ci)。
 - Bun 只用于构建已提交的产物：OpenChamber 不编译 TypeScript，安装时只读取磁盘上的 `panel/main.js` 与 `service/main.js`。
-- Node 22+ 必须在 `PATH` 上（本地测试前置）：`tests/service-bundle.test.ts` 用真实 Node 启动磁盘上的 `service/main.js`，找不到 Node 时该测试直接失败而不是跳过。CI 用 `actions/setup-node@v4` 提供 Node 22。宿主安装不需要系统级 Node——服务由宿主 runtime 启动；Bun 只是构建/测试工具，源码级服务测试仍在 Bun 下运行。
+- Node 22+ 必须在 `PATH` 上（本地测试前置）：`tests/service-bundle.test.ts` 用真实 Node 启动磁盘上的 `service/main.js`，找不到 Node 时该测试直接失败而不是跳过。CI 用 `actions/setup-node@v7` 提供 Node 22。宿主安装不需要系统级 Node——服务由宿主 runtime 启动；Bun 只是构建/测试工具，源码级服务测试仍在 Bun 下运行。
 
 ```bash
 bun install
@@ -225,7 +225,7 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 - `tools/icons/release.ts`（`bun run icons:release`）驱动上游图标更新路径。它先快照工作区（两份生成物、两个产物、`package.json`），跑一次不重建面板的图标同步，再对两份生成物做语义 diff——`SOURCE_SHA`、头部注释、排序与格式都忽略，只看渠道映射与图标定义。只有真正出现变化（渠道新增/移除/改映射，或图标新增/移除/内容变化）且非 `--dry-run` 时，才递增 `package.json` 版本（默认 `patch`；`--bump minor` 可选）、用 `bun run build` 重建两个产物、写入中英双语变更说明（`--notes-file`，标注上游 sha 与可选的 `yetone/magpie-releases` tag，经 `--upstream-release` 记录）并保持工作区可提交；若回滚失败会向结果与警告报错而非静默吞掉。同步失败、被锁、无语义变化或 `--dry-run` 时恢复全部快照，不留下修改；`--dry-run` 只打印报告并写 `$GITHUB_OUTPUT`（`publish=false`），不递增版本、不重建、不写 `--notes-file`；`--force` 走全量下载而非条件请求。
 - `.github/workflows/upstream-icon-release.yml` 把这条链路接到 GitHub。触发方式：每 6 小时 `schedule`（`17 */6 * * *`）、`repository_dispatch`（`upstream-magpie-update` / `upstream-update`）与 `workflow_dispatch`（可选 `bump: patch|minor`、`dry_run`、`force`）；checkout 设置 `persist-credentials: false`，推流前才经 `gh auth setup-git` 启用凭据。仅当 `steps.release.outputs.publish == 'true'` 时，工作流装 Node 22 与 Bun 1.4.2，跑 `bun run check` 与 `bun run build`，校验 `SOURCE_SHA` 与 `package.json` 版本未被测试预载同步漂移，再提交 `package.json`、两份生成物与两个产物，重新构建并 `git diff --exit-code` 校验，使用 `git push --atomic` 原子推送 `main` 与 `vX.Y.Z` tag，并用 `gh release create` 发布 GitHub Release（附双语说明）；若先前自动发版 tag 已推送但 Release 缺失，非 dry-run 运行会自动幂等补建 Release。需要 `contents: write`；并发组 `upstream-icon-release`，不取消进行中的运行。该工作流尚未在 GitHub Actions 上端到端实跑验证；驱动本身由 `tests/icons-release.test.ts` 离线覆盖。
 
-CI（`.github/workflows/ci.yml`）先用 `actions/setup-node@v4` 装 Node 22（产物测试需要真实 Node），再装 Bun 1.4.2，然后在推送到 `main` 和拉取请求时运行：
+CI（`.github/workflows/ci.yml`）先用 `actions/setup-node@v7` 装 Node 22（产物测试需要真实 Node），再装 Bun 1.4.2，然后在推送到 `main` 和拉取请求时运行：
 
 ```text
 bun install --frozen-lockfile
