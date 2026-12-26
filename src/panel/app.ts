@@ -218,7 +218,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   };
 
   const clear = (node: Element): void => {
-    while (node.firstChild) node.removeChild(node.firstChild);
+    node.replaceChildren();
   };
 
   /** A decorative inline glyph; the button or link carries the accessible name. */
