@@ -110,8 +110,12 @@ const RAW_HELP_URL_EN =
 const RAW_HELP_URL_ZH =
   'https://github.com/lilixxs/openchamber-magpie-usage/blob/main/README.zh-CN.md#%E9%85%8D%E7%BD%AE';
 
+const USAGE_HEADING_ID = 'usage-heading';
+const QUOTAS_HEADING_ID = 'quotas-heading';
+const QUOTAS_ERROR_HEADING_ID = 'quotas-error-heading';
 const SETTINGS_LAYER_ID = 'settings-layer';
 const SETTINGS_TITLE_ID = 'settings-title';
+const SETTINGS_PATH_HINT_ID = 'settings-path-hint';
 const SETTINGS_FORM_TAB_ID = 'settings-form-tab';
 const SETTINGS_RAW_TAB_ID = 'settings-raw-tab';
 const SETTINGS_FORM_PANEL_ID = 'settings-form-panel';
@@ -123,6 +127,15 @@ const SETTINGS_RAW_PANEL_ID = 'settings-raw-panel';
  * endpoint literal (the bundle guard reserves the real endpoint for the service).
  */
 const PANEL_DEFAULT_BASE_URL = ['http:', '//127.0.0.1', ':3425'].join('');
+
+/** Multiplier applied to `refreshSeconds` while the panel document is hidden. */
+export const HIDDEN_REFRESH_MULTIPLIER = 5;
+/** Floor for the hidden polling interval (seconds), keeping low-frequency snapshots active. */
+export const MIN_HIDDEN_REFRESH_SECONDS = 300;
+
+/** Returns the effective polling interval in seconds for the current visibility state. */
+export const effectiveRefreshSeconds = (seconds: number, hidden: boolean): number =>
+  hidden ? Math.max(seconds * HIDDEN_REFRESH_MULTIPLIER, MIN_HIDDEN_REFRESH_SECONDS) : seconds;
 
 export type PanelOptions = {
   /** The host bridge to read through; the panel never reaches the network itself. */
@@ -246,11 +259,25 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const banner = el('p', 'banner');
   banner.hidden = true;
   banner.setAttribute('role', 'status');
+  banner.setAttribute('aria-live', 'polite');
+  banner.setAttribute('aria-atomic', 'true');
+
+  const setBanner = (
+    message: string | null,
+    tone: 'neutral' | 'error' = message === null ? 'neutral' : 'error',
+  ): void => {
+    const isError = message !== null && tone === 'error';
+    banner.setAttribute('role', isError ? 'alert' : 'status');
+    banner.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+    setMessage(banner, message);
+  };
 
   const usageCard = el('section', 'card');
+  usageCard.setAttribute('aria-labelledby', USAGE_HEADING_ID);
   const usageHead = el('div', 'card-head');
   const usageStamp = el('span', 'stamp', '—');
-  const usageLabel = el('span', 'label', t('usage.title'));
+  const usageLabel = el('h2', 'label', t('usage.title'));
+  usageLabel.id = USAGE_HEADING_ID;
   usageHead.append(usageLabel, usageStamp);
   const kpis = el('div', 'kpis');
 
@@ -286,10 +313,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   usageCard.append(usageHead, kpis, chart, chartLegend, sinceLine);
 
   const quotaCard = el('section', 'card');
+  quotaCard.setAttribute('aria-labelledby', QUOTAS_HEADING_ID);
   const quotaHead = el('div', 'card-head');
   const quotaStamp = el('span', 'stamp', '');
   const quotaOrderNote = el('span', 'stamp stamp-error', '');
   quotaOrderNote.hidden = true;
+  quotaOrderNote.setAttribute('role', 'alert');
+  quotaOrderNote.setAttribute('aria-live', 'assertive');
+  quotaOrderNote.setAttribute('aria-atomic', 'true');
   const quotaStampSlot = el('span', 'stamp-slot');
   quotaStampSlot.append(quotaOrderNote, quotaStamp);
   const quotaToggleAll = el('button', 'quota-toggle', t('quotas.expandAll'));
@@ -297,7 +328,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   quotaToggleAll.hidden = true;
   const quotaHeadActions = el('span', 'quota-head-actions');
   quotaHeadActions.append(quotaStampSlot, quotaToggleAll);
-  const quotaLabel = el('span', 'label', t('quotas.title'));
+  const quotaLabel = el('h2', 'label', t('quotas.title'));
+  quotaLabel.id = QUOTAS_HEADING_ID;
   quotaHead.append(quotaLabel, quotaHeadActions);
   const quotaList = el('div', 'quotas');
   const quotaLive = el('p', 'quota-live');
@@ -305,9 +337,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   quotaLive.setAttribute('aria-live', 'polite');
   quotaCard.append(quotaHead, quotaList, quotaLive);
 
-  const footer = el('p', 'footer', t('footer.data'));
+  const main = el('main', 'main');
+  main.append(toolbar, banner, usageCard, quotaCard);
 
-  root.append(header, toolbar, banner, usageCard, quotaCard, footer);
+  const footer = el('footer', 'footer', t('footer.data'));
+
+  root.append(header, main, footer);
 
 
   let badgeKey = 'badge.starting';
@@ -374,6 +409,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   };
 
   let activeFontScale = DEFAULT_FONT_SCALE;
+  let lastRefreshAt: number | null = null;
+  let pendingConfigRender = false;
+  let pendingUsageRender = false;
+  let pendingQuotasRender = false;
+  let usageError: string | null = null;
+  let quotaError: string | null = null;
 
   type InitMessage = { key: string; vars?: MessageVars };
   type InitState = 'idle' | 'running' | 'done' | 'failed';
@@ -422,6 +463,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
             applyCardOpenState(cardNode, state.openCards.has(key));
           }
           updateQuotaToggleAll();
+          syncQuotaListSignature();
         }
       }
     } catch {
@@ -530,14 +572,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return t('time.seconds', { value: seconds });
   };
 
-  const relativeText = (iso: string | null): string => {
+  const relativeText = (iso: string | null, now = Date.now()): string => {
     const labels: RelativeLabels = {
       justNow: t('time.justNow'),
       future: (duration) => t('time.in', { duration }),
       past: (duration) => t('time.ago', { duration }),
       duration: localizedDuration,
     };
-    return formatRelative(iso, Date.now(), labels);
+    return formatRelative(iso, now, labels);
   };
 
   /** Rewrites every mounted label; called when the language resolves or changes. */
@@ -753,29 +795,36 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
    */
   const noteConfigLoadFailure = (message: string): void => {
     state.configLoadError = message;
-    setMessage(banner, message);
+    if (!document.hidden) setBanner(message, 'error');
     renderConfig();
     void syncLocale();
   };
 
-  const applyConfigReport = (value: unknown): boolean => {
+  const applyConfigReport = (
+    value: unknown,
+    options: { refreshQuotaDom?: boolean } = {},
+  ): boolean => {
     if (!isRecord(value) || typeof value.configPath !== 'string' || typeof value.baseUrl !== 'string') {
       noteConfigLoadFailure(t('error.shape.config'));
       return false;
     }
     state.configLoadError = null;
     state.config = value as unknown as ConfigReport;
-    // `providerIcons` and `lowQuotaThresholds` may have changed while the cards
-    // were already on screen; update marks and low-quota indicators in place
-    // instead of rebuilding the list.
-    refreshLogos();
-    refreshLowQuotaIndicators();
     // A failed save keeps the on-screen order; do not let a later config read
     // snap the cards back to the old file order before the next retry.
     if (state.orderError === null) {
       state.order = Array.isArray(value.cardOrder)
         ? value.cardOrder.filter((entry): entry is string => typeof entry === 'string')
         : [];
+    }
+    // `providerIcons` and `lowQuotaThresholds` may have changed while the cards
+    // were already on screen; update marks and low-quota indicators in place
+    // instead of rebuilding the list, unless a caller (such as `loadSnapshot`)
+    // is about to hand off directly to `applyQuotaReport()`. Defer DOM updates
+    // while hidden.
+    if (options.refreshQuotaDom !== false && !document.hidden) {
+      refreshLogos();
+      refreshLowQuotaIndicators();
     }
     renderConfig();
     void syncLocale();
@@ -798,6 +847,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const applyUsageFailure = (message: string): void => {
     state.usage = null;
+    usageError = message;
+    if (document.hidden) {
+      pendingUsageRender = true;
+      return;
+    }
+    pendingUsageRender = false;
     renderUsageError(message);
   };
 
@@ -806,7 +861,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       applyUsageFailure(t('error.shape.usage'));
       return;
     }
+    usageError = null;
     state.usage = value as unknown as UsageReport;
+    lastRefreshAt = Date.now();
     renderUsage();
   };
 
@@ -822,6 +879,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const applyQuotaFailure = (message: string): void => {
     state.quotas = null;
+    quotaError = message;
+    if (document.hidden) {
+      pendingQuotasRender = true;
+      return;
+    }
+    pendingQuotasRender = false;
     renderQuotaError(message);
   };
 
@@ -830,7 +893,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       applyQuotaFailure(t('error.shape.quotas'));
       return;
     }
+    quotaError = null;
     state.quotas = value as unknown as QuotaReport;
+    lastRefreshAt = Date.now();
     renderQuotas();
   };
 
@@ -904,7 +969,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       return;
     }
 
-    applyConfigReport(value.config);
+    applyConfigReport(value.config, { refreshQuotaDom: false });
     if (runInit && initState === 'idle') {
       await initializeConfig();
       if (disposed) return;
@@ -1071,12 +1136,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const renderConfig = (): void => {
     const config = state.config;
     if (config) {
-      const fontScale = typeof config.fontScale === 'number' ? config.fontScale : DEFAULT_FONT_SCALE;
-      applyFontScale(fontScale);
-      setText(
-        subtitle,
-        t(config.loopback ? 'usage.endpoint.loopback' : 'usage.endpoint.remote', { host: config.host }),
-      );
       // A confirmed existing file resolves a failed automatic create; the real
       // storage warnings (`markerFailed`, `createdMarkerFailed`) still stand.
       if (config.present && config.validity !== 'missing' && initMessage?.key === 'config.init.createFailed') {
@@ -1084,11 +1143,24 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       }
       schedule(config.refreshSeconds);
     }
+    if (document.hidden) {
+      pendingConfigRender = true;
+      return;
+    }
+    pendingConfigRender = false;
+    if (config) {
+      const fontScale = typeof config.fontScale === 'number' ? config.fontScale : DEFAULT_FONT_SCALE;
+      applyFontScale(fontScale);
+      setText(
+        subtitle,
+        t(config.loopback ? 'usage.endpoint.loopback' : 'usage.endpoint.remote', { host: config.host }),
+      );
+    }
     renderSettingsSurface();
   };
 
   const renderUsageError = (message: string): void => {
-    setMessage(banner, message);
+    setBanner(message, 'error');
     for (const kpi of [kpiTokens, kpiCache, kpiCalls, kpiCost, kpiCredits]) {
       setText(kpi.value, '—');
       setText(kpi.sub, '');
@@ -1102,8 +1174,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const renderUsage = (): void => {
     const usage = state.usage;
     if (!usage) return;
+    if (document.hidden) {
+      pendingUsageRender = true;
+      return;
+    }
+    pendingUsageRender = false;
 
-    setMessage(banner, null);
+    setBanner(null);
     const totals = usage.totals;
 
     // Cache read and written live outside `input`; the pick adds both, as
@@ -1256,19 +1333,23 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const renderQuotaError = (message: string): void => {
     state.quotas = null;
+    quotaListSignature = null;
     clear(quotaList);
     const node = el('section', 'quo-card quo-error');
+    node.setAttribute('aria-labelledby', QUOTAS_ERROR_HEADING_ID);
     const head = el('div', 'quo-head');
-    head.append(el('span', 'quo-name', t('quotas.unavailable')));
+    const heading = el('h3', 'quo-name', t('quotas.unavailable'));
+    heading.id = QUOTAS_ERROR_HEADING_ID;
+    head.append(heading);
     node.append(head, el('p', 'quota-err', message));
     quotaList.append(node);
     setText(quotaStamp, '—');
     updateQuotaToggleAll();
   };
 
-  const cardFoot = (card: QuotaCard): string => {
+  const cardFoot = (card: QuotaCard, now: number): string => {
     const parts: string[] = [];
-    if (card.readAt) parts.push(t('quota.read', { relative: relativeText(card.readAt) }));
+    if (card.readAt) parts.push(t('quota.read', { relative: relativeText(card.readAt, now) }));
     if (card.from) parts.push(t('quota.from', { source: card.from }));
     return parts.join(' · ');
   };
@@ -1489,6 +1570,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       }
     }
     if (state.quotas) renderQuotaStamp(state.quotas);
+    syncQuotaListSignature();
   };
 
   /** What a collapsed card shows on its right: plan, then the tightest figure. */
@@ -1500,7 +1582,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return t('quota.summary.left', { percent: formatPercent(left / 100) });
   };
 
-  const renderPoolWindow = (window: QuotaWindow, pool: string, lowThreshold: number): HTMLElement => {
+  const renderPoolWindow = (window: QuotaWindow, pool: string, lowThreshold: number, now: number): HTMLElement => {
     const node = el('div', 'q-win');
 
     const head = el('div', 'q-win-head');
@@ -1550,7 +1632,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (window.resetsAt) {
       appendLine(
         node,
-        t('quota.resets', { relative: relativeText(window.resetsAt), when: formatWhen(window.resetsAt) }),
+        t('quota.resets', { relative: relativeText(window.resetsAt, now), when: formatWhen(window.resetsAt) }),
       );
     }
     if (window.runsOutAt) {
@@ -1564,7 +1646,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       appendLine(
         node,
         t('quota.runsOut', {
-          relative: relativeText(window.runsOutAt),
+          relative: relativeText(window.runsOutAt, now),
           when: formatWhen(window.runsOutAt),
           left: leftText,
         }),
@@ -1575,7 +1657,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return node;
   };
 
-  const renderCardBody = (card: QuotaCard): HTMLElement => {
+  const renderCardBody = (card: QuotaCard, now: number): HTMLElement => {
     const body = el('div', 'quo-body');
 
     if (card.windows.length === 0) {
@@ -1600,23 +1682,27 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         const grid = el('div', 'q-pool');
         const lone = row.windows.length === 1 && row.windows[0]?.name === row.pool;
         if (row.pool !== '' && !lone) grid.append(el('div', 'q-pool-name', row.pool));
-        for (const window of row.windows) grid.append(renderPoolWindow(window, row.pool, lowThreshold));
+        for (const window of row.windows) grid.append(renderPoolWindow(window, row.pool, lowThreshold, now));
         body.append(grid);
       }
     }
 
-    const foot = cardFoot(card);
+    const foot = cardFoot(card, now);
     if (foot) body.append(el('div', 'quo-foot', foot));
     return body;
   };
 
-  /** Card body ids, unique per render so `aria-controls` always resolves. */
+  /** Card body and heading ids, unique per render so ARIA references always resolve. */
   let bodySeq = 0;
+  let headingSeq = 0;
 
-  const buildQuotaCard = (entry: OrderedCard): HTMLElement => {
+  const buildQuotaCard = (entry: OrderedCard, now: number): HTMLElement => {
     const { card, key } = entry;
     const cardName = card.name !== '' ? card.name : t('quota.unnamed');
+    headingSeq += 1;
+    const headingId = `quo-heading-${headingSeq}`;
     const node = el('section', 'quo-card');
+    node.setAttribute('aria-labelledby', headingId);
     node.dataset.key = key;
     node.dataset.provider = card.provider ?? '';
     const collapsible = card.error === null;
@@ -1633,22 +1719,26 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     handle.append(logoNode(card));
 
     if (!collapsible) {
-      head.append(handle, el('span', 'quo-name', cardName));
+      const cardHeading = el('h3', 'quo-name', cardName);
+      cardHeading.id = headingId;
+      head.append(handle, cardHeading);
       node.append(head, el('p', 'quota-err', card.error ?? ''));
-      const foot = cardFoot(card);
+      const foot = cardFoot(card, now);
       if (foot) node.append(el('div', 'quo-foot', foot));
       bindDrag(handle, key, cardName);
       return node;
     }
 
     const balance = balanceParts(card.balance);
-    const body = renderCardBody(card);
+    const body = renderCardBody(card, now);
     bodySeq += 1;
     body.id = `quo-body-${bodySeq}`;
 
     const open = state.openCards.has(key);
     const tightest = tightestLeftPercent(card);
     const cardLow = isLowQuota(tightest, card, state.config?.lowQuotaThresholds);
+    const cardHeading = el('h3', 'quo-heading');
+    cardHeading.id = headingId;
     const summary = el('button', 'quo-summary');
     summary.type = 'button';
     summary.setAttribute('aria-controls', body.id);
@@ -1667,6 +1757,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const chevron = el('span', 'quo-chev');
     chevron.setAttribute('aria-hidden', 'true');
     summary.append(chevron);
+    cardHeading.append(summary);
 
     const applyOpen = (next: boolean): void => {
       node.dataset.open = next ? 'true' : 'false';
@@ -1684,9 +1775,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       applyOpen(next);
       updateQuotaToggleAll();
       void saveOpenCards();
+      syncQuotaListSignature();
     });
 
-    head.append(handle, summary);
+    head.append(handle, cardHeading);
     node.append(head, body);
     bindDrag(handle, key, cardName);
     return node;
@@ -1697,8 +1789,18 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   /* -------------------------------------------------------------------------- */
 
   const updateOrderNote = (): void => {
-    setMessage(quotaOrderNote, state.orderError === null ? null : t('quota.orderNotSaved'));
-    quotaOrderNote.title = state.orderError ?? '';
+    if (state.orderError === null) {
+      setMessage(quotaOrderNote, null);
+      quotaOrderNote.title = '';
+      quotaOrderNote.removeAttribute('aria-label');
+      return;
+    }
+    setMessage(quotaOrderNote, t('quota.orderNotSaved'));
+    quotaOrderNote.title = state.orderError;
+    quotaOrderNote.setAttribute(
+      'aria-label',
+      t('quota.orderNotSavedDetail', { message: state.orderError }),
+    );
   };
 
   const cardNodes = (): HTMLElement[] =>
@@ -1748,6 +1850,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     updateQuotaToggleAll();
     void saveOpenCards();
+    syncQuotaListSignature();
   });
 
   const domOrder = (): string[] =>
@@ -1767,6 +1870,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (!answer.ok) {
       state.orderError = answer.message;
       updateOrderNote();
+      announce(t('quota.orderNotSavedDetail', { message: answer.message }));
       return;
     }
     const value = answer.value;
@@ -1823,6 +1927,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     else quotaList.insertBefore(node, anchor.nextSibling);
     node.querySelector<HTMLButtonElement>('.quo-logo')?.focus();
     state.order = domOrder();
+    syncQuotaListSignature();
     announce(t('quota.moved', { name, position: clamped + 1, total: nodes.length }));
     void commitOrder(state.order);
   };
@@ -1914,12 +2019,57 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     updateOrderNote();
   };
 
+  let quotaListSignature: string | null = null;
+  let quotaRenderNow = 0;
+
+  const quotaRenderSignature = (ordered: OrderedCard[], now: number): string =>
+    JSON.stringify([
+      activeLocale,
+      ordered.map(({ key, card }) => [
+        key,
+        card,
+        logoIdFor(card),
+        lowQuotaThresholdFor(card, state.config?.lowQuotaThresholds),
+        state.openCards.has(key),
+        card.readAt ? relativeText(card.readAt, now) : null,
+        card.windows.map((window) => [
+          window.resetsAt ? relativeText(window.resetsAt, now) : null,
+          window.runsOutAt ? relativeText(window.runsOutAt, now) : null,
+        ]),
+      ]),
+    ]);
+
+  const syncQuotaListSignature = (): void => {
+    if (!state.quotas || quotaListSignature === null) return;
+    quotaListSignature = quotaRenderSignature(applyCardOrder(state.quotas.cards, state.order), quotaRenderNow);
+  };
+
   const renderQuotas = (): void => {
     const report = state.quotas;
     if (!report) return;
     // A card is being dragged: rebuilding the list would drop it mid-gesture.
     // The next paint happens on drop.
     if (state.dragging) return;
+    if (document.hidden) {
+      pendingQuotasRender = true;
+      return;
+    }
+    pendingQuotasRender = false;
+
+    const ordered = applyCardOrder(report.cards, state.order);
+    if (ordered.length > 0 && !state.openDefaulted) {
+      state.openDefaulted = true;
+      for (const entry of ordered.slice(0, OPEN_CARDS)) state.openCards.add(entry.key);
+    }
+
+    const now = Date.now();
+    const signature = quotaRenderSignature(ordered, now);
+    if (signature === quotaListSignature) {
+      renderQuotaStamp(report);
+      return;
+    }
+    quotaListSignature = signature;
+    quotaRenderNow = now;
 
     const active = document.activeElement;
     let savedFocus: { key: string; selector: '.quo-logo' | '.quo-summary' } | null = null;
@@ -1935,17 +2085,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
 
     clear(quotaList);
-    const ordered = applyCardOrder(report.cards, state.order);
 
     if (ordered.length === 0) {
       quotaList.append(el('p', 'note', t('quotas.none')));
     } else {
-      if (!state.openDefaulted) {
-        state.openDefaulted = true;
-        for (const entry of ordered.slice(0, OPEN_CARDS)) state.openCards.add(entry.key);
-      }
       bodySeq = 0;
-      for (const entry of ordered) quotaList.append(buildQuotaCard(entry));
+      headingSeq = 0;
+      for (const entry of ordered) quotaList.append(buildQuotaCard(entry, now));
     }
 
     if (savedFocus !== null) {
@@ -1967,15 +2113,49 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   let timer: number | undefined;
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
+  let scheduledSeconds: number | undefined;
 
   const schedule = (seconds: number): void => {
     if (disposed) return;
-    if (timer !== undefined && seconds === refreshSeconds) return;
     refreshSeconds = seconds;
+    const targetSeconds = effectiveRefreshSeconds(seconds, document.hidden);
+    if (timer !== undefined && targetSeconds === scheduledSeconds) return;
+    scheduledSeconds = targetSeconds;
     if (timer !== undefined) window.clearInterval(timer);
     timer = window.setInterval(() => {
       void cycle('auto');
-    }, seconds * 1000);
+    }, targetSeconds * 1000);
+  };
+
+  const flushPendingRenders = (): void => {
+    if (document.hidden || disposed) return;
+    if (pendingConfigRender) {
+      pendingConfigRender = false;
+      if (state.configLoadError !== null) {
+        setBanner(state.configLoadError, 'error');
+      }
+      renderConfig();
+      if (state.config !== null && !pendingQuotasRender) {
+        refreshLogos();
+        refreshLowQuotaIndicators();
+      }
+    }
+    if (pendingUsageRender) {
+      pendingUsageRender = false;
+      if (state.usage !== null) {
+        renderUsage();
+      } else if (usageError !== null) {
+        renderUsageError(usageError);
+      }
+    }
+    if (pendingQuotasRender) {
+      pendingQuotasRender = false;
+      if (state.quotas !== null) {
+        renderQuotas();
+      } else if (quotaError !== null) {
+        renderQuotaError(quotaError);
+      }
+    }
   };
 
   const setBusy = (busy: boolean): void => {
@@ -2054,7 +2234,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     | 'providerIcons'
     | 'lowQuotaThresholds'
     | 'cardOrder';
-  type FormIssue = { field: FormField; message: string; focus: HTMLElement };
+  type FormIssue = {
+    field: FormField;
+    message: string;
+    focus: HTMLElement;
+    invalidControls?: HTMLElement[];
+  };
   type NoticeAction = { label: string; onClick: () => void; secondary?: boolean; disabled?: boolean };
 
   const cloneIcons = (icons: Record<string, string>): Record<string, string> => {
@@ -2164,14 +2349,22 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const settingsPath = el('button', 'settings-path');
   settingsPath.type = 'button';
   settingsPath.title = t('config.copy');
-  settingsPath.setAttribute('aria-label', t('config.copy'));
+  settingsPath.setAttribute('aria-describedby', SETTINGS_PATH_HINT_ID);
   const settingsPathText = el('span', 'settings-path-text', '—');
   settingsPath.append(settingsPathText);
+  const settingsPathHint = el('span', 'settings-path-hint', t('config.copy'));
+  settingsPathHint.id = SETTINGS_PATH_HINT_ID;
   const settingsCopyStatus = el('p', 'note settings-copy-status');
   settingsCopyStatus.hidden = true;
   settingsCopyStatus.setAttribute('role', 'status');
   settingsCopyStatus.setAttribute('aria-live', 'polite');
-  settingsHeader.append(settingsTitleRow, settingsStatusLine, settingsPath, settingsCopyStatus);
+  settingsHeader.append(
+    settingsTitleRow,
+    settingsStatusLine,
+    settingsPath,
+    settingsPathHint,
+    settingsCopyStatus,
+  );
 
   const settingsTabs = el('div', 'settings-tabs');
   const settingsTabList = el('div', 'segmented');
@@ -2196,6 +2389,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const settingsScroll = el('div', 'settings-scroll');
   const settingsNotices = el('div', 'settings-notices');
+  settingsNotices.setAttribute('role', 'status');
+  settingsNotices.setAttribute('aria-live', 'polite');
 
   const settingsFormPanel = el('section', 'settings-panel');
   settingsFormPanel.setAttribute('role', 'tabpanel');
@@ -2376,6 +2571,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const mappingList = el('div', 'mapping-list');
   const mappingEmpty = el('p', 'empty-state', t('settings.providerIcons.empty'));
   const providerError = el('p', 'field-error');
+  providerError.id = 'settings-provider-icons-error';
   providerError.hidden = true;
   const addMappingButton = el('button', 'small-button secondary', t('settings.providerIcons.add'));
   addMappingButton.type = 'button';
@@ -2421,6 +2617,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     t('settings.lowQuotaThresholds.empty', { default: DEFAULT_LOW_QUOTA_THRESHOLD }),
   );
   const thresholdError = el('p', 'field-error');
+  thresholdError.id = 'settings-low-quota-thresholds-error';
   thresholdError.hidden = true;
   const addThresholdButton = el(
     'button',
@@ -2453,6 +2650,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const orderList = el('ol', 'order-list');
   const orderEmpty = el('p', 'empty-state', t('settings.cardOrder.empty'));
   const orderError = el('p', 'field-error');
+  orderError.id = 'settings-card-order-error';
   orderError.hidden = true;
   const populateOrderButton = el('button', 'small-button secondary group-btn');
   populateOrderButton.type = 'button';
@@ -2599,8 +2797,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   type MappingRow = {
     row: HTMLElement;
     provider: HTMLInputElement;
+    providerLabel: HTMLElement;
     icon: HTMLInputElement;
+    iconLabel: HTMLElement;
     preview: HTMLElement;
+    remove: HTMLButtonElement;
   };
   let mappingRows: MappingRow[] = [];
 
@@ -2619,6 +2820,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const currentPath = (): string => settingsRaw?.configPath ?? state.config?.configPath ?? '';
 
   const setActionStatus = (message = '', tone: 'neutral' | 'success' | 'error' = 'neutral'): void => {
+    const isError = tone === 'error' && message !== '';
+    actionStatus.setAttribute('role', isError ? 'alert' : 'status');
+    actionStatus.setAttribute('aria-live', isError ? 'assertive' : 'polite');
     setText(actionStatus, message);
     actionStatus.dataset.tone = tone;
   };
@@ -2699,6 +2903,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       rawEditor,
     ]) {
       node.removeAttribute('aria-invalid');
+    }
+    const dynamicControls: HTMLElement[] = [
+      addMappingButton,
+      addThresholdButton,
+      populateOrderButton,
+    ];
+    for (const row of mappingRows) dynamicControls.push(row.provider, row.icon);
+    for (const row of thresholdRows) dynamicControls.push(row.provider, row.threshold);
+    for (const node of dynamicControls) {
+      node.removeAttribute('aria-invalid');
+      node.removeAttribute('aria-describedby');
     }
   };
 
@@ -2865,6 +3080,25 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     mappingEmpty.hidden = mappingRows.length > 0;
   };
 
+  const setMappingRowRemoveLabel = (entry: MappingRow, index: number): void => {
+    const provider = entry.provider.value.trim();
+    entry.remove.setAttribute(
+      'aria-label',
+      provider !== ''
+        ? t('settings.providerIcons.removeFor', { provider })
+        : t('settings.providerIcons.removeRow', { row: index + 1 }),
+    );
+  };
+
+  const updateMappingRowLabels = (): void => {
+    mappingRows.forEach((entry, index) => {
+      setText(entry.providerLabel, t('settings.providerIcons.provider'));
+      setText(entry.iconLabel, t('settings.providerIcons.icon'));
+      setText(entry.remove, t('settings.providerIcons.remove'));
+      setMappingRowRemoveLabel(entry, index);
+    });
+  };
+
   const addMappingRow = (provider = '', icon = 'generic', focus = false): void => {
     if (mappingRows.length >= MAX_PROVIDER_ICONS) {
       setActionStatus(t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS }), 'error');
@@ -2872,7 +3106,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     const row = el('div', 'mapping-row');
     const providerField = el('label', 'mapping-field mapping-provider');
-    providerField.append(el('span', '', t('settings.providerIcons.provider')));
+    const providerSpan = el('span', '', t('settings.providerIcons.provider'));
+    providerField.append(providerSpan);
     const providerInput = el('input', 'mapping-input');
     providerInput.type = 'text';
     providerInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
@@ -2880,7 +3115,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     providerInput.spellcheck = false;
     providerField.append(providerInput);
     const iconField = el('label', 'mapping-field mapping-icon');
-    iconField.append(el('span', '', t('settings.providerIcons.icon')));
+    const iconSpan = el('span', '', t('settings.providerIcons.icon'));
+    iconField.append(iconSpan);
     const iconWrap = el('span', 'icon-input-wrap');
     const iconInput = el('input', 'mapping-input');
     iconInput.type = 'text';
@@ -2903,9 +3139,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     iconInput.value = icon;
     renderIconPreview(preview, icon);
 
+    const entry: MappingRow = {
+      row,
+      provider: providerInput,
+      providerLabel: providerSpan,
+      icon: iconInput,
+      iconLabel: iconSpan,
+      preview,
+      remove: removeButton,
+    };
+
     providerInput.addEventListener('input', () => {
       formEdited = true;
       updateDirtyLabel();
+      const index = mappingRows.indexOf(entry);
+      if (index !== -1) setMappingRowRemoveLabel(entry, index);
     });
     iconInput.addEventListener('input', () => {
       formEdited = true;
@@ -2913,16 +3161,18 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       renderIconPreview(preview, iconInput.value);
     });
     removeButton.addEventListener('click', () => {
-      const index = mappingRows.findIndex((entry) => entry.row === row);
+      const index = mappingRows.findIndex((item) => item.row === row);
       if (index !== -1) mappingRows.splice(index, 1);
       row.remove();
       formEdited = true;
       updateDirtyLabel();
       updateMappingEmpty();
+      updateMappingRowLabels();
       addMappingButton.focus();
     });
 
-    mappingRows.push({ row, provider: providerInput, icon: iconInput, preview });
+    mappingRows.push(entry);
+    setMappingRowRemoveLabel(entry, mappingRows.length - 1);
     mappingList.append(row);
     updateMappingEmpty();
     if (focus) providerInput.focus();
@@ -2951,6 +3201,25 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const updateThresholdEmpty = (): void => {
     thresholdEmpty.hidden = thresholdRows.length > 0;
+  };
+
+  const setThresholdRowRemoveLabel = (entry: ThresholdRow, index: number): void => {
+    const provider = entry.provider.value.trim();
+    entry.remove.setAttribute(
+      'aria-label',
+      provider !== ''
+        ? t('settings.lowQuotaThresholds.removeFor', { provider })
+        : t('settings.lowQuotaThresholds.removeRow', { row: index + 1 }),
+    );
+  };
+
+  const updateThresholdRowLabels = (): void => {
+    thresholdRows.forEach((entry, index) => {
+      setText(entry.providerLabel, t('settings.lowQuotaThresholds.provider'));
+      setText(entry.thresholdLabel, t('settings.lowQuotaThresholds.threshold'));
+      setText(entry.remove, t('settings.lowQuotaThresholds.remove'));
+      setThresholdRowRemoveLabel(entry, index);
+    });
   };
 
   const addThresholdRow = (
@@ -3002,32 +3271,38 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     providerInput.value = provider;
     thresholdInput.value = String(threshold);
 
-    providerInput.addEventListener('input', () => {
-      formEdited = true;
-      updateDirtyLabel();
-    });
-    thresholdInput.addEventListener('input', () => {
-      formEdited = true;
-      updateDirtyLabel();
-    });
-    removeButton.addEventListener('click', () => {
-      const index = thresholdRows.findIndex((entry) => entry.row === row);
-      if (index !== -1) thresholdRows.splice(index, 1);
-      row.remove();
-      formEdited = true;
-      updateDirtyLabel();
-      updateThresholdEmpty();
-      addThresholdButton.focus();
-    });
-
-    thresholdRows.push({
+    const entry: ThresholdRow = {
       row,
       provider: providerInput,
       providerLabel: providerSpan,
       threshold: thresholdInput,
       thresholdLabel: thresholdSpan,
       remove: removeButton,
+    };
+
+    providerInput.addEventListener('input', () => {
+      formEdited = true;
+      updateDirtyLabel();
+      const index = thresholdRows.indexOf(entry);
+      if (index !== -1) setThresholdRowRemoveLabel(entry, index);
     });
+    thresholdInput.addEventListener('input', () => {
+      formEdited = true;
+      updateDirtyLabel();
+    });
+    removeButton.addEventListener('click', () => {
+      const index = thresholdRows.findIndex((item) => item.row === row);
+      if (index !== -1) thresholdRows.splice(index, 1);
+      row.remove();
+      formEdited = true;
+      updateDirtyLabel();
+      updateThresholdEmpty();
+      updateThresholdRowLabels();
+      addThresholdButton.focus();
+    });
+
+    thresholdRows.push(entry);
+    setThresholdRowRemoveLabel(entry, thresholdRows.length - 1);
     thresholdList.append(row);
     updateThresholdEmpty();
     if (focus) providerInput.focus();
@@ -3071,12 +3346,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
     clear(orderList);
     order.forEach((key, index) => {
+      const name = resolvedNames[index] ?? orderCardName(key, nameMap ?? undefined);
       const item = el('li', 'order-item');
       item.dataset.key = key;
       item.append(el('span', 'order-index', String(index + 1).padStart(2, '0')));
       const copy = el('div', 'order-copy');
       copy.append(
-        el('span', 'order-name', resolvedNames[index] ?? decodeOrderKey(key)),
+        el('span', 'order-name', name),
         el('code', 'order-key', key),
       );
       const actions = el('div', 'order-actions');
@@ -3099,15 +3375,23 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         return button;
       };
       actions.append(
-        action('up', ICON_UP_SVG, t('settings.cardOrder.up'), index === 0, () => moveOrder(index, -1)),
+        action('up', ICON_UP_SVG, t('settings.cardOrder.upItem', { name }), index === 0, () =>
+          moveOrder(index, -1),
+        ),
         action(
           'down',
           ICON_DOWN_SVG,
-          t('settings.cardOrder.down'),
+          t('settings.cardOrder.downItem', { name }),
           index === order.length - 1,
           () => moveOrder(index, 1),
         ),
-        action('remove', ICON_REMOVE_SVG, t('settings.cardOrder.remove'), false, () => removeOrder(index)),
+        action(
+          'remove',
+          ICON_REMOVE_SVG,
+          t('settings.cardOrder.removeItem', { name }),
+          false,
+          () => removeOrder(index),
+        ),
       );
       item.append(copy, actions);
       orderList.append(item);
@@ -3244,21 +3528,22 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
     const icons: Record<string, string> = {};
     let iconProblem: string | null = null;
+    let iconInvalidControls: HTMLElement[] = [];
     for (const row of mappingRows) {
       const key = row.provider.value.trim();
       const icon = row.icon.value.trim();
       if (key === '' && icon === '') continue;
-      if (
-        key === '' ||
-        icon === '' ||
-        key.length > MAX_PROVIDER_ICON_LENGTH ||
-        icon.length > MAX_PROVIDER_ICON_LENGTH
-      ) {
+      const badKey = key === '' || key.length > MAX_PROVIDER_ICON_LENGTH;
+      const badIcon = icon === '' || icon.length > MAX_PROVIDER_ICON_LENGTH;
+      if (badKey || badIcon) {
         iconProblem = t('settings.error.providerIcons.entry', { max: MAX_PROVIDER_ICON_LENGTH });
+        if (badKey) iconInvalidControls.push(row.provider);
+        if (badIcon) iconInvalidControls.push(row.icon);
         break;
       }
       if (Object.hasOwn(icons, key)) {
         iconProblem = t('settings.error.providerIcons.duplicate');
+        iconInvalidControls = [row.provider];
         break;
       }
       Object.defineProperty(icons, key, {
@@ -3270,34 +3555,44 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     if (iconProblem === null && Object.keys(icons).length > MAX_PROVIDER_ICONS) {
       iconProblem = t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS });
+      iconInvalidControls = [addMappingButton];
     }
     if (iconProblem !== null) {
-      issues.push({ field: 'providerIcons', message: iconProblem, focus: addMappingButton });
+      const invalidControls = iconInvalidControls.length > 0 ? iconInvalidControls : [addMappingButton];
+      issues.push({
+        field: 'providerIcons',
+        message: iconProblem,
+        focus: invalidControls[0] ?? addMappingButton,
+        invalidControls,
+      });
     }
 
     const thresholds: Record<string, number> = {};
     let thresholdProblem: string | null = null;
+    let thresholdInvalidControls: HTMLElement[] = [];
     for (const row of thresholdRows) {
       const key = row.provider.value.trim();
       const rawValue = row.threshold.value.trim();
       if (key === '' && rawValue === '') continue;
       const numeric = rawValue === '' ? Number.NaN : Number(rawValue);
-      if (
-        key === '' ||
-        key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH ||
+      const badKey = key === '' || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH;
+      const badThreshold =
         !Number.isFinite(numeric) ||
         numeric < MIN_LOW_QUOTA_THRESHOLD ||
-        numeric > MAX_LOW_QUOTA_THRESHOLD
-      ) {
+        numeric > MAX_LOW_QUOTA_THRESHOLD;
+      if (badKey || badThreshold) {
         thresholdProblem = t('settings.error.lowQuotaThresholds.entry', {
           maxKey: MAX_LOW_QUOTA_PROVIDER_LENGTH,
           min: MIN_LOW_QUOTA_THRESHOLD,
           max: MAX_LOW_QUOTA_THRESHOLD,
         });
+        if (badKey) thresholdInvalidControls.push(row.provider);
+        if (badThreshold) thresholdInvalidControls.push(row.threshold);
         break;
       }
       if (Object.hasOwn(thresholds, key)) {
         thresholdProblem = t('settings.error.lowQuotaThresholds.duplicate');
+        thresholdInvalidControls = [row.provider];
         break;
       }
       Object.defineProperty(thresholds, key, {
@@ -3311,9 +3606,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       thresholdProblem = t('settings.error.lowQuotaThresholds.count', {
         max: MAX_LOW_QUOTA_THRESHOLDS,
       });
+      thresholdInvalidControls = [addThresholdButton];
     }
     if (thresholdProblem !== null) {
-      issues.push({ field: 'lowQuotaThresholds', message: thresholdProblem, focus: addThresholdButton });
+      const invalidControls =
+        thresholdInvalidControls.length > 0 ? thresholdInvalidControls : [addThresholdButton];
+      issues.push({
+        field: 'lowQuotaThresholds',
+        message: thresholdProblem,
+        focus: invalidControls[0] ?? addThresholdButton,
+        invalidControls,
+      });
     }
 
     const order = draft.cardOrder;
@@ -3322,12 +3625,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         field: 'cardOrder',
         message: t('settings.error.cardOrder.count', { max: MAX_CARD_ORDER }),
         focus: populateOrderButton,
+        invalidControls: [populateOrderButton],
       });
     } else if (order.some((entry) => entry === '' || entry.length > MAX_CARD_ORDER_KEY)) {
       issues.push({
         field: 'cardOrder',
         message: t('settings.error.cardOrder.entry', { max: MAX_CARD_ORDER_KEY }),
         focus: populateOrderButton,
+        invalidControls: [populateOrderButton],
       });
     }
     return issues;
@@ -3346,7 +3651,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       lowQuotaThresholds: thresholdError,
       cardOrder: orderError,
     };
-    for (const issue of issues) setMessage(map[issue.field], issue.message);
+    for (const issue of issues) {
+      const errorNode = map[issue.field];
+      setMessage(errorNode, issue.message);
+      if (issue.invalidControls && errorNode.id !== '') {
+        for (const control of issue.invalidControls) {
+          control.setAttribute('aria-invalid', 'true');
+          control.setAttribute('aria-describedby', errorNode.id);
+        }
+      }
+    }
     const invalid: Array<[FormField, HTMLElement]> = [
       ['baseUrl', baseUrlInput],
       ['apiKey', apiKeyInput],
@@ -3377,6 +3691,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       showFormIssues(issues);
       return false;
     }
+    clearFormErrors();
     const validated = validateConfigSettingsValues(collectFormValues());
     if (!validated.ok) {
       setActionStatus(validated.message, 'error');
@@ -3558,6 +3873,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   ): HTMLElement => {
     const notice = el('div', 'settings-notice');
     notice.dataset.tone = tone;
+    if (tone === 'error') notice.setAttribute('role', 'alert');
     for (const line of lines) {
       if (line === null || line === '') continue;
       notice.append(el('p', '', line));
@@ -3795,7 +4111,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsClose.title = t('settings.close');
     setText(settingsDirtyLabel, t('settings.dirty'));
     settingsPath.title = t('config.copy');
-    settingsPath.setAttribute('aria-label', t('config.copy'));
+    setText(settingsPathHint, t('config.copy'));
     settingsTabList.setAttribute('aria-label', t('settings.tabs'));
     setText(formTab, t('settings.tab.form'));
     setText(rawTab, t('settings.tab.raw'));
@@ -3826,6 +4142,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     setText(providerCountNote, t('settings.providerIcons.limit', { max: MAX_PROVIDER_ICONS }));
     setText(mappingEmpty, t('settings.providerIcons.empty'));
     setText(addMappingButton, t('settings.providerIcons.add'));
+    updateMappingRowLabels();
     setText(thresholdLabelText, t('settings.lowQuotaThresholds'));
     setText(
       thresholdMetaNote,
@@ -3839,11 +4156,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       t('settings.lowQuotaThresholds.empty', { default: DEFAULT_LOW_QUOTA_THRESHOLD }),
     );
     setText(addThresholdButton, t('settings.lowQuotaThresholds.add'));
-    for (const row of thresholdRows) {
-      setText(row.providerLabel, t('settings.lowQuotaThresholds.provider'));
-      setText(row.thresholdLabel, t('settings.lowQuotaThresholds.threshold'));
-      setText(row.remove, t('settings.lowQuotaThresholds.remove'));
-    }
+    updateThresholdRowLabels();
     setText(orderLabelText, t('settings.cardOrder'));
     setText(orderEmpty, t('settings.cardOrder.empty'));
     setText(populateOrderLabel, t('settings.cardOrder.fill'));
@@ -3885,7 +4198,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsLoading = false;
     settingsOpen = false;
     settingsLayer.hidden = true;
-    for (const node of [header, toolbar, banner, usageCard, quotaCard, footer]) {
+    for (const node of [header, main, footer]) {
       node.removeAttribute('inert');
       (node as HTMLElement & { inert?: boolean }).inert = false;
     }
@@ -4137,7 +4450,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     settingsLoadSeq += 1;
     settingsOpen = true;
     settingsLayer.hidden = false;
-    for (const node of [header, toolbar, banner, usageCard, quotaCard, footer]) {
+    for (const node of [header, main, footer]) {
       node.setAttribute('inert', '');
       (node as HTMLElement & { inert?: boolean }).inert = true;
     }
@@ -4440,6 +4753,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   let started = false;
 
+  const onVisibilityChange = (): void => {
+    if (disposed || !started) return;
+    if (document.hidden) {
+      schedule(refreshSeconds);
+      return;
+    }
+    flushPendingRenders();
+    schedule(refreshSeconds);
+    if (lastRefreshAt === null || Date.now() - lastRefreshAt > refreshSeconds * 1000) {
+      void cycle('auto');
+    }
+  };
+
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
   const unsubscribeReady = host.onReady((context) => {
     if (disposed) return;
     // Theme and host facts are applied on every snapshot; the controls were
@@ -4467,10 +4795,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       // Wipe any open plaintext `apiKey` from the DOM and the draft closures;
       // a disposed panel must not keep the key in memory.
       closeSettings(true, false);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (timer !== undefined) {
         window.clearInterval(timer);
         timer = undefined;
       }
+      scheduledSeconds = undefined;
       if (toastTimer !== undefined) {
         window.clearTimeout(toastTimer);
         toastTimer = undefined;

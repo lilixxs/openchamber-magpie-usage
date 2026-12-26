@@ -2,6 +2,7 @@
 // figures, balance parts, and logo ids. Pure, so these are exact.
 import { describe, expect, test } from 'bun:test';
 
+import { logoDataUri, type LogoEntry } from '../src/panel/logos.ts';
 import {
   DEFAULT_LOW_QUOTA_THRESHOLD,
   decodeQuotas,
@@ -397,5 +398,56 @@ describe('low-quota thresholds', () => {
     expect(isLowQuota(100, 'r-magpie/gemini', thresholds)).toBe(true);
     expect(isLowQuota(10, 'r-magpie/other', thresholds)).toBe(true);
     expect(isLowQuota(10.1, 'r-magpie/other', thresholds)).toBe(false);
+  });
+});
+
+describe('logoDataUri caching', () => {
+  test('encodes an SVG LogoEntry once and returns the cached data URI on repeat calls', () => {
+    const originalEncode = globalThis.encodeURIComponent;
+    let encodeCalls = 0;
+    globalThis.encodeURIComponent = ((value: string | number | boolean) => {
+      encodeCalls += 1;
+      return originalEncode(value);
+    }) as typeof encodeURIComponent;
+
+    try {
+      const entry: LogoEntry = {
+        color: false,
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+      };
+      const first = logoDataUri(entry);
+      const second = logoDataUri(entry);
+      const third = logoDataUri(entry);
+
+      expect(first).toBe(`data:image/svg+xml;charset=utf-8,${originalEncode(entry.svg!)}`);
+      expect(second).toBe(first);
+      expect(third).toBe(first);
+      expect(encodeCalls).toBe(1);
+
+      const other: LogoEntry = { color: true, svg: entry.svg };
+      expect(logoDataUri(other)).toBe(first);
+      expect(encodeCalls).toBe(2);
+    } finally {
+      globalThis.encodeURIComponent = originalEncode;
+    }
+  });
+
+  test('preserves dataUrl and null semantics without invoking encodeURIComponent', () => {
+    const originalEncode = globalThis.encodeURIComponent;
+    let encodeCalls = 0;
+    globalThis.encodeURIComponent = ((value: string | number | boolean) => {
+      encodeCalls += 1;
+      return originalEncode(value);
+    }) as typeof encodeURIComponent;
+
+    try {
+      const raster: LogoEntry = { color: true, dataUrl: 'data:image/png;base64,AAAA' };
+      expect(logoDataUri(raster)).toBe('data:image/png;base64,AAAA');
+      expect(logoDataUri({ color: false })).toBeNull();
+      expect(logoDataUri({ color: false, svg: '', dataUrl: '' })).toBeNull();
+      expect(encodeCalls).toBe(0);
+    } finally {
+      globalThis.encodeURIComponent = originalEncode;
+    }
   });
 });
