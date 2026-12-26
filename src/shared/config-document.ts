@@ -161,6 +161,46 @@ export const inspectConfigDocument = (text: string): ConfigDocumentInspection =>
   return { state: 'ok', value: getNodeValue(tree) as Record<string, unknown>, tree };
 };
 
+type DocumentInspectionError = {
+  kind: 'invalid-json' | 'duplicate-key' | 'invalid';
+  code: 'config.syntax' | 'config.duplicateKey' | 'config.notObject';
+  params?: ConfigErrorParams;
+  line?: number;
+  column?: number;
+  message: string;
+};
+
+const describeDocumentInspectionError = (
+  inspection: Exclude<ConfigDocumentInspection, { state: 'ok' }>,
+): DocumentInspectionError => {
+  if (inspection.state === 'syntax') {
+    const first = inspection.details[0];
+    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(', ')})` : '';
+    return {
+      kind: 'invalid-json',
+      code: 'config.syntax',
+      ...(first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {}),
+      message: `The config file is not valid JSONC${detail}.`,
+    };
+  }
+
+  if (inspection.state === 'duplicate') {
+    const keys = inspection.keys.join(', ');
+    return {
+      kind: 'duplicate-key',
+      code: 'config.duplicateKey',
+      params: { keys },
+      message: `The config file repeats top-level keys: ${keys}.`,
+    };
+  }
+
+  return {
+    kind: 'invalid',
+    code: 'config.notObject',
+    message: 'The config file must hold a JSON object.',
+  };
+};
+
 const invalidConfig = (issue: ConfigFieldIssue, message: string): { config: ServiceConfig } => ({
   config: {
     ...fallbackConfig(),
@@ -296,48 +336,9 @@ const provedConfigMap = <T>(property: Node, body: string, spec: AstConfigMapSpec
 export const parseConfigText = (text: string): { config: ServiceConfig } => {
   const inspection = inspectConfigDocument(text);
 
-  if (inspection.state === 'syntax') {
-    const first = inspection.details[0];
-    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(', ')})` : '';
-    const message = `The config file is not valid JSONC${detail}.`;
-    return invalidConfig(
-      {
-        field: 'document',
-        kind: 'invalid-json',
-        code: 'config.syntax',
-        ...(first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {}),
-        message,
-      },
-      message,
-    );
-  }
-
-  if (inspection.state === 'duplicate') {
-    const keys = inspection.keys.join(', ');
-    const message = `The config file repeats top-level keys: ${keys}.`;
-    return invalidConfig(
-      {
-        field: 'document',
-        kind: 'duplicate-key',
-        code: 'config.duplicateKey',
-        params: { keys },
-        message,
-      },
-      message,
-    );
-  }
-
-  if (inspection.state === 'non-object') {
-    const message = 'The config file must hold a JSON object.';
-    return invalidConfig(
-      {
-        field: 'document',
-        kind: 'invalid',
-        code: 'config.notObject',
-        message,
-      },
-      message,
-    );
+  if (inspection.state !== 'ok') {
+    const error = describeDocumentInspectionError(inspection);
+    return invalidConfig({ field: 'document', ...error }, error.message);
   }
 
   const parsed = parseConfigObject(inspection.value);
@@ -723,6 +724,16 @@ const validateConfigMapNode = <T>(
   return { ok: true, value: result };
 };
 
+const validateRootConfigMap = <T>(
+  tree: Node,
+  fallback: Record<string, T>,
+  spec: AstConfigMapSpec<T>,
+): ConfigMapNodeValidation<T> => {
+  const property = findRootProperty(tree, spec.field);
+  if (!property) return { ok: true, value: fallback };
+  return validateConfigMapNode(property.children?.[1], spec);
+};
+
 /**
  * Writes the six non-order settings in place with `modify`/`applyEdits`, then
  * reuses {@link setCardOrderText} for `cardOrder` so the array keeps exactly
@@ -818,27 +829,9 @@ export const validateRawConfigDocument = (
 ): RawConfigValidationResult => {
   const inspection = inspectConfigDocument(text);
 
-  if (inspection.state === 'syntax') {
-    const first = inspection.details[0];
-    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(', ')})` : '';
-    return {
-      ok: false,
-      code: 'config.syntax',
-      ...(first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {}),
-      message: `The config file is not valid JSONC${detail}.`,
-    };
-  }
-  if (inspection.state === 'duplicate') {
-    const keys = inspection.keys.join(', ');
-    return {
-      ok: false,
-      code: 'config.duplicateKey',
-      params: { keys },
-      message: `The config file repeats top-level keys: ${keys}.`,
-    };
-  }
-  if (inspection.state === 'non-object') {
-    return { ok: false, code: 'config.notObject', message: 'The config file must hold a JSON object.' };
+  if (inspection.state !== 'ok') {
+    const { kind: _kind, ...error } = describeDocumentInspectionError(inspection);
+    return { ok: false, ...error };
   }
 
   const raw = inspection.value;
@@ -868,37 +861,28 @@ export const validateRawConfigDocument = (
 
   // Validate and rebuild map fields from the AST so own `__proto__` provider
   // keys survive as plain-object own data properties.
-  let providerIcons = validated.value.providerIcons;
-  const property = findRootProperty(inspection.tree, 'providerIcons');
-  if (property) {
-    const strict = validateConfigMapNode(property.children?.[1], PROVIDER_ICONS_AST_SPEC);
-    if (!strict.ok) {
-      return {
-        ok: false,
-        code: strict.code,
-        ...(strict.params ? { params: strict.params } : {}),
-        message: strict.message,
-      };
-    }
-    providerIcons = strict.value;
-  }
+  const providerIcons = validateRootConfigMap(
+    inspection.tree,
+    validated.value.providerIcons,
+    PROVIDER_ICONS_AST_SPEC,
+  );
+  if (!providerIcons.ok) return providerIcons;
 
-  let lowQuotaThresholds = validated.value.lowQuotaThresholds;
-  const thresholdProperty = findRootProperty(inspection.tree, 'lowQuotaThresholds');
-  if (thresholdProperty) {
-    const strict = validateConfigMapNode(thresholdProperty.children?.[1], LOW_QUOTA_THRESHOLDS_AST_SPEC);
-    if (!strict.ok) {
-      return {
-        ok: false,
-        code: strict.code,
-        ...(strict.params ? { params: strict.params } : {}),
-        message: strict.message,
-      };
-    }
-    lowQuotaThresholds = strict.value;
-  }
+  const lowQuotaThresholds = validateRootConfigMap(
+    inspection.tree,
+    validated.value.lowQuotaThresholds,
+    LOW_QUOTA_THRESHOLDS_AST_SPEC,
+  );
+  if (!lowQuotaThresholds.ok) return lowQuotaThresholds;
 
-  return { ok: true, values: { ...validated.value, providerIcons, lowQuotaThresholds } };
+  return {
+    ok: true,
+    values: {
+      ...validated.value,
+      providerIcons: providerIcons.value,
+      lowQuotaThresholds: lowQuotaThresholds.value,
+    },
+  };
 };
 
 /** The service's strict raw check, against the loopback default endpoint. */
