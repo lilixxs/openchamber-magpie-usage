@@ -184,6 +184,27 @@ const parseCreateBody = (text: string): string[] | null => {
 
 const digestAuthHeader = (value: string): Buffer => createHash('sha256').update(value, 'utf8').digest();
 
+type QuotaMode = 'refresh' | 'kept' | 'plain';
+
+const quotaModeFor = (kept: boolean, refresh: boolean): QuotaMode =>
+  refresh ? 'refresh' : kept ? 'kept' : 'plain';
+
+const inFlightKeyFor = (baseUrl: string, apiKey: string | null, mode: QuotaMode): string => {
+  const keyDigest =
+    apiKey === null ? 'none' : `key:${createHash('sha256').update(apiKey, 'utf8').digest('hex')}`;
+  return JSON.stringify([mode, baseUrl, keyDigest]);
+};
+
+type QuotaFetchResult =
+  | { ok: true; report: QuotaReport }
+  | {
+      ok: false;
+      kind: ServiceErrorKind;
+      status?: number;
+      endpoint: string;
+      message: string;
+    };
+
 export const createService = (options: ServiceOptions): LocalService => {
   const {
     port,
@@ -212,6 +233,15 @@ export const createService = (options: ServiceOptions): LocalService => {
   let lastGoodCards: QuotaCard[] | null = null;
   let lastGoodAt: number | null = null;
   let lastFreshAt: number | null = null;
+  let quotaCacheGeneration = 0;
+  const inFlightQuotas = new Map<string, Promise<QuotaFetchResult>>();
+  const invalidateQuotaCache = (): void => {
+    quotaCacheGeneration += 1;
+    inFlightQuotas.clear();
+    lastGoodCards = null;
+    lastGoodAt = null;
+    lastFreshAt = null;
+  };
   // Set when a write rebuilt a damaged file. In memory only: the panel shows
   // it until the service restarts; the previous text stays in the file comments.
   let recoveryNotice: ConfigRecovery | null = null;
@@ -397,11 +427,11 @@ export const createService = (options: ServiceOptions): LocalService => {
     if (pathname === '/v1/magpie/quotas') {
       const kept = requestUrl.searchParams.get('kept') === '1';
       const refresh = requestUrl.searchParams.get('refresh') === '1';
+      const { config } = await loadConfig();
       const current = now();
 
       // Manual refresh, inside the throttle window: answer from the last read.
       if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
-        const { config } = await loadConfig();
         const report: QuotaReport = {
           endpoint: config.baseUrl,
           host: config.host,
@@ -417,73 +447,122 @@ export const createService = (options: ServiceOptions): LocalService => {
         return;
       }
 
-      const { config } = await loadConfig();
-      const answer = await callUpstream(
-        config.baseUrl,
-        config.apiKey,
-        '/v1/magpie/quotas',
-        kept && !refresh ? { kept: '1' } : {},
-      );
-      if (!answer.ok) {
-        answerUpstreamFailure(response, answer.error, config.baseUrl);
+      const mode = quotaModeFor(kept, refresh);
+      const key = inFlightKeyFor(config.baseUrl, config.apiKey, mode);
+      let pending = inFlightQuotas.get(key);
+      if (!pending) {
+        const generation = quotaCacheGeneration;
+        const runQuotaFetch = async (): Promise<QuotaFetchResult> => {
+          const answer = await callUpstream(
+            config.baseUrl,
+            config.apiKey,
+            '/v1/magpie/quotas',
+            kept && !refresh ? { kept: '1' } : {},
+          );
+          if (!answer.ok) {
+            return {
+              ok: false,
+              kind: answer.error.kind,
+              status: answer.error.status,
+              endpoint: config.baseUrl,
+              message: answer.error.message,
+            };
+          }
+
+          const decoded = decodeQuotas(answer.value);
+          if (!decoded.ok) {
+            return {
+              ok: false,
+              kind: 'upstream-schema',
+              endpoint: config.baseUrl,
+              message: decoded.message,
+            };
+          }
+
+          let cards = decoded.value;
+          let stale = false;
+          let asOf = current;
+          // Whether the cards are the gateway's own cached answer. A fallback read
+          // below is a real read, so it clears this.
+          let fromCache = kept && !refresh;
+
+          if (kept && !refresh && cards.length === 0) {
+            // The gateway answered `kept=1` with nothing. Its cache is empty on
+            // this machine, so fall back to the last list we read; with none, make
+            // one ordinary read so the panel opens with cards instead of a blank.
+            fromCache = false;
+            if (generation === quotaCacheGeneration && lastGoodCards !== null) {
+              cards = lastGoodCards;
+              stale = true;
+              asOf = lastGoodAt ?? current;
+            } else {
+              const full = await callUpstream(config.baseUrl, config.apiKey, '/v1/magpie/quotas', {});
+              if (!full.ok) {
+                return {
+                  ok: false,
+                  kind: full.error.kind,
+                  status: full.error.status,
+                  endpoint: config.baseUrl,
+                  message: full.error.message,
+                };
+              }
+              const fullDecoded = decodeQuotas(full.value);
+              if (!fullDecoded.ok) {
+                return {
+                  ok: false,
+                  kind: 'upstream-schema',
+                  endpoint: config.baseUrl,
+                  message: fullDecoded.message,
+                };
+              }
+              cards = fullDecoded.value;
+            }
+          }
+
+          if (generation === quotaCacheGeneration) {
+            if (refresh) lastFreshAt = current;
+            if (cards.length > 0 && !stale) {
+              lastGoodCards = cards;
+              lastGoodAt = current;
+            }
+          }
+
+          return {
+            ok: true,
+            report: {
+              endpoint: config.baseUrl,
+              host: config.host,
+              loopback: config.loopback,
+              fetchedAt: new Date(current).toISOString(),
+              kept: fromCache,
+              throttled: false,
+              stale,
+              asOf: new Date(asOf).toISOString(),
+              cards,
+            },
+          };
+        };
+
+        const created = runQuotaFetch().finally(() => {
+          if (inFlightQuotas.get(key) === created) {
+            inFlightQuotas.delete(key);
+          }
+        });
+        inFlightQuotas.set(key, created);
+        pending = created;
+      }
+
+      const result = await pending;
+      if (!result.ok) {
+        fail(response, result.kind, {
+          status: result.status,
+          endpoint: result.endpoint,
+          message: result.message,
+        });
         return;
       }
 
-      const decoded = decodeQuotas(answer.value);
-      if (!decoded.ok) {
-        fail(response, 'upstream-schema', { endpoint: config.baseUrl, message: decoded.message });
-        return;
-      }
-
-      let cards = decoded.value;
-      let stale = false;
-      let asOf = current;
-      // Whether the cards are the gateway's own cached answer. A fallback read
-      // below is a real read, so it clears this.
-      let fromCache = kept && !refresh;
-
-      if (kept && !refresh && cards.length === 0) {
-        // The gateway answered `kept=1` with nothing. Its cache is empty on
-        // this machine, so fall back to the last list we read; with none, make
-        // one ordinary read so the panel opens with cards instead of a blank.
-        fromCache = false;
-        if (lastGoodCards !== null) {
-          cards = lastGoodCards;
-          stale = true;
-          asOf = lastGoodAt ?? current;
-        } else {
-          const full = await callUpstream(config.baseUrl, config.apiKey, '/v1/magpie/quotas', {});
-          if (!full.ok) {
-            answerUpstreamFailure(response, full.error, config.baseUrl);
-            return;
-          }
-          const fullDecoded = decodeQuotas(full.value);
-          if (!fullDecoded.ok) {
-            fail(response, 'upstream-schema', { endpoint: config.baseUrl, message: fullDecoded.message });
-            return;
-          }
-          cards = fullDecoded.value;
-        }
-      }
-
-      if (refresh) lastFreshAt = current;
-      if (cards.length > 0 && !stale) {
-        lastGoodCards = cards;
-        lastGoodAt = current;
-      }
-
-      const report: QuotaReport = {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(current).toISOString(),
-        kept: fromCache,
-        throttled: false,
-        stale,
-        asOf: new Date(asOf).toISOString(),
-        cards,
-      };
-      writeJson(response, 200, report);
+      writeJson(response, 200, result.report);
       return;
     }
 
@@ -571,9 +650,7 @@ export const createService = (options: ServiceOptions): LocalService => {
             validated.value.apiKey !== before.config.apiKey
           ) {
             // A different gateway or key: the cached cards belong to the old one.
-            lastGoodCards = null;
-            lastGoodAt = null;
-            lastFreshAt = null;
+            invalidateQuotaCache();
           }
         } else if (value.mode === 'raw') {
           if (typeof value.text !== 'string') {
@@ -591,9 +668,7 @@ export const createService = (options: ServiceOptions): LocalService => {
             validated.values.baseUrl !== before.config.baseUrl ||
             validated.values.apiKey !== before.config.apiKey
           ) {
-            lastGoodCards = null;
-            lastGoodAt = null;
-            lastFreshAt = null;
+            invalidateQuotaCache();
           }
         } else {
           fail(response, 'bad-request', { message: 'mode must be "form" or "raw".' });
