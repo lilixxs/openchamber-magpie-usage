@@ -1419,6 +1419,126 @@ describe('card order', () => {
     await tick();
     expect(cardKeys()[2]).toBe(OPENROUTER_KEY);
   });
+
+  test('consecutive keyboard moves keep focus on the moved card handle', async () => {
+    const host = makeHost();
+    start(host);
+    await tick();
+
+    const firstHandle = root.querySelectorAll<HTMLButtonElement>('.quo-logo')[0];
+    if (!firstHandle) throw new Error('missing first handle');
+    firstHandle.focus();
+    expect(document.activeElement === firstHandle).toBe(true);
+
+    let focusCalls = 0;
+    const originalFocus = firstHandle.focus.bind(firstHandle);
+    firstHandle.focus = (options?: FocusOptions) => {
+      focusCalls += 1;
+      originalFocus(options);
+    };
+
+    // Simulate Chromium dropping focus to body when insertBefore detaches a focused ancestor.
+    const sendKey = (key: string): void => {
+      const target = document.activeElement as HTMLElement;
+      target.blur();
+      const event = new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      target.dispatchEvent(event as unknown as Event);
+    };
+
+    sendKey('ArrowDown');
+    await tick();
+    expect(cardKeys()).toEqual([OPENROUTER_KEY, DEEPSEEK_KEY, OPENCODE_KEY]);
+    expect(document.activeElement === firstHandle).toBe(true);
+    expect(focusCalls).toBe(1);
+
+    sendKey('ArrowDown');
+    await tick();
+    expect(cardKeys()).toEqual([OPENROUTER_KEY, OPENCODE_KEY, DEEPSEEK_KEY]);
+    expect(document.activeElement === firstHandle).toBe(true);
+    expect(focusCalls).toBe(2);
+
+    sendKey('ArrowUp');
+    await tick();
+    expect(cardKeys()).toEqual([OPENROUTER_KEY, DEEPSEEK_KEY, OPENCODE_KEY]);
+    expect(document.activeElement === firstHandle).toBe(true);
+    expect(focusCalls).toBe(3);
+  });
+
+  test('refreshing quotas restores focus to the same card handle or summary', async () => {
+    let autoRefresh: (() => void) | null = null;
+    const originalSetInterval = window.setInterval;
+    window.setInterval = ((fn: TimerHandler) => {
+      if (typeof fn === 'function') autoRefresh = fn as () => void;
+      return 1;
+    }) as unknown as typeof window.setInterval;
+
+    try {
+      let cards = quotaCards();
+      const host = makeHost((request) =>
+        request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards })) : respondOk(request),
+      );
+      start(host);
+      await drain();
+      expect(autoRefresh).not.toBeNull();
+
+      const cardHandle = (key: string): HTMLButtonElement =>
+        root.querySelector<HTMLButtonElement>(`.quo-card[data-key="${key}"] .quo-logo`)!;
+      const cardSummary = (key: string): HTMLButtonElement =>
+        root.querySelector<HTMLButtonElement>(`.quo-card[data-key="${key}"] .quo-summary`)!;
+
+      // Trigger an auto-refresh cycle without moving focus.
+      const triggerRefresh = async (): Promise<void> => {
+        const before = host.requests.filter((r) => r.path === '/v1/magpie/quotas').length;
+        autoRefresh?.();
+        await drain();
+        const after = host.requests.filter((r) => r.path === '/v1/magpie/quotas').length;
+        expect(after).toBeGreaterThan(before);
+      };
+
+      // 1. Focus on .quo-logo survives refresh.
+      const openRouterLogoBefore = cardHandle(OPENROUTER_KEY);
+      openRouterLogoBefore.focus();
+      expect(document.activeElement === openRouterLogoBefore).toBe(true);
+
+      await triggerRefresh();
+      const openRouterLogoAfter = cardHandle(OPENROUTER_KEY);
+      expect(openRouterLogoAfter === openRouterLogoBefore).toBe(false);
+      expect(document.activeElement === openRouterLogoAfter).toBe(true);
+
+      // 2. Focus on .quo-summary survives refresh.
+      const deepSeekSummaryBefore = cardSummary(DEEPSEEK_KEY);
+      deepSeekSummaryBefore.focus();
+      expect(document.activeElement === deepSeekSummaryBefore).toBe(true);
+
+      await triggerRefresh();
+      const deepSeekSummaryAfter = cardSummary(DEEPSEEK_KEY);
+      expect(deepSeekSummaryAfter === deepSeekSummaryBefore).toBe(false);
+      expect(document.activeElement === deepSeekSummaryAfter).toBe(true);
+
+      // 3. When the focused card becomes an error card (no .quo-summary), focus falls back to its .quo-logo.
+      cards = quotaCards().map((card) =>
+        card.provider === 'r-magpie/deepseek' ? { ...card, error: 'upstream failed' } : card,
+      );
+      await triggerRefresh();
+      expect(root.querySelector(`.quo-card[data-key="${DEEPSEEK_KEY}"] .quo-summary`)).toBeNull();
+      expect(document.activeElement === cardHandle(DEEPSEEK_KEY)).toBe(true);
+
+      // 4. When the focused card is removed, focus falls back to the first remaining card's .quo-logo.
+      cards = quotaCards().filter((card) => card.provider !== 'r-magpie/deepseek');
+      await triggerRefresh();
+      expect(cardKeys()).toEqual([OPENROUTER_KEY, OPENCODE_KEY]);
+      expect(document.activeElement === cardHandle(OPENROUTER_KEY)).toBe(true);
+
+      // 5. When focus is outside quotaList, refresh does not pull focus into quotaList.
+      const periodBtn = periodButton('today');
+      periodBtn.focus();
+      expect(document.activeElement === periodBtn).toBe(true);
+      await triggerRefresh();
+      expect(document.activeElement === periodBtn).toBe(true);
+    } finally {
+      window.setInterval = originalSetInterval;
+    }
+  });
 });
 
 describe('card expansion', () => {
