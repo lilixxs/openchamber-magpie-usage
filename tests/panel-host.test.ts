@@ -4418,6 +4418,158 @@ describe('host font faces', () => {
 });
 
 /* -------------------------------------------------------------------------- */
+/* Per-provider low-quota thresholds                                          */
+/* -------------------------------------------------------------------------- */
+
+describe('per-provider low-quota thresholds', () => {
+  const twoProviderCards = (): QuotaCard[] => [
+    {
+      provider: 'r-magpie/claude',
+      name: 'Claude',
+      kind: 'plan',
+      plan: 'Max',
+      user: null,
+      balance: null,
+      error: null,
+      readAt: null,
+      from: null,
+      windows: [quotaWindow({ name: '5 hours', used: 85, remaining: 15 })],
+    },
+    {
+      provider: 'r-magpie/codex',
+      name: 'Codex',
+      kind: 'plan',
+      plan: 'Plus',
+      user: null,
+      balance: null,
+      error: null,
+      readAt: null,
+      from: null,
+      windows: [
+        quotaWindow({ name: '5 hours', used: 85, remaining: 15 }),
+        quotaWindow({ name: '7 days', used: 99.6, remaining: 0.4 }),
+      ],
+    },
+  ];
+
+  test('applies per-provider thresholds to data-low and falls back to 0.5% for unconfigured providers', async () => {
+    const cfg = configReport({ lowQuotaThresholds: { claude: 20 } });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(cfg);
+      if (request.path === '/config/raw') return json(rawReport(cfg));
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: twoProviderCards() }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const cards = [...root.querySelectorAll('.quo-card')] as HTMLElement[];
+    expect(cards.length).toBe(2);
+
+    const claudeFills = [...(cards[0]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
+    expect(claudeFills.length).toBe(1);
+    // 15% remaining <= 20% claude threshold -> low
+    expect(claudeFills[0]?.dataset.low).toBe('true');
+    expect(text(cards[0]?.querySelector('.q-win-low') ?? null)).toBe('Low');
+
+    const codexFills = [...(cards[1]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
+    expect(codexFills.length).toBe(2);
+    // 15% remaining > 0.5% default -> not low; 0.4% remaining <= 0.5% default -> low
+    expect(codexFills[0]?.dataset.low).toBeUndefined();
+    expect(codexFills[1]?.dataset.low).toBe('true');
+  });
+
+  test('settings modal form supports adding, editing, validating, removing, and saving lowQuotaThresholds with live card update', async () => {
+    let current = configReport({ lowQuotaThresholds: { claude: 20 } });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(current);
+      if (request.path === '/config/raw') return json(rawReport(current));
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: twoProviderCards() }));
+      if (request.path === '/config/save') {
+        const body = JSON.parse(request.body ?? '{}') as {
+          mode?: string;
+          values?: ConfigSettingsValues;
+        };
+        if (body.mode === 'form' && body.values) {
+          current = configReport({
+            ...current,
+            lowQuotaThresholds: body.values.lowQuotaThresholds,
+          });
+        }
+        return json({ ok: true, recovery: null });
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    await openSettings();
+
+    // Existing row for claude = 20 is rendered
+    const rows = () => [...root.querySelectorAll('.threshold-row')] as HTMLElement[];
+    expect(rows().length).toBe(1);
+    const firstInputs = rows()[0]?.querySelectorAll('input') ?? [];
+    expect((firstInputs[0] as HTMLInputElement).value).toBe('claude');
+    expect((firstInputs[1] as HTMLInputElement).value).toBe('20');
+
+    // Add a new row for codex = 25
+    const addBtn = buttonWith('Add threshold') as HTMLButtonElement;
+    addBtn.click();
+    await tick();
+    expect(rows().length).toBe(2);
+    const secondInputs = rows()[1]?.querySelectorAll('input') ?? [];
+    const providerInput = secondInputs[0] as HTMLInputElement;
+    const valueInput = secondInputs[1] as HTMLInputElement;
+
+    // Out-of-range validation check (> 100)
+    providerInput.value = 'codex';
+    providerInput.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
+    valueInput.value = '150';
+    valueInput.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
+    await tick();
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+    expect(host.requests.filter((r) => r.path === '/config/save').length).toBe(0);
+
+    // Fix value to 25 and save
+    valueInput.value = '25';
+    valueInput.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
+    await tick();
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const saves = host.requests.filter((r) => r.path === '/config/save');
+    expect(saves.length).toBe(1);
+    const savedBody = JSON.parse(saves[0]?.body ?? '{}') as { values?: ConfigSettingsValues };
+    expect(savedBody.values?.lowQuotaThresholds).toEqual({ claude: 20, codex: 25 });
+
+    // Live quota card update: codex's 15% window is now flagged as low (15 <= 25)
+    const cards = [...root.querySelectorAll('.quo-card')] as HTMLElement[];
+    const codexWins = [...(cards[1]?.querySelectorAll('.q-win') ?? [])] as HTMLElement[];
+    expect(codexWins[0]?.querySelector<HTMLElement>('.q-fill')?.dataset.low).toBe('true');
+    expect(codexWins[0]?.querySelector<HTMLElement>('.q-win-fig')?.dataset.low).toBe('true');
+    expect(text(codexWins[0]?.querySelector('.q-win-low') ?? null)).toBe('Low');
+    expect(codexWins[0]?.querySelector('.q-track')?.getAttribute('aria-valuetext')).toBe('15% left, low');
+
+    // Reopen settings, remove claude row, and save again
+    await openSettings();
+    const removeBtn = rows()[0]?.querySelector('button') as HTMLButtonElement;
+    removeBtn.click();
+    await tick();
+    expect(rows().length).toBe(1);
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    const claudeWin = cards[0]?.querySelector<HTMLElement>('.q-win');
+    // claude reverted to 0.5% default, so 15% remaining is no longer low
+    expect(claudeWin?.querySelector<HTMLElement>('.q-fill')?.dataset.low).toBeUndefined();
+    expect(claudeWin?.querySelector<HTMLElement>('.q-win-fig')?.dataset.low).toBeUndefined();
+    expect(claudeWin?.querySelector('.q-win-low')).toBeNull();
+    expect(claudeWin?.querySelector('.q-track')?.getAttribute('aria-valuetext')).toBeNull();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
 /* Quota card accessibility                                                   */
 /* -------------------------------------------------------------------------- */
 
@@ -4711,150 +4863,5 @@ describe('snapshot endpoint and fallback', () => {
       ['POST', '/config/save', undefined],
       ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
     ]);
-  });
-});
-
-/* -------------------------------------------------------------------------- */
-/* Per-provider low-quota thresholds                                          */
-/* -------------------------------------------------------------------------- */
-
-describe('per-provider low-quota thresholds', () => {
-  const twoProviderCards = (): QuotaCard[] => [
-    {
-      provider: 'r-magpie/claude',
-      name: 'Claude',
-      kind: 'plan',
-      plan: 'Max',
-      user: null,
-      balance: null,
-      error: null,
-      readAt: null,
-      from: null,
-      windows: [quotaWindow({ name: '5 hours', used: 85, remaining: 15 })],
-    },
-    {
-      provider: 'r-magpie/codex',
-      name: 'Codex',
-      kind: 'plan',
-      plan: 'Plus',
-      user: null,
-      balance: null,
-      error: null,
-      readAt: null,
-      from: null,
-      windows: [
-        quotaWindow({ name: '5 hours', used: 85, remaining: 15 }),
-        quotaWindow({ name: '7 days', used: 99.6, remaining: 0.4 }),
-      ],
-    },
-  ];
-
-  test('applies per-provider thresholds to data-low and falls back to 0.5% for unconfigured providers', async () => {
-    const cfg = configReport({ lowQuotaThresholds: { claude: 20 } });
-    const host = makeHost((request) => {
-      if (request.path === '/config') return json(cfg);
-      if (request.path === '/config/raw') return json(rawReport(cfg));
-      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: twoProviderCards() }));
-      return respondOk(request);
-    });
-    start(host);
-    await drain();
-
-    const cards = [...root.querySelectorAll('.quo-card')] as HTMLElement[];
-    expect(cards.length).toBe(2);
-
-    const claudeFills = [...(cards[0]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
-    expect(claudeFills.length).toBe(1);
-    // 15% remaining <= 20% claude threshold -> low
-    expect(claudeFills[0]?.dataset.low).toBe('true');
-
-    const codexFills = [...(cards[1]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
-    expect(codexFills.length).toBe(2);
-    // 15% remaining > 0.5% default -> not low; 0.4% remaining <= 0.5% default -> low
-    expect(codexFills[0]?.dataset.low).toBeUndefined();
-    expect(codexFills[1]?.dataset.low).toBe('true');
-  });
-
-  test('settings modal form supports adding, editing, validating, removing, and saving lowQuotaThresholds with live card update', async () => {
-    let current = configReport({ lowQuotaThresholds: { claude: 20 } });
-    const host = makeHost((request) => {
-      if (request.path === '/config') return json(current);
-      if (request.path === '/config/raw') return json(rawReport(current));
-      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: twoProviderCards() }));
-      if (request.path === '/config/save') {
-        const body = JSON.parse(request.body ?? '{}') as {
-          mode?: string;
-          values?: ConfigSettingsValues;
-        };
-        if (body.mode === 'form' && body.values) {
-          current = configReport({
-            ...current,
-            lowQuotaThresholds: body.values.lowQuotaThresholds,
-          });
-        }
-        return json({ ok: true, recovery: null });
-      }
-      return respondOk(request);
-    });
-    start(host);
-    await drain();
-
-    await openSettings();
-
-    // Existing row for claude = 20 is rendered
-    const rows = () => [...root.querySelectorAll('.threshold-row')] as HTMLElement[];
-    expect(rows().length).toBe(1);
-    const firstInputs = rows()[0]?.querySelectorAll('input') ?? [];
-    expect((firstInputs[0] as HTMLInputElement).value).toBe('claude');
-    expect((firstInputs[1] as HTMLInputElement).value).toBe('20');
-
-    // Add a new row for codex = 25
-    const addBtn = buttonWith('Add threshold') as HTMLButtonElement;
-    addBtn.click();
-    await tick();
-    expect(rows().length).toBe(2);
-    const secondInputs = rows()[1]?.querySelectorAll('input') ?? [];
-    const providerInput = secondInputs[0] as HTMLInputElement;
-    const valueInput = secondInputs[1] as HTMLInputElement;
-
-    // Out-of-range validation check (> 100)
-    providerInput.value = 'codex';
-    providerInput.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
-    valueInput.value = '150';
-    valueInput.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
-    await tick();
-    (buttonWith('Save') as HTMLButtonElement).click();
-    await tick();
-    expect(host.requests.filter((r) => r.path === '/config/save').length).toBe(0);
-
-    // Fix value to 25 and save
-    valueInput.value = '25';
-    valueInput.dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
-    await tick();
-    (buttonWith('Save') as HTMLButtonElement).click();
-    await drain();
-
-    const saves = host.requests.filter((r) => r.path === '/config/save');
-    expect(saves.length).toBe(1);
-    const savedBody = JSON.parse(saves[0]?.body ?? '{}') as { values?: ConfigSettingsValues };
-    expect(savedBody.values?.lowQuotaThresholds).toEqual({ claude: 20, codex: 25 });
-
-    // Live quota card update: codex's 15% window is now flagged as low (15 <= 25)
-    const cards = [...root.querySelectorAll('.quo-card')] as HTMLElement[];
-    const codexFills = [...(cards[1]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
-    expect(codexFills[0]?.dataset.low).toBe('true');
-
-    // Reopen settings, remove claude row, and save again
-    await openSettings();
-    const removeBtn = rows()[0]?.querySelector('button') as HTMLButtonElement;
-    removeBtn.click();
-    await tick();
-    expect(rows().length).toBe(1);
-    (buttonWith('Save') as HTMLButtonElement).click();
-    await drain();
-
-    const claudeFills = [...(cards[0]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
-    // claude reverted to 0.5% default, so 15% remaining is no longer low
-    expect(claudeFills[0]?.dataset.low).toBeUndefined();
   });
 });

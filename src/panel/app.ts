@@ -1356,8 +1356,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   };
 
   /**
-   * Updates the `data-low` indicator on already-rendered quota bars after a
-   * `/config` read, without rebuilding the list or disturbing focus/open state.
+   * Updates the low-quota indicators (`data-low`, badge, and progressbar ARIA)
+   * on already-rendered quota windows after a `/config` read, without
+   * rebuilding the list or disturbing focus/open state.
    */
   const refreshLowQuotaIndicators = (): void => {
     if (state.dragging) return;
@@ -1367,13 +1368,36 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         provider === '' ? null : provider,
         state.config?.lowQuotaThresholds,
       );
-      for (const fill of cardNode.querySelectorAll<HTMLElement>('.q-fill')) {
+      for (const win of cardNode.querySelectorAll<HTMLElement>('.q-win')) {
+        const fill = win.querySelector<HTMLElement>('.q-fill');
+        if (!fill) continue;
         const rawLeft = fill.dataset.left;
         const left = rawLeft === undefined || rawLeft === '' ? null : Number(rawLeft);
-        if (left !== null && Number.isFinite(left) && left <= threshold) {
+        const low = left !== null && Number.isFinite(left) && left <= threshold;
+        if (low) {
           fill.dataset.low = 'true';
         } else {
           delete fill.dataset.low;
+        }
+        const fig = win.querySelector<HTMLElement>('.q-win-fig');
+        if (fig) {
+          if (low) fig.dataset.low = 'true';
+          else delete fig.dataset.low;
+        }
+        const head = win.querySelector<HTMLElement>('.q-win-head');
+        const badge = head?.querySelector<HTMLElement>('.q-win-low') ?? null;
+        if (low) {
+          if (!badge && head) head.append(el('span', 'q-win-low', t('quota.low')));
+        } else if (badge) {
+          badge.remove();
+        }
+        const track = win.querySelector<HTMLElement>('.q-track');
+        if (track && left !== null && Number.isFinite(left)) {
+          if (low) {
+            track.setAttribute('aria-valuetext', t('quota.lowValueText', { percent: formatPercent(left / 100) }));
+          } else {
+            track.removeAttribute('aria-valuetext');
+          }
         }
       }
     }
