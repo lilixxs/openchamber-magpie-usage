@@ -6,6 +6,8 @@ import { logoDataUri, type LogoEntry } from '../src/panel/logos.ts';
 import {
   DEFAULT_LOW_QUOTA_THRESHOLD,
   decodeQuotas,
+  describeServiceError,
+  isServiceError,
   type QuotaCard,
   type QuotaWindow,
 } from '../src/shared/magpie.ts';
@@ -448,5 +450,19 @@ describe('logoDataUri caching', () => {
     } finally {
       globalThis.encodeURIComponent = originalEncode;
     }
+  });
+});
+
+describe('quota error contract', () => {
+  test('recognises upstream-rate-limited with retryAfterSeconds and endpoint', () => {
+    const err = {
+      kind: 'upstream-rate-limited' as const,
+      message: describeServiceError('upstream-rate-limited'),
+      status: 429,
+      retryAfterSeconds: 45,
+      endpoint: 'https://gateway.example',
+    };
+    expect(isServiceError(err)).toBe(true);
+    expect(err.message).toContain('HTTP 429');
   });
 });

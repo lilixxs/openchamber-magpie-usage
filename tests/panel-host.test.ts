@@ -86,6 +86,7 @@ const start = (host: FakeHost, context: Partial<HostReadyContext> = {}): PanelHa
 const text = (node: Element | null): string => node?.textContent ?? '';
 
 const banner = (): HTMLElement => root.querySelector('.banner') as HTMLElement;
+const bannerText = (): HTMLElement => root.querySelector('.banner-text') as HTMLElement;
 
 const badge = (): HTMLElement => root.querySelector('.badge-slot .oc-sdk-badge') as HTMLElement;
 
@@ -1100,7 +1101,7 @@ describe('host request errors', () => {
       await tick();
 
       expect(banner().hidden).toBe(false);
-      expect(text(banner())).toBe(hostErrorCase(code));
+      expect(text(bannerText())).toBe(hostErrorCase(code));
       expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
     });
   }
@@ -1128,6 +1129,11 @@ const SERVICE_ERRORS: ServiceErrorCase[] = [
     kind: 'upstream-forbidden',
     expected: 'The gateway refused this key (HTTP 403). It is limited to other models or accounts.',
     upstreamStatus: 403,
+  },
+  {
+    kind: 'upstream-rate-limited',
+    expected: 'The gateway is rate limiting requests (HTTP 429). Auto-refresh is temporarily paused.',
+    upstreamStatus: 429,
   },
   { kind: 'upstream-status', expected: 'The gateway answered with an unexpected status.' },
   { kind: 'upstream-timeout', expected: 'The gateway did not answer in time.' },
@@ -1166,9 +1172,12 @@ describe('service error vocabulary', () => {
       start(host);
       await tick();
 
-      const suffix = item.upstreamStatus === undefined ? '' : ` (HTTP ${item.upstreamStatus})`;
+      const suffix =
+        item.upstreamStatus === undefined || item.expected.includes(`HTTP ${item.upstreamStatus}`)
+          ? ''
+          : ` (HTTP ${item.upstreamStatus})`;
       expect(banner().hidden).toBe(false);
-      expect(text(banner())).toBe(`${item.expected}${suffix}`);
+      expect(text(bannerText())).toBe(`${item.expected}${suffix}`);
       expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
     });
   }
@@ -1181,7 +1190,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered HTTP 502 with something that is not JSON.');
+    expect(text(bannerText())).toBe('The local service answered HTTP 502 with something that is not JSON.');
     expect(text(root)).not.toContain('UPSTREAM_TEXT_SECRET');
   });
 
@@ -1190,7 +1199,7 @@ describe('malformed answers', () => {
     start(host);
     await tick();
 
-    expect(text(banner())).toBe('The local service answered HTTP 200 with something that is not JSON.');
+    expect(text(bannerText())).toBe('The local service answered HTTP 200 with something that is not JSON.');
   });
 
   test('a usage answer without totals is a shape error', async () => {
@@ -1199,7 +1208,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered /v1/magpie/usage with an unexpected shape.');
+    expect(text(bannerText())).toBe('The local service answered /v1/magpie/usage with an unexpected shape.');
   });
 
   test('a quota answer without a cards array is a shape error', async () => {
@@ -1228,7 +1237,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered /config with an unexpected shape.');
+    expect(text(bannerText())).toBe('The local service answered /config with an unexpected shape.');
     releaseUsage();
     await tick();
   });
@@ -4785,8 +4794,12 @@ describe('snapshot endpoint and fallback', () => {
     expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
       ['GET', '/v1/magpie/snapshot', { period: 'today', kept: '1' }],
     ]);
-    // Usage KPIs rendered normally, banner stays hidden, quota shows error card.
-    expect(banner().hidden).toBe(true);
+    // Usage KPIs rendered normally, degraded badge & banner reflect quota failure, quota shows error card with Retry.
+    expect(banner().hidden).toBe(false);
+    expect(banner().dataset.tone).toBe('warning');
+    expect(text(bannerText())).toContain('did not answer in time');
+    expect(text(badge())).toBe('degraded');
+    expect(badge().getAttribute('data-tone')).toBe('warning');
     expect([...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent)).toEqual([
       '3.5k',
       '66.7%',
@@ -4795,6 +4808,7 @@ describe('snapshot endpoint and fallback', () => {
       '3.5',
     ]);
     expect(text(root.querySelector('.quo-error .quota-err'))).toContain('did not answer in time');
+    expect(root.querySelector('.quo-error .quo-retry')).not.toBeNull();
   });
 
   test('preserves partial error rendering when usage fails and quotas succeeds', async () => {
@@ -6202,5 +6216,326 @@ describe('settings row labels, validation bindings, and error live regions', () 
     (buttonWith('Check again') as HTMLButtonElement).click();
     await drain();
     expect(notices.querySelector('.settings-notice[data-tone="error"]')).toBeNull();
+  });
+});
+
+describe('stale-while-error, aggregated health, inline recovery, and rate-limit backoff', () => {
+  test('retains KPIs, chart, and quota cards with stale markers on transient failure and recovers on Retry', async () => {
+    let failSnapshot = false;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        if (failSnapshot) {
+          return json(
+            snapshotReport({
+              usage: {
+                ok: false,
+                error: { kind: 'upstream-timeout', message: 'timeout', endpoint: 'https://gw.example' },
+              },
+              quotas: {
+                ok: false,
+                error: { kind: 'upstream-timeout', message: 'timeout', endpoint: 'https://gw.example' },
+              },
+            }),
+          );
+        }
+        return json(snapshotReport());
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const kpisBefore = [...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent);
+    const barsBefore = root.querySelectorAll('.chart .bar').length;
+    const cardsBefore = [...root.querySelectorAll('.quo-card .quo-name')].map((n) => n.textContent);
+    expect(kpisBefore).toEqual(['3.5k', '66.7%', '10', '≈$1.23', '3.5']);
+    expect(barsBefore).toBeGreaterThan(0);
+    expect(cardsBefore).toEqual(['DeepSeek', 'OpenRouter', 'OpenCode Go']);
+    expect(text(badge())).toBe('ready');
+
+    // Trigger transient failure via manual refresh.
+    failSnapshot = true;
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await drain();
+
+    // All previously loaded data is preserved.
+    expect([...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent)).toEqual(kpisBefore);
+    expect(root.querySelectorAll('.chart .bar').length).toBe(barsBefore);
+    expect([...root.querySelectorAll('.quo-card .quo-name')].map((n) => n.textContent)).toEqual(cardsBefore);
+
+    // Stale markers, degraded badge, and warning banner with Retry are shown.
+    const staleBadges = [...root.querySelectorAll<HTMLElement>('.stamp-stale')];
+    expect(staleBadges.length).toBe(2);
+    expect(staleBadges.every((node) => !node.hidden)).toBe(true);
+    expect(text(badge())).toBe('degraded');
+    expect(badge().getAttribute('data-tone')).toBe('warning');
+    expect(banner().hidden).toBe(false);
+    expect(banner().dataset.tone).toBe('warning');
+    expect(text(bannerText())).toContain('https://gw.example');
+
+    // Click inline Retry to recover.
+    failSnapshot = false;
+    (root.querySelector('.banner-retry') as HTMLButtonElement).click();
+    await drain();
+
+    expect(banner().hidden).toBe(true);
+    expect(staleBadges.every((node) => node.hidden)).toBe(true);
+    expect(text(badge())).toBe('ready');
+    expect(badge().getAttribute('data-tone')).toBe('success');
+  });
+
+  test('clears old endpoint data when endpointChanged is true and new endpoint fails', async () => {
+    let failNewEndpoint = false;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        if (failNewEndpoint) {
+          return json(
+            snapshotReport({
+              config: configReport({ baseUrl: 'https://new-gw.example', host: 'new-gw.example', loopback: false }),
+              usage: {
+                ok: false,
+                error: { kind: 'upstream-unauthorized', status: 401, message: 'unauthorized', endpoint: 'https://new-gw.example' },
+              },
+              quotas: {
+                ok: false,
+                error: { kind: 'upstream-unauthorized', status: 401, message: 'unauthorized', endpoint: 'https://new-gw.example' },
+              },
+            }),
+          );
+        }
+        return json(snapshotReport());
+      }
+      if (request.method === 'POST' && request.path === '/config/save') {
+        failNewEndpoint = true;
+        return json({ ok: true, revision: 'rev-2' });
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+    expect(root.querySelectorAll('.quo-card .quo-name').length).toBe(3);
+
+    await openSettings();
+    setAndFire(formInput('#settings-base-url'), 'https://new-gw.example');
+    await tick();
+    (root.querySelector('.settings-action-primary') as HTMLButtonElement).click();
+    await drain();
+
+    // Old endpoint KPIs and quota cards must be cleared; first-load error card is shown.
+    expect([...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent)).toEqual(['—', '—', '—', '—', '—']);
+    expect(root.querySelectorAll('.quo-card.quo-error').length).toBe(1);
+    expect(root.querySelector('.quo-error .quo-retry')).not.toBeNull();
+    expect(root.querySelector('.quo-error .quo-open-settings')).not.toBeNull();
+    expect(text(badge())).toBe('error');
+    expect(text(root.querySelector('.panel-toast'))).toContain('refreshing data failed');
+  });
+
+  test('preserves config error banner and degraded badge when usage succeeds in snapshot', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json({
+          config: { invalidShape: true },
+          usage: { ok: true, value: usageReport('today') },
+          quotas: { ok: true, value: quotaReport({ kept: true }) },
+        });
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+    expect(banner().hidden).toBe(false);
+    expect(text(bannerText())).toBe('The local service answered /config with an unexpected shape.');
+    expect(text(badge())).toBe('degraded');
+    expect(badge().getAttribute('data-tone')).toBe('warning');
+  });
+
+  test('deduplicates HTTP 401/403 status codes, displays endpoint, and opens settings from banner', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            usage: {
+              ok: false,
+              error: {
+                kind: 'upstream-unauthorized',
+                status: 401,
+                message: 'unauthorized',
+                endpoint: 'https://auth-gw.example',
+              },
+            },
+            quotas: {
+              ok: false,
+              error: {
+                kind: 'upstream-forbidden',
+                status: 403,
+                message: 'forbidden',
+                endpoint: 'https://auth-gw.example',
+              },
+            },
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const msg = text(bannerText());
+    expect(msg.match(/HTTP 401/g)?.length).toBe(1);
+    expect(msg.match(/HTTP 403/g)?.length).toBe(1);
+    expect(msg).toContain('https://auth-gw.example');
+
+    const openBtn = root.querySelector('.banner-settings') as HTMLButtonElement;
+    expect(openBtn.hidden).toBe(false);
+    openBtn.click();
+    await drain();
+    expect((root.querySelector('#settings-layer') as HTMLElement).hidden).toBe(false);
+  });
+
+  test('serializes saveSettings reload behind an in-flight cycle and shows failure toast when reload fails', async () => {
+    let releaseFirstSnapshot!: () => void;
+    const firstSnapshotGate = new Promise<void>((resolve) => {
+      releaseFirstSnapshot = resolve;
+    });
+    let snapshotCalls = 0;
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    let failNextConfig = false;
+
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        snapshotCalls += 1;
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        try {
+          if (snapshotCalls === 2) {
+            await firstSnapshotGate;
+          }
+          return json(snapshotReport());
+        } finally {
+          inFlight -= 1;
+        }
+      }
+      if (request.path === '/config' && failNextConfig) {
+        return json({ error: { kind: 'internal', message: 'boom' } }, 500);
+      }
+      if (request.method === 'POST' && request.path === '/config/save') {
+        failNextConfig = true;
+        return json({ ok: true, revision: 'rev-next' });
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+    expect(snapshotCalls).toBe(1);
+
+    await openSettings();
+    setAndFire(formInput('#settings-refresh'), '45');
+    await tick();
+
+    // Start a manual refresh that stays in flight while saveSettings runs.
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await tick();
+
+    // Click Save; it saves immediately and then waits for the in-flight snapshot before reloading config.
+    (root.querySelector('.settings-action-primary') as HTMLButtonElement).click();
+    await tick();
+    expect(maxConcurrent).toBe(1);
+
+    releaseFirstSnapshot();
+    await drain();
+
+    expect(maxConcurrent).toBe(1);
+    expect(text(root.querySelector('.panel-toast'))).toContain('refreshing data failed');
+  });
+
+  test('displays 429 wait hint, pauses auto-polling during Retry-After backoff, and still allows manual Retry', async () => {
+    let intervalCallback: (() => void) | null = null;
+    const origSetInterval = window.setInterval;
+    const origClearInterval = window.clearInterval;
+    window.setInterval = ((fn: () => void) => {
+      intervalCallback = fn;
+      return 12345 as unknown as ReturnType<typeof window.setInterval>;
+    }) as typeof window.setInterval;
+    window.clearInterval = (() => {}) as typeof window.clearInterval;
+
+    try {
+      let rateLimited = false;
+      let snapshotCalls = 0;
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          snapshotCalls += 1;
+          if (rateLimited) {
+            return json(
+              snapshotReport({
+                usage: {
+                  ok: false,
+                  error: {
+                    kind: 'upstream-rate-limited',
+                    status: 429,
+                    retryAfterSeconds: 120,
+                    message: 'rate limited',
+                    endpoint: 'https://gw.example',
+                  },
+                },
+                quotas: {
+                  ok: false,
+                  error: {
+                    kind: 'upstream-rate-limited',
+                    status: 429,
+                    retryAfterSeconds: 120,
+                    message: 'rate limited',
+                    endpoint: 'https://gw.example',
+                  },
+                },
+              }),
+            );
+          }
+          return json(snapshotReport());
+        }
+        return respondOk(request);
+      });
+
+      start(host);
+      await drain();
+      expect(snapshotCalls).toBe(1);
+      expect(intervalCallback).not.toBeNull();
+
+      // Next auto-poll hits HTTP 429 with Retry-After: 120s.
+      rateLimited = true;
+      intervalCallback!();
+      await drain();
+      expect(snapshotCalls).toBe(2);
+      expect(banner().hidden).toBe(false);
+      expect(text(bannerText())).toContain('HTTP 429');
+      expect(text(bannerText())).toContain('2m');
+      expect(text(bannerText())).toContain('https://gw.example');
+      // Prior KPIs remain visible.
+      expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+
+      // Subsequent auto-poll inside the 120s backoff window is skipped!
+      intervalCallback!();
+      await drain();
+      expect(snapshotCalls).toBe(2);
+
+      // Manual Retry bypasses the auto-poll backoff and recovers.
+      rateLimited = false;
+      (root.querySelector('.banner-retry') as HTMLButtonElement).click();
+      await drain();
+      expect(snapshotCalls).toBe(3);
+      expect(banner().hidden).toBe(true);
+      expect(text(badge())).toBe('ready');
+    } finally {
+      window.setInterval = origSetInterval;
+      window.clearInterval = origClearInterval;
+    }
   });
 });

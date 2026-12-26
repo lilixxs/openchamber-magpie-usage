@@ -574,6 +574,8 @@ var describeServiceError = (kind) => {
       return "The gateway rejected the API key (HTTP 401). Check apiKey in the config file.";
     case "upstream-forbidden":
       return "The gateway refused this key (HTTP 403). It is limited to other models or accounts.";
+    case "upstream-rate-limited":
+      return "The gateway is rate limiting requests (HTTP 429).";
     case "upstream-status":
       return "The gateway answered with an unexpected status.";
     case "upstream-timeout":
@@ -3200,6 +3202,7 @@ var saveConfigRaw = (path, text, options) => serialized(() => saveRawOnce(path, 
 
 // src/service/upstream.ts
 var DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+var MAX_RETRY_AFTER_SECONDS = 3600;
 var MAX_REDIRECTS = 3;
 var joinPath = (baseUrl, path) => `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 var isAbort = (error) => {
@@ -3208,11 +3211,30 @@ var isAbort = (error) => {
   const name = error.name;
   return name === "TimeoutError" || name === "AbortError";
 };
-var failure = (kind, status) => ({
+var failure = (kind, status, retryAfterSeconds) => ({
   kind,
   status,
+  ...retryAfterSeconds === undefined ? {} : { retryAfterSeconds },
   message: describeServiceError(kind)
 });
+var parseRetryAfterSeconds = (header, nowMs = Date.now()) => {
+  if (header === null)
+    return;
+  const trimmed = header.trim();
+  if (trimmed === "")
+    return;
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed))
+      return;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, Math.floor(parsed)));
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp))
+    return;
+  const deltaSeconds = Math.ceil((timestamp - nowMs) / 1000);
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, deltaSeconds));
+};
 var cancelBody = async (response) => {
   await response.body?.cancel().catch(() => {
     return;
@@ -3274,7 +3296,8 @@ var requestUpstream = async (options) => {
     query,
     timeoutMs,
     fetchImpl,
-    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES
+    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
+    now = Date.now
   } = options;
   let target;
   try {
@@ -3341,6 +3364,10 @@ var requestUpstream = async (options) => {
         return { ok: false, error: failure("upstream-unauthorized", 401) };
       if (response.status === 403)
         return { ok: false, error: failure("upstream-forbidden", 403) };
+      if (response.status === 429) {
+        const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"), now());
+        return { ok: false, error: failure("upstream-rate-limited", 429, retryAfterSeconds) };
+      }
       return { ok: false, error: failure("upstream-status", response.status) };
     }
     const contentLength = parseContentLength(response.headers.get("content-length"));
@@ -3399,7 +3426,8 @@ var fail = (response, kind, extra = {}) => {
       kind,
       message: extra.message ?? "The local service answered with an unknown error.",
       ...extra.status === undefined ? {} : { status: extra.status },
-      ...extra.endpoint === undefined ? {} : { endpoint: extra.endpoint }
+      ...extra.endpoint === undefined ? {} : { endpoint: extra.endpoint },
+      ...extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }
     }
   };
   writeJson(response, statusFor(kind), body);
@@ -3519,12 +3547,14 @@ var createService = (options) => {
     query,
     timeoutMs: upstreamTimeoutMs,
     fetchImpl,
+    now,
     ...maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }
   });
   const upstreamError = (failure, endpoint) => ({
     kind: failure.kind,
     message: failure.message,
     ...failure.status === undefined ? {} : { status: failure.status },
+    ...failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds },
     endpoint
   });
   const buildConfigReport = (config, path) => {
