@@ -103,7 +103,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 额度卡
 
 - **卡片头部**：显示厂商标识（拖拽手柄）、名称、套餐标签与最紧剩余百分比；点击头部或箭头展开/收起（默认展开前 2 张，会话内记忆；**错误卡始终展开**）。
-- **图标解析**：按 `config.jsonc` 中的 `providerIcons` → 网关卡片自带的 `icon`（仅当产物打包了该名字才生效，尾随 `.svg` 忽略；未打包名如 `file:...` 静默跳过）→ 上游图标映射 → 同名打包图标（`id`、`id-color`、`id.png`）→ `generic` 顺序匹配；自定义渠道可通过 `providerIcons` 指定图标。近黑/近白的单色彩色图标会自动转为随主题着色的遮罩，浅/深色主题下均可辨认。
+- **图标解析**：按 `config.jsonc` 中的 `providerIcons` → 网关卡片自带的 `icon`（仅当产物打包了该名字才生效，尾随 `.svg` 忽略；未打包名如 `file:...` 静默跳过）→ 上游图标映射 → 同名打包图标（`id`、`id-color`、`id.png`）→ `generic` 顺序匹配；自定义渠道可通过 `providerIcons` 指定图标。同步时会自动为缺少 `viewBox` 且具备正数 `width`/`height` 的 SVG 补齐 `viewBox`，图标以 `rem` 随 `fontScale` 缩放；近黑/近白的单色彩色图标经 24×24 canvas 亮度检测后原地转为 `currentColor` 遮罩，浅/深色主题下均可辨认。
 - **窗口布局**：按上游 `pool` 分组，单 `pool` 一行两列（卡片宽度 `< 260px` 自动切换单列）；同 `pool` 内尾缀为 `(High)` / `(Low)` / `(Medium)` 的分层模型自动折叠（无时长窗口时保留用量最高的一层）。
 - **窗口格内容**：
   - 窗口名与 `N% left`
@@ -319,7 +319,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 - **串行与原子写入**：进程内所有配置写入经单条 promise 链串行执行，写临时文件并保留原权限后校验文件基线，最后通过 `rename` 原子替换；新建文件使用排他写入。
 - **额度空缓存回退**：当上游对 `?kept=1` 返回空数组时（实测部分版本如此），服务回退至最近一次成功读数并标记 `stale`，无历史读数时改为普通请求一次。
-- **安全重定向与脱敏错误**：上游请求使用 `redirect: "manual"`，仅允许同源重定向（最多 3 次），跨源重定向直接拒绝；上游错误体不透传给面板，统一映射为以下分类返回 HTTP `502`/`504`：
+- **安全重定向、体积上限与脱敏错误**：上游请求使用 `redirect: "manual"`，仅允许同源重定向（最多 3 次），跨源重定向直接拒绝；响应体默认限制 `4 MiB`（`Content-Length` 预检与流式截断，`3xx`、非 `2xx` 或超限时及时取消响应体）；上游错误体不透传给面板，统一映射为以下分类返回 HTTP `502`/`504`：
 
 ```text
 upstream-unauthorized (401)
@@ -330,13 +330,14 @@ upstream-network (连不上)
 upstream-not-json
 upstream-schema (结构不符)
 upstream-redirect (跨源重定向被拒)
+upstream-too-large (502，超过 4 MiB，面板多语言提示)
 ```
 
 ## 边界与安全
 
 - **沙箱面板**：以 classic IIFE 运行于沙箱 iframe，禁用 `fetch`、XHR 及浏览器本地存储；全部接口读写经 `host.serviceRequest` 代理，样式完全使用宿主 `--oc-*` 主题变量。
 - **单次挂载**：宿主状态徽章与刷新按钮在模块加载时挂载一次，重复 `onReady` 仅更新数值。
-- **本地服务与密钥保护**：以当前用户权限运行并绑定 `127.0.0.1`，token 不落日志；除授权设置的 `/config/raw` 与 `/config/save` 外，其余接口与日志、产物、URL 均不承载密钥。
+- **本地服务与密钥保护**：以当前用户权限运行并绑定 `127.0.0.1`，token 不落日志；Bearer 鉴权对请求头与预期值取 SHA-256 摘要后使用 `crypto.timingSafeEqual` 常量时间比较；除授权设置的 `/config/raw` 与 `/config/save` 外，其余接口与日志、产物、URL 均不承载密钥。
 
 ## 贡献
 
@@ -346,4 +347,4 @@ upstream-redirect (跨源重定向被拒)
 
 MIT，详见 [LICENSE](LICENSE)。
 
-厂商图标经 `tools/icons/sync.ts` 同步自 [yetone/magpie](https://github.com/yetone/magpie)（`main` 分支，MIT），来源提交与归属信息记录于 `src/shared/provider-icons.generated.ts` 与 `src/panel/logos.generated.ts` 文件头（以生成物头部为准，本文档不写死）。图标集跟随上游 `main`：`.github/workflows/upstream-icon-release.yml` 每 6 小时（也可手动触发）检查一次，当渠道映射或图标资源出现语义变化时递增 patch 版本、重建、打 `vX.Y.Z` tag 并发布附带双语变更说明（标注上游提交）的 GitHub Release；该工作流尚未在 GitHub Actions 线上完整实跑验证，发版驱动本身由本地测试覆盖（`tests/icons-release.test.ts`）。PNG 与带 `-color` 后缀图标保留品牌原色，其余随宿主主题着色，`generic` 为项目自绘兜底图标。
+厂商图标经 `tools/icons/sync.ts` 同步自 [yetone/magpie](https://github.com/yetone/magpie)（`main` 分支，MIT），含 `movedCards` 与 `MORE_ICONS` 映射；回退解析 tar 归档时严格校验无符号八进制大小与条目边界。来源提交与归属信息记录于 `src/shared/provider-icons.generated.ts` 与 `src/panel/logos.generated.ts` 文件头（以生成物头部为准，本文档不写死）。图标集跟随上游 `main`：`.github/workflows/upstream-icon-release.yml`（调用 `bun run icons:release`）每 6 小时（也可手动触发）检查一次，当渠道映射或图标资源出现语义变化时递增 patch 版本、重建、打 `vX.Y.Z` tag 并发布附带双语变更说明（标注上游提交）的 GitHub Release；该工作流尚未在 GitHub Actions 线上完整实跑验证，发版驱动本身由本地测试覆盖（`tests/icons-release.test.ts`）。PNG 与带 `-color` 后缀图标保留品牌原色，其余随宿主主题着色，`generic` 为项目自绘兜底图标。

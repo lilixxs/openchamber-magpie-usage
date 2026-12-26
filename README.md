@@ -103,7 +103,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 ### Quota cards
 
 - **Card header**: shows the provider mark (drag handle), card name, plan badge, and tightest remaining percentage; click the header or chevron to expand or collapse (first two expanded by default, remembered per session; **error cards never collapse**).
-- **Mark resolution**: resolves in order via `providerIcons` in `config.jsonc` → the gateway card's own `icon` (only when the bundle ships that name; a trailing `.svg` is ignored, unshipped names such as `file:...` fall through) → generated magpie icon mapping → bundled file matching the provider id (`id`, `id-color`, `id.png`) → `generic`; custom channels can set `providerIcons`. Flat near-black/near-white colour marks are swapped in place for a theme-coloured mask so they stay legible on both light and dark themes.
+- **Mark resolution**: resolves in order via `providerIcons` in `config.jsonc` → the gateway card's own `icon` (only when the bundle ships that name; a trailing `.svg` is ignored, unshipped names such as `file:...` fall through) → generated magpie icon mapping → bundled file matching the provider id (`id`, `id-color`, `id.png`) → `generic`; custom channels can set `providerIcons`. During icon sync, missing SVG `viewBox` attributes are synthesized from positive numeric `width`/`height` so marks scale smoothly in `rem` with `fontScale`; flat near-black/near-white colour marks are checked on a 24×24 canvas and swapped in place for a `currentColor` mask so they stay legible on both light and dark themes.
 - **Window layout**: grouped by upstream `pool` in a two-column grid per row (switching to one column below `260px` card width); within a pool, layered model names ending in `(High)`, `(Low)`, or `(Medium)` fold away (keeping the most-used layer if no duration window exists).
 - **Window cell details**:
   - Window name and `N% left`
@@ -320,7 +320,7 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 
 - **Serialised atomic writes**: writes in one service process run sequentially on a single promise chain, write to a temp file preserving original permissions, re-verify the baseline before publishing, and `rename` atomically; initial creation is exclusive.
 - **Empty cache fallback**: if upstream returns an empty array for `?kept=1`, the service falls back to the last good reading (`stale`) or runs one normal fetch if no prior reading exists.
-- **Safe redirects and error mapping**: upstream fetches use `redirect: "manual"`, allow up to 3 same-origin redirects, reject cross-origin redirects, and return only error categories (never upstream response bodies) over HTTP `502`/`504`:
+- **Safe redirects, size cap, and error mapping**: upstream fetches use `redirect: "manual"`, allow up to 3 same-origin redirects, reject cross-origin redirects, enforce a default `4 MiB` response body cap (`Content-Length` pre-check and streaming truncation, cancelling bodies on `3xx`, non-`2xx`, or oversized responses), and return only error categories (never upstream response bodies) over HTTP `502`/`504`:
 
 ```text
 upstream-unauthorized (401)
@@ -331,13 +331,14 @@ upstream-network (connection failed)
 upstream-not-json
 upstream-schema (shape mismatch)
 upstream-redirect (cross-origin redirect rejected)
+upstream-too-large (502, exceeds 4 MiB; localized in panel)
 ```
 
 ## Boundaries and security
 
 - **Sandboxed panel**: runs as a classic IIFE inside a sandboxed iframe with no `fetch`, XHR, or browser storage; all API actions route through `host.serviceRequest` and styling uses `--oc-*` host variables only.
 - **Single mount**: host controls (status badge and refresh button) mount once at module load; repeated `onReady` snapshots only update state.
-- **Service isolation and key hygiene**: runs under the current user on `127.0.0.1` without logging tokens; outside `/config/raw` and `/config/save`, no endpoint, log, bundle, or URL carries `apiKey`.
+- **Service isolation and key hygiene**: runs under the current user on `127.0.0.1` without logging tokens; Bearer authentication compares SHA-256 digests via `crypto.timingSafeEqual`; outside `/config/raw` and `/config/save`, no endpoint, log, bundle, or URL carries `apiKey`.
 
 ## Contributing
 
@@ -347,4 +348,4 @@ Local setup, build and bundle constraints, test coverage, verification records, 
 
 MIT. See [LICENSE](LICENSE).
 
-Provider marks are synced via `tools/icons/sync.ts` from [yetone/magpie](https://github.com/yetone/magpie) (`main`, MIT), with the source commit and attribution recorded in `src/shared/provider-icons.generated.ts` and `src/panel/logos.generated.ts` (see the generated headers; this document does not hard-code it). The icon set tracks `main`: `.github/workflows/upstream-icon-release.yml` checks upstream every 6 hours (and on demand) and, when channel mappings or icon assets change semantically, bumps a patch version, rebuilds, tags `vX.Y.Z`, and publishes a GitHub Release with bilingual notes naming the upstream commit. That workflow has not been verified to run end-to-end on GitHub Actions yet; the release driver itself is covered by local tests (`tests/icons-release.test.ts`). PNG and `-color` icons keep their brand colours while others inherit the host theme; `generic` is drawn by this project.
+Provider marks are synced via `tools/icons/sync.ts` from [yetone/magpie](https://github.com/yetone/magpie) (`main`, MIT), including `movedCards` and `MORE_ICONS` mappings, with strict unsigned-octal size and entry-bounds checks when reading fallback tar archives. The source commit and attribution are recorded in `src/shared/provider-icons.generated.ts` and `src/panel/logos.generated.ts` (see the generated headers; this document does not hard-code it). The icon set tracks `main`: `.github/workflows/upstream-icon-release.yml` (via `bun run icons:release`) checks upstream every 6 hours (and on demand) and, when channel mappings or icon assets change semantically, bumps a patch version, rebuilds, tags `vX.Y.Z`, and publishes a GitHub Release with bilingual notes naming the upstream commit. That workflow has not been verified to run end-to-end on GitHub Actions yet; the release driver itself is covered by local tests (`tests/icons-release.test.ts`). PNG and `-color` icons keep their brand colours while others inherit the host theme; `generic` is drawn by this project.
