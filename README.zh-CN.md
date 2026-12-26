@@ -44,7 +44,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 `today` / `7d` / `30d` 切换上游统计周期：
 
-- **TOKEN**：输入 + 输出（缓存读取单独展示）。
+- **TOKEN**：输入 + 输出，或再加上缓存读取与写入。标签本身是一键切换，选择经宿主实例存储记住；默认含缓存。缓存流量在 **缓存命中** 中仍单独展示。
 - **缓存命中**：`cache_read / (input + cache_read + cache_write)`，分母为 0 时显示 `—`。
 - **调用**：包含失败、重试与循环调用。
 - **成本（估算）** 与未计价调用数。
@@ -58,7 +58,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 </tr>
 <tr>
 <td><sub><b>OpenChamber</b>，今天。</sub></td>
-<td><sub><b>magpie 桌面端</b>，今天（Token 含缓存读取，面板则单独展示）。</sub></td>
+<td><sub><b>magpie 桌面端</b>，今天（Token 含缓存读取；面板的切换也把缓存读取与写入计入。这张面板截图早于该切换，只显示输入 + 输出）。</sub></td>
 </tr>
 </table>
 
@@ -103,7 +103,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 额度卡
 
 - **卡片头部**：显示厂商标识（拖拽手柄）、名称、套餐标签与最紧剩余百分比；点击头部或箭头展开/收起（默认展开前 2 张，会话内记忆；**错误卡始终展开**）。
-- **图标解析**：按 `config.jsonc` 中的 `providerIcons` → 上游图标映射 → 同名打包图标（`id`、`id-color`、`id.png`）→ `generic` 顺序匹配；自定义渠道可通过 `providerIcons` 指定图标。
+- **图标解析**：按 `config.jsonc` 中的 `providerIcons` → 网关卡片自带的 `icon`（仅当产物打包了该名字才生效，尾随 `.svg` 忽略；未打包名如 `file:...` 静默跳过）→ 上游图标映射 → 同名打包图标（`id`、`id-color`、`id.png`）→ `generic` 顺序匹配；自定义渠道可通过 `providerIcons` 指定图标。近黑/近白的单色彩色图标会自动转为随主题着色的遮罩，浅/深色主题下均可辨认。
 - **窗口布局**：按上游 `pool` 分组，单 `pool` 一行两列（卡片宽度 `< 260px` 自动切换单列）；同 `pool` 内尾缀为 `(High)` / `(Low)` / `(Medium)` 的分层模型自动折叠（无时长窗口时保留用量最高的一层）。
 - **窗口格内容**：
   - 窗口名与 `N% left`
@@ -251,8 +251,8 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/config-english-openchamber.png" alt="OpenChamber 在设置弹窗保存 language 为 en、fontScale 为 110%、refreshSeconds 为 30 秒后立即切换为英文界面并显示底部保存提示" width="420"></td>
-<td width="50%"><sub><b>保存立即生效</b>：保存 <code>language: "en"</code>、<code>fontScale: 110</code>、<code>refreshSeconds: 30</code> 后立即切换界面与字号，并提示 <code>Settings saved · font 110% · refresh every 30s</code>。</sub></td>
+<td width="50%"><img src="docs/images/config-zh-cn-openchamber.png" alt="OpenChamber 在设置弹窗保存 language 为 zh-CN、fontScale 为 110%、refreshSeconds 为 30 秒后立即应用中文界面、字号缩放并显示底部保存提示" width="420"></td>
+<td width="50%"><sub><b>保存立即生效</b>：保存 <code>language: "zh-CN"</code>、<code>fontScale: 110</code>、<code>refreshSeconds: 30</code> 后立即应用界面、字号与刷新周期，并提示 <code>设置已保存 · 字号 110% · 每 30 秒刷新</code>。</sub></td>
 </tr>
 </table>
 
@@ -296,7 +296,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **热读取**：服务每个请求重读配置文件，修改后无需重启。
 - **排序键格式**：`cardOrder` 条目为 `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)`（同三元组多张卡追加 `#2`、`#3`）；失效键忽略，新卡排在末尾。
 - **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。字段值错误不触发重建。
-- **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录首开标记 `openchamber-magpie-usage:v1:config-initialized`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
+- **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录两个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
 - **密钥驻留边界**：`apiKey` 仅在设置弹窗打开期间存于弹窗内存，关闭、取消、保存或销毁时立即清除；在「配置代码」视图复制原文时会包含已配置的密钥。
 
 ## 服务接口
@@ -346,4 +346,4 @@ upstream-redirect (跨源重定向被拒)
 
 MIT，详见 [LICENSE](LICENSE)。
 
-厂商图标经 `tools/icons/sync.ts` 同步自 [yetone/magpie](https://github.com/yetone/magpie)（`main` 分支，MIT），来源提交与归属信息记录于 `src/shared/provider-icons.generated.ts` 与 `src/panel/logos.generated.ts` 文件头；PNG 与带 `-color` 后缀图标保留品牌原色，其余随宿主主题着色，`generic` 为项目自绘兜底图标。
+厂商图标经 `tools/icons/sync.ts` 同步自 [yetone/magpie](https://github.com/yetone/magpie)（`main` 分支，MIT），来源提交与归属信息记录于 `src/shared/provider-icons.generated.ts` 与 `src/panel/logos.generated.ts` 文件头（以生成物头部为准，本文档不写死）。图标集跟随上游 `main`：`.github/workflows/upstream-icon-release.yml` 每 6 小时（也可手动触发）检查一次，当渠道映射或图标资源出现语义变化时递增 patch 版本、重建、打 `vX.Y.Z` tag 并发布附带双语变更说明（标注上游提交）的 GitHub Release；该工作流尚未在 GitHub Actions 线上完整实跑验证，发版驱动本身由本地测试覆盖（`tests/icons-release.test.ts`）。PNG 与带 `-color` 后缀图标保留品牌原色，其余随宿主主题着色，`generic` 为项目自绘兜底图标。

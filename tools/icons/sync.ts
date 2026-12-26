@@ -19,6 +19,8 @@ import {
   parseAgentIcons,
   parseGoogleAppIcons,
   parseMarketIcons,
+  parseMoreIcons,
+  parseMovedCardIcons,
   parsePresetIcons,
   parseStringConstants,
   type IconPair,
@@ -49,6 +51,8 @@ export const BRANCH = 'main';
 export const SHARED_GENERATED = 'src/shared/provider-icons.generated.ts';
 export const PANEL_GENERATED = 'src/panel/logos.generated.ts';
 export const PANEL_BUNDLE = 'panel/main.js';
+/** The JS asset module listing the marks a self-hosted channel may pick. */
+export const PROVIDER_ICONS_JS = 'internal/gui/assets/providericons.js';
 /** Bundler runs are bounded; a timeout kills the whole child tree first. */
 export const BUILD_TIMEOUT_MS = 120_000;
 
@@ -72,6 +76,8 @@ export type SyncCounts = {
   presets: number;
   agents: number;
   marketProviders: number;
+  movedCards: number;
+  moreIcons: number;
   downloadedIcons: number;
   providerIcons: number;
 };
@@ -146,12 +152,31 @@ const compareText = (left: string | null, right: string): boolean => left === ri
 
 const escapeForSingleLine = (value: string): string => JSON.stringify(value);
 
+const formatPropertyKey = (key: string): string =>
+  key === '__proto__' ? `[${escapeForSingleLine(key)}]` : escapeForSingleLine(key);
+
+const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+};
+
 /** Code-point order, independent of the machine's locale. */
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
-const sortedRecord = (record: Record<string, string>): Record<string, string> =>
-  Object.fromEntries(Object.entries(record).sort(([left], [right]) => compareStrings(left, right)));
+const sortedRecord = (record: Record<string, string>): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record).sort(([left], [right]) =>
+    compareStrings(left, right),
+  )) {
+    setOwn(out, key, value);
+  }
+  return out;
+};
 
 const rawUrl = (repo: string, sha: string, path: string): string =>
   `https://raw.githubusercontent.com/${repo}/${sha}/${path
@@ -164,6 +189,9 @@ const contentsUrl = (repo: string, sha: string, path: string): string =>
     .split('/')
     .map((part) => encodeURIComponent(part))
     .join('/')}?ref=${encodeURIComponent(sha)}`;
+
+const treeUrl = (repo: string, sha: string): string =>
+  `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(sha)}?recursive=1`;
 
 const apiHeaders = (token?: string): Record<string, string> => {
   const headers: Record<string, string> = {
@@ -208,13 +236,16 @@ const fetchText = async (
   };
 };
 
+/** GitHub Contents API caps directory listings at 1,000 items. */
+const CONTENTS_DIR_LIMIT = 1000;
+
 const listDirectory = async (
   transport: Transport,
   repo: string,
   sha: string,
   path: string,
   token?: string,
-): Promise<string[]> => {
+): Promise<{ files: string[]; truncated: boolean }> => {
   const response = await fetchText(transport, contentsUrl(repo, sha, path), apiHeaders(token));
   if (response.status !== 200) {
     throw new Error(`contents ${path} returned ${response.status}`);
@@ -226,9 +257,6 @@ const listDirectory = async (
     throw new Error(`contents ${path} is not JSON`);
   }
   if (!Array.isArray(data)) throw new Error(`contents ${path} is not a directory listing`);
-  if (data.length >= 1000) {
-    throw new Error(`contents ${path} truncated at ${data.length} entries`);
-  }
   const files: string[] = [];
   for (const entry of data) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -237,7 +265,60 @@ const listDirectory = async (
     if (!record.name.endsWith('.go') || record.name.endsWith('_test.go')) continue;
     if (typeof record.path === 'string') files.push(record.path);
   }
-  return files.sort();
+  return { files: files.sort(), truncated: data.length >= CONTENTS_DIR_LIMIT };
+};
+
+const goDirectoryKind = (relative: string): 'agent' | 'provider' | 'gateway' | null => {
+  if (!relative.endsWith('.go') || relative.endsWith('_test.go')) return null;
+  if (relative.startsWith('internal/agent/') && !relative.slice('internal/agent/'.length).includes('/')) {
+    return 'agent';
+  }
+  if (
+    relative.startsWith('internal/provider/') &&
+    !relative.slice('internal/provider/'.length).includes('/')
+  ) {
+    return 'provider';
+  }
+  if (
+    relative.startsWith('internal/gateway/') &&
+    !relative.slice('internal/gateway/'.length).includes('/')
+  ) {
+    return 'gateway';
+  }
+  return null;
+};
+
+const listDirectoriesViaTree = async (
+  transport: Transport,
+  repo: string,
+  sha: string,
+  token?: string,
+): Promise<{ agentFiles: string[]; providerFiles: string[] }> => {
+  const response = await fetchText(transport, treeUrl(repo, sha), apiHeaders(token));
+  if (response.status !== 200) {
+    throw new Error(`git tree returned ${response.status}`);
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(response.text);
+  } catch {
+    throw new Error('git tree is not JSON');
+  }
+  if (typeof data !== 'object' || data === null) throw new Error('git tree is not an object');
+  const treePayload = data as { truncated?: unknown; tree?: unknown };
+  if (treePayload.truncated === true) throw new Error('git tree is truncated');
+  if (!Array.isArray(treePayload.tree)) throw new Error('git tree has no tree array');
+  const agentFiles: string[] = [];
+  const providerFiles: string[] = [];
+  for (const entry of treePayload.tree) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const record = entry as { type?: unknown; path?: unknown };
+    if (record.type !== 'blob' || typeof record.path !== 'string') continue;
+    const kind = goDirectoryKind(record.path);
+    if (kind === 'agent') agentFiles.push(record.path);
+    else if (kind === 'provider') providerFiles.push(record.path);
+  }
+  return { agentFiles: agentFiles.sort(), providerFiles: providerFiles.sort() };
 };
 
 const fetchRaw = async (
@@ -370,13 +451,8 @@ export const bundleFromArchive = (repo: string, bytes: Uint8Array): SourceBundle
     const path = entry.path.replace(/^\.\//, '');
     if (!path.startsWith(prefix)) continue;
     const relative = path.slice(prefix.length);
-    const isGoSource =
-      (relative.startsWith('internal/agent/') ||
-        relative.startsWith('internal/provider/') ||
-        relative.startsWith('internal/gateway/')) &&
-      relative.endsWith('.go') &&
-      !relative.endsWith('_test.go');
-    if (isGoSource || relative === 'internal/plugin/market.json') {
+    const isGoSource = goDirectoryKind(relative) !== null;
+    if (isGoSource || relative === 'internal/plugin/market.json' || relative === PROVIDER_ICONS_JS) {
       texts.set(relative, decode(entry.data));
     }
   }
@@ -415,7 +491,7 @@ const loadBundleViaContents = async (
   concurrency: number,
   token?: string,
 ): Promise<SourceBundle> => {
-  const [agentFiles, providerFiles, optionalGateway] = await Promise.all([
+  const [agentListing, providerListing, optionalGateway] = await Promise.all([
     listDirectory(transport, repo, sha, 'internal/agent', token),
     listDirectory(transport, repo, sha, 'internal/provider', token),
     Promise.all(
@@ -425,16 +501,26 @@ const loadBundleViaContents = async (
       })),
     ),
   ]);
+  let agentFiles = agentListing.files;
+  let providerFiles = providerListing.files;
+  if (agentListing.truncated || providerListing.truncated) {
+    const fullTree = await listDirectoriesViaTree(transport, repo, sha, token);
+    agentFiles = fullTree.agentFiles;
+    providerFiles = fullTree.providerFiles;
+  }
   const paths = [
     ...agentFiles,
     ...providerFiles,
     'internal/provider/presets.go',
     'internal/plugin/market.json',
+    PROVIDER_ICONS_JS,
   ];
   const unique = [...new Set(paths)].sort();
   const values = await mapLimit(unique, concurrency, async (path) => ({
     path,
-    text: (await fetchRaw(transport, repo, sha, path)) ?? '',
+    // market.json is required (its 404 must fall back to codeload); the JS
+    // asset is optional so an upstream layout change does not break a sync.
+    text: (await fetchRaw(transport, repo, sha, path, path === PROVIDER_ICONS_JS)) ?? '',
   }));
   const texts = new Map(values.map((value) => [value.path, value.text]));
   const gatewayFiles: string[] = [];
@@ -513,7 +599,7 @@ const buildSharedSource = (
     '',
     'export const PROVIDER_ICONS: Readonly<Record<string, string>> = {',
     ...Object.entries(sortedIcons).map(
-      ([id, icon]) => `  ${escapeForSingleLine(id)}: ${escapeForSingleLine(icon)},`,
+      ([id, icon]) => `  ${formatPropertyKey(id)}: ${escapeForSingleLine(icon)},`,
     ),
     '};',
     '',
@@ -872,7 +958,7 @@ const buildPanelSource = (sha: string, assets: readonly Asset[]): string => {
     const base = key.endsWith('.png') ? key.slice(0, -4) : key;
     const variable = variables.get(base);
     if (!variable) throw new Error(`generated logo ${key} has no asset`);
-    return `  ${escapeForSingleLine(key)}: ${variable},`;
+    return `  ${formatPropertyKey(key)}: ${variable},`;
   });
 
   return [
@@ -1107,9 +1193,19 @@ const newCounts = (
   presets: number,
   agents: number,
   marketProviders: number,
+  movedCards: number,
+  moreIcons: number,
   downloadedIcons: number,
   providerIcons: number,
-): SyncCounts => ({ presets, agents, marketProviders, downloadedIcons, providerIcons });
+): SyncCounts => ({
+  presets,
+  agents,
+  marketProviders,
+  movedCards,
+  moreIcons,
+  downloadedIcons,
+  providerIcons,
+});
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -1204,6 +1300,7 @@ const fullSync = async (args: {
     .filter((text): text is string => typeof text === 'string');
   const presetSource = bundle.texts.get('internal/provider/presets.go') ?? '';
   const marketSource = bundle.texts.get('internal/plugin/market.json') ?? '';
+  const providerIconsSource = bundle.texts.get(PROVIDER_ICONS_JS) ?? '';
 
   const gatewayConstants = parseStringConstants(gatewaySources);
   const providerConstants = parseStringConstants(providerSources, gatewayConstants);
@@ -1212,8 +1309,12 @@ const fullSync = async (args: {
   const agents = agentSources.flatMap((source) => parseAgentIcons(source, agentConstants));
   const googleApps = providerSources.flatMap((source) => parseGoogleAppIcons(source));
   const accountCards = providerSources.flatMap((source) => parseAccountCardIcons(source));
+  const movedCards = providerSources.flatMap((source) =>
+    parseMovedCardIcons(source, providerConstants),
+  );
   const market = parseMarketIcons(marketSource);
-  const merged = mergeProviderIcons({ presets, agents, googleApps, accountCards, market });
+  const moreIcons = parseMoreIcons(providerIconsSource);
+  const merged = mergeProviderIcons({ presets, agents, googleApps, accountCards, movedCards, market });
 
   if (presets.length < 40) throw new SelfCheckError(`self-check: presets ${presets.length} < 40`);
   if (agents.length < 30) throw new SelfCheckError(`self-check: agents ${agents.length} < 30`);
@@ -1225,6 +1326,9 @@ const fullSync = async (args: {
   const required = new Set<string>();
   for (const icon of Object.values(merged.icons)) {
     if (icon && icon !== 'generic') required.add(icon);
+  }
+  for (const icon of moreIcons) {
+    if (icon) required.add(icon);
   }
   for (const icon of REQUIRED_ICONS) required.add(icon);
   const names = [...required].sort();
@@ -1244,7 +1348,7 @@ const fullSync = async (args: {
   const available = new Set(assets.map((asset) => asset.name));
   const providerIcons: Record<string, string> = {};
   for (const [id, icon] of Object.entries(merged.icons)) {
-    if (icon === 'generic' || available.has(icon)) providerIcons[id] = icon;
+    if (icon === 'generic' || available.has(icon)) setOwn(providerIcons, id, icon);
   }
   const iconNames = generatedLogoKeys(assets);
   const shared = buildSharedSource(sha, providerIcons, iconNames);
@@ -1252,7 +1356,15 @@ const fullSync = async (args: {
   return {
     shared,
     panel,
-    counts: newCounts(presets.length, agents.length, marketProviders, assets.length, Object.keys(providerIcons).length),
+    counts: newCounts(
+      presets.length,
+      agents.length,
+      marketProviders,
+      movedCards.length,
+      moreIcons.length,
+      assets.length,
+      Object.keys(providerIcons).length,
+    ),
     missing,
   };
 };
@@ -1649,7 +1761,7 @@ const main = async (): Promise<void> => {
   console.log(`[icons] status=${result.status}${result.sha ? ` sha=${result.sha}` : ''}`);
   if (result.counts) {
     console.log(
-      `[icons] presets=${result.counts.presets} agents=${result.counts.agents} market=${result.counts.marketProviders} downloads=${result.counts.downloadedIcons} mappings=${result.counts.providerIcons}`,
+      `[icons] presets=${result.counts.presets} agents=${result.counts.agents} market=${result.counts.marketProviders} moved=${result.counts.movedCards} more=${result.counts.moreIcons} downloads=${result.counts.downloadedIcons} mappings=${result.counts.providerIcons}`,
     );
   }
   if (result.bytes) console.log(`[icons] bytes shared=${result.bytes.shared} panel=${result.bytes.panel}`);

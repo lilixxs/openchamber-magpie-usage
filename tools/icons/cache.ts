@@ -226,12 +226,17 @@ type FsPromises = typeof import('node:fs/promises');
 
 const importFs = async (): Promise<FsPromises> => import('node:fs/promises');
 
+const ensureParent = async (fs: FsPromises, path: string): Promise<void> => {
+  const pathModule = await import('node:path');
+  const dir = pathModule.dirname(path);
+  if (dir !== '' && dir !== '.') await fs.mkdir(dir, { recursive: true });
+};
+
 /** Node/Bun runtime used by the CLI; every operation is explicit so tests can fake it. */
 export const createRuntime = (): Runtime => {
   const atomicWrite = async (path: string, data: string | Uint8Array): Promise<void> => {
     const fs = await importFs();
-    const pathModule = await import('node:path');
-    await fs.mkdir(pathModule.dirname(path), { recursive: true });
+    await ensureParent(fs, path);
     const temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
     try {
       await fs.writeFile(temp, data);
@@ -269,16 +274,14 @@ export const createRuntime = (): Runtime => {
     writeBytes: (path, bytes) => atomicWrite(path, bytes),
     async stageText(path, text) {
       const fs = await importFs();
-      const pathModule = await import('node:path');
-      await fs.mkdir(pathModule.dirname(path), { recursive: true });
+      await ensureParent(fs, path);
       const temp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
       await fs.writeFile(temp, text);
       return temp;
     },
     async rename(from, to) {
       const fs = await importFs();
-      const pathModule = await import('node:path');
-      await fs.mkdir(pathModule.dirname(to), { recursive: true });
+      await ensureParent(fs, to);
       await fs.rename(from, to);
     },
     async remove(path) {
@@ -286,6 +289,7 @@ export const createRuntime = (): Runtime => {
       await fs.rm(path, { force: true });
     },
     async mkdirp(path) {
+      if (path === '' || path === '.') return;
       const fs = await importFs();
       await fs.mkdir(path, { recursive: true });
     },

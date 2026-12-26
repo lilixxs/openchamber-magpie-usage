@@ -69,6 +69,7 @@ import {
   remainingAmountLine,
   tightestLeftPercent,
   type BalancePart,
+  type LogoSource,
 } from '../shared/quotas-view.ts';
 import { createHostFontFaces } from './fonts.ts';
 import { logoEntry, logoDataUri } from './logos.ts';
@@ -243,9 +244,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   type Kpi = { label: HTMLElement; value: HTMLElement; sub: HTMLElement };
 
-  const makeKpi = (key: string): Kpi => {
+  const makeKpi = (key: string, pick = false): Kpi => {
     const cell = el('div', 'kpi');
-    const label = el('span', 'kpi-label', t(key));
+    const label = pick ? el('button', 'kpi-label kpi-pick') : el('span', 'kpi-label');
+    if (pick) {
+      (label as HTMLButtonElement).type = 'button';
+      (label as HTMLButtonElement).setAttribute('aria-pressed', 'false');
+    }
+    setText(label, t(key));
     const value = el('span', 'kpi-value', '—');
     const sub = el('span', 'kpi-sub', '');
     cell.append(label, value, sub);
@@ -253,7 +259,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return { label, value, sub };
   };
 
-  const kpiTokens = makeKpi('kpi.tokens');
+  const kpiTokens = makeKpi('kpi.tokens', true);
   const kpiCache = makeKpi('kpi.cacheHit');
   const kpiCalls = makeKpi('kpi.calls');
   const kpiCost = makeKpi('kpi.cost');
@@ -357,9 +363,66 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   let initState: InitState = 'idle';
   let initMessage: InitMessage | null = null;
 
-  /** Version-prefixed, instance-scoped marker; the only host storage this panel uses. */
+  /** Version-prefixed, instance-scoped marker; one of the two host-storage keys. */
   const INIT_MARKER_KEY = 'openchamber-magpie-usage:v1:config-initialized';
   const STORAGE_OPTIONS = { scope: 'instance' as const };
+
+  /**
+   * Magpie desktop's `tokens` / `tokens with cache` pick, as a one-click label
+   * toggle. Cache read and written are outside the gateway's `input`, so both
+   * are added on top of input and output when the pick is on.
+   */
+  const TOKENS_WITH_CACHE_KEY = 'openchamber-magpie-usage:v1:tokens-with-cache';
+  let tokensWithCache = true;
+
+  const renderTokenLabel = (): void => {
+    setText(
+      kpiTokens.label,
+      `${t('kpi.tokens')} · ${t(tokensWithCache ? 'kpi.tokensWithCache' : 'kpi.tokensWithoutCache')}`,
+    );
+    kpiTokens.label.setAttribute('aria-pressed', tokensWithCache ? 'true' : 'false');
+  };
+
+  const saveTokensWithCache = async (): Promise<void> => {
+    try {
+      if (!host.storage) return;
+      await host.storage.set(
+        TOKENS_WITH_CACHE_KEY,
+        { version: 1, withCache: tokensWithCache },
+        STORAGE_OPTIONS,
+      );
+    } catch {
+      // A preference that cannot be saved must not break the panel.
+    }
+  };
+
+  /**
+   * Reads the pick once. A missing or unreadable value keeps the panel's
+   * default (cache counted); no config, path, key, or order is ever stored.
+   */
+  const loadTokensWithCache = async (): Promise<void> => {
+    try {
+      if (host.storage) {
+        const saved = await host.storage.get(TOKENS_WITH_CACHE_KEY, STORAGE_OPTIONS);
+        if (disposed) return;
+        if (typeof saved === 'object' && saved !== null) {
+          const withCache = (saved as { withCache?: unknown }).withCache;
+          if (typeof withCache === 'boolean') tokensWithCache = withCache;
+        }
+      }
+    } catch {
+      // The default stands.
+    }
+    renderTokenLabel();
+    if (state.usage) renderUsage();
+  };
+
+  kpiTokens.label.addEventListener('click', () => {
+    tokensWithCache = !tokensWithCache;
+    renderTokenLabel();
+    if (state.usage) renderUsage();
+    void saveTokensWithCache();
+  });
 
   /**
    * The host has no font-size token for guests (SDK 2.5.1); `fontScale` in the
@@ -424,7 +487,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     for (const [period, button] of periodButtons) setText(button, t(`period.${period}`));
 
     setText(usageLabel, t('usage.title'));
-    setText(kpiTokens.label, t('kpi.tokens'));
+    renderTokenLabel();
     setText(kpiCache.label, t('kpi.cacheHit'));
     setText(kpiCalls.label, t('kpi.calls'));
     setText(kpiCost.label, t('kpi.cost'));
@@ -888,10 +951,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     setMessage(banner, null);
     const totals = usage.totals;
 
-    setText(kpiTokens.value, formatCompact(totals.input + totals.output));
+    // Cache read and written live outside `input`; the pick adds both, as
+    // Magpie desktop's `tokens with cache` does.
+    const cachedTokens = totals.cacheRead + totals.cacheWrite;
+    const inTokens = totals.input + (tokensWithCache ? cachedTokens : 0);
+    setText(kpiTokens.value, formatCompact(inTokens + totals.output));
     setText(
       kpiTokens.sub,
-      t('usage.tokensSub', { input: formatCompact(totals.input), output: formatCompact(totals.output) }),
+      t(tokensWithCache ? 'usage.tokensSubWithCache' : 'usage.tokensSub', {
+        input: formatCompact(inTokens),
+        output: formatCompact(totals.output),
+      }),
     );
 
     const hit = cacheHitRate(totals.input, totals.cacheRead, totals.cacheWrite);
@@ -1058,26 +1128,15 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   /**
    * The mark's icon name. `providerIcons` arrives with `/config`, so a card can
-   * resolve differently once the file has been read or edited; the name is
-   * kept on the drag handle so the mark can be swapped in place.
+   * resolve differently once the file has been read or edited; the provider and
+   * the gateway's own icon name are kept on the drag handle so the mark can be
+   * swapped in place without rebuilding the list.
    */
-  const logoIdFor = (provider: string | null): string =>
-    logoFor(provider, state.config?.providerIcons);
+  const logoIdFor = (target: LogoSource): string => logoFor(target, state.config?.providerIcons);
 
-  /** A mark by icon name: a colour mark as an image, a single-colour one as a mask. */
-  const markNode = (id: string): HTMLElement => {
-    const entry = logoEntry(id);
-    // An isolated SVG document: two cards' gradient and clip ids cannot collide.
-    const uri = logoDataUri(entry);
-    if (entry.color && uri !== null) {
-      const image = el('img', 'quo-mark');
-      image.src = uri;
-      image.alt = '';
-      image.draggable = false;
-      return image;
-    }
+  /** A mask mark: the SVG painted as a mask, so it follows the theme's colour. */
+  const maskNode = (uri: string | null): HTMLElement => {
     const mask = el('span', 'quo-mask');
-    // Paint the SVG as a mask, so the mark takes the theme's colour.
     if (uri !== null) {
       const paint = `url("${uri}") center / contain no-repeat`;
       mask.style.setProperty('mask', paint);
@@ -1086,8 +1145,92 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return mask;
   };
 
+  /**
+   * The upstream panel's `toneCheck`: a mark shipped as a colour image may in
+   * fact be one flat dark or light tone (a brand navy, a black PNG), which is
+   * unreadable on one of the two themes. Scan a 24×24 sample once per data URI;
+   * a flat, near-black or near-white mark becomes a `currentColor` mask. Only
+   * the image's `load` event runs the scan, and a missing 2D canvas (happy-dom)
+   * keeps the colour image instead of throwing.
+   */
+  const oneTone = new Map<string, boolean>();
+  const inspectTone = (image: HTMLImageElement, uri: string): void => {
+    if (!oneTone.has(uri)) {
+      let flatTone = false;
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 24;
+        canvas.height = 24;
+        const context = canvas.getContext('2d');
+        if (context) {
+          context.drawImage(image, 0, 0, 24, 24);
+          const { data } = context.getImageData(0, 0, 24, 24);
+          const low = [255, 255, 255];
+          const high = [0, 0, 0];
+          let opaque = 0;
+          for (let index = 0; index < data.length; index += 4) {
+            if ((data[index + 3] ?? 0) < 200) continue;
+            opaque += 1;
+            for (let channel = 0; channel < 3; channel += 1) {
+              const value = data[index + channel] ?? 0;
+              low[channel] = Math.min(low[channel] ?? 255, value);
+              high[channel] = Math.max(high[channel] ?? 0, value);
+            }
+          }
+          if (opaque > 0) {
+            const spread = Math.max(
+              (high[0] ?? 0) - (low[0] ?? 0),
+              (high[1] ?? 0) - (low[1] ?? 0),
+              (high[2] ?? 0) - (low[2] ?? 0),
+            );
+            const darkest = Math.max(high[0] ?? 0, high[1] ?? 0, high[2] ?? 0);
+            const lightest = Math.min(low[0] ?? 0, low[1] ?? 0, low[2] ?? 0);
+            flatTone = spread <= 24 && (darkest <= 72 || lightest >= 224);
+          }
+        }
+      } catch {
+        // No 2D canvas in this environment: keep the colour image.
+      }
+      oneTone.set(uri, flatTone);
+    }
+    if (oneTone.get(uri) === true) {
+      if (image.parentNode) image.replaceWith(maskNode(uri));
+      else {
+        queueMicrotask(() => {
+          if (image.parentNode) image.replaceWith(maskNode(uri));
+        });
+      }
+    }
+  };
+
+  /** A mark by icon name: a colour mark as an image, a single-colour one as a mask. */
+  const markNode = (id: string): HTMLElement => {
+    const entry = logoEntry(id);
+    // An isolated SVG document: two cards' gradient and clip ids cannot collide.
+    const uri = logoDataUri(entry);
+    if (entry.color && uri !== null) {
+      // A URI already proven flat skips the image (and its load event) entirely.
+      if (oneTone.get(uri) === true) return maskNode(uri);
+      const image = el('img', 'quo-mark');
+      image.alt = '';
+      image.draggable = false;
+      let checked = false;
+      const runCheck = (): void => {
+        if (checked) return;
+        checked = true;
+        inspectTone(image, uri);
+      };
+      image.addEventListener('load', runCheck, { once: true });
+      image.src = uri;
+      if (image.complete && image.naturalWidth > 0) queueMicrotask(runCheck);
+      return image;
+    }
+    // Paint the SVG as a mask, so the mark takes the theme's colour.
+    return maskNode(uri);
+  };
+
   /** Logo in the header: a colour mark as an image, a single-colour one as a mask. */
-  const logoNode = (provider: string | null): HTMLElement => markNode(logoIdFor(provider));
+  const logoNode = (target: LogoSource): HTMLElement => markNode(logoIdFor(target));
 
   /**
    * Updates the marks already on screen after a `/config` read, without
@@ -1098,11 +1241,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (state.dragging) return;
     for (const handle of quotaList.querySelectorAll<HTMLElement>('.quo-logo')) {
       const provider = handle.dataset.provider ?? '';
-      const id = logoIdFor(provider === '' ? null : provider);
+      const icon = handle.dataset.icon ?? '';
+      const target: LogoSource =
+        provider === '' && icon === ''
+          ? null
+          : { provider: provider === '' ? null : provider, icon: icon === '' ? null : icon };
+      const id = logoIdFor(target);
       if (handle.dataset.logo === id && handle.firstElementChild !== null) continue;
       handle.dataset.logo = id;
       clear(handle);
-      handle.append(logoNode(provider === '' ? null : provider));
+      handle.append(logoNode(target));
     }
   };
 
@@ -1224,8 +1372,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     handle.type = 'button';
     handle.setAttribute('aria-label', t('quota.dragLabel', { name: cardName }));
     handle.dataset.provider = card.provider ?? '';
-    handle.dataset.logo = logoIdFor(card.provider);
-    handle.append(logoNode(card.provider));
+    handle.dataset.icon = card.icon ?? '';
+    handle.dataset.logo = logoIdFor(card);
+    handle.append(logoNode(card));
 
     if (!collapsible) {
       head.append(handle, el('span', 'quo-name', cardName));
@@ -3349,6 +3498,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   });
 
   applyStaticLabels();
+  void loadTokensWithCache();
 
   let started = false;
 

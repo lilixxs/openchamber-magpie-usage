@@ -1,0 +1,165 @@
+name: Upstream icon release
+
+on:
+  schedule:
+    # Every six hours; upstream main receives many non-icon commits per day, so
+    # the release driver decides whether anything semantic actually changed.
+    - cron: '17 */6 * * *'
+  repository_dispatch:
+    types: [upstream-magpie-update, upstream-update]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump for a semantic icon change
+        type: choice
+        options: [patch, minor]
+        default: patch
+      dry_run:
+        description: Report changes without bumping, building, or releasing
+        type: boolean
+        default: false
+      force:
+        description: Full upstream download instead of the conditional check
+        type: boolean
+        default: false
+
+concurrency:
+  group: upstream-icon-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Sync upstream icons and release on semantic change
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Look up the latest magpie-releases tag
+        id: upstream
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$(gh api repos/yetone/magpie-releases/releases/latest --jq .tag_name 2>/dev/null || true)"
+          echo "release=${tag}" >> "$GITHUB_OUTPUT"
+          echo "magpie-releases tag: ${tag:-unknown}"
+
+      - name: Sync icons and compute the release
+        id: release
+        env:
+          UPSTREAM_RELEASE: ${{ steps.upstream.outputs.release }}
+          INPUT_BUMP: ${{ inputs.bump || github.event.client_payload.bump || 'patch' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run || github.event.client_payload.dry_run || false }}
+          INPUT_FORCE: ${{ inputs.force || github.event.client_payload.force || false }}
+          NOTES_FILE: ${{ runner.temp }}/release-notes.md
+        run: |
+          set -euo pipefail
+          args=(--bump "${INPUT_BUMP:-patch}" --github-output "$GITHUB_OUTPUT" --notes-file "$NOTES_FILE")
+          if [[ "${INPUT_DRY_RUN:-false}" == "true" ]]; then args+=(--dry-run); fi
+          if [[ "${INPUT_FORCE:-false}" == "true" ]]; then args+=(--force); fi
+          if [[ -n "${UPSTREAM_RELEASE:-}" ]]; then args+=(--upstream-release "${UPSTREAM_RELEASE}"); fi
+          bun tools/icons/release.ts "${args[@]}"
+
+      - name: Run full checks and refresh bundles
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          bun run check
+          bun run build
+
+      - name: Verify upstream SHA and version did not drift during checks
+        if: steps.release.outputs.publish == 'true'
+        env:
+          EXPECTED_SHA: ${{ steps.release.outputs.sha }}
+          EXPECTED_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          bun -e '
+            const fs = require("fs");
+            const expectedSha = process.env.EXPECTED_SHA;
+            const expectedVer = process.env.EXPECTED_VERSION;
+            const shared = fs.readFileSync("src/shared/provider-icons.generated.ts", "utf8");
+            const panel = fs.readFileSync("src/panel/logos.generated.ts", "utf8");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const sharedSha = /export const SOURCE_SHA = "([0-9a-f]{40})";/.exec(shared)?.[1];
+            const panelSha = /Upstream:\s*yetone\/magpie@([0-9a-f]{40})/.exec(panel)?.[1];
+            if (sharedSha !== expectedSha || panelSha !== expectedSha) {
+              console.error(`Upstream SHA drifted during check: expected ${expectedSha}, got shared=${sharedSha}, panel=${panelSha}`);
+              process.exit(1);
+            }
+            if (pkg.version !== expectedVer) {
+              console.error(`package.json version drifted: expected ${expectedVer}, got ${pkg.version}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Commit the semantic icon changes
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json src/shared/provider-icons.generated.ts src/panel/logos.generated.ts panel/main.js service/main.js
+          if git diff --cached --quiet; then
+            echo "release driver reported changed=true but no tracked file changed" >&2
+            exit 1
+          fi
+          git commit -m "chore: release provider icons ${{ steps.release.outputs.version }}"
+
+      - name: Verify committed bundles match a fresh build
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          bun run build
+          git diff --exit-code -- panel/main.js service/main.js
+
+      - name: Tag and push atomically, then publish GitHub Release
+        if: steps.release.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES_FILE: ${{ runner.temp }}/release-notes.md
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          version='${{ steps.release.outputs.version }}'
+          tag="v${version}"
+          git tag -a "$tag" -m "Provider icons ${version}"
+          git push --atomic origin HEAD:main "refs/tags/$tag"
+          gh release create "$tag" --title "Provider icons ${version}" --notes-file "$NOTES_FILE"
+
+      - name: Recover missing GitHub Release for an already-pushed icon release tag
+        if: steps.release.outputs.changed == 'false' && steps.release.outputs.dry_run == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          tag="v${version}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            git fetch --no-tags --force origin "refs/tags/${tag}:refs/tags/${tag}" >/dev/null 2>&1 || true
+            subject="$(git log -1 --format=%s "refs/tags/${tag}^{commit}" 2>/dev/null || true)"
+            if [[ "$subject" == "chore: release provider icons ${version}" ]] && ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --title "Provider icons ${version}" --generate-notes
+            fi
+          fi

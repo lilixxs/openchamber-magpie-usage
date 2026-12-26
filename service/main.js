@@ -418,6 +418,7 @@ var readCard = (value) => {
   return {
     provider,
     name: name ?? "",
+    icon: text(value.icon),
     kind: text(value.kind),
     plan: text(value.plan),
     user: text(value.user),

@@ -262,6 +262,42 @@ describe('logo mapping', () => {
     expect(logoFor(null)).toBe(GENERIC_LOGO);
     expect(logoFor('')).toBe(GENERIC_LOGO);
   });
+
+  test('the gateway icon is decoded from the quota payload', () => {
+    expect(cardOf({ provider: 'r-magpie/x', icon: 'claude-color' }).icon).toBe('claude-color');
+    // A card without the field decodes to `null`; older gateways stay valid.
+    expect(cardOf({ provider: 'r-magpie/x' }).icon).toBeNull();
+  });
+
+  test("the gateway's own icon wins over the provider mapping for a custom channel", () => {
+    // A relay the generated mapping does not know, labelled the way the gateway
+    // labels it: the card must show the same mark as magpie's own panel.
+    expect(logoFor({ provider: 'r-magpie/my-relay', icon: 'deepseek-color' })).toBe('deepseek-color');
+    // The gateway may name the file with its `.svg` suffix.
+    expect(logoFor({ provider: 'r-magpie/my-relay', icon: 'deepseek-color.svg' })).toBe('deepseek-color');
+    // An icon is usable even when the card carries no provider at all.
+    expect(logoFor({ provider: null, icon: 'claude-color' })).toBe('claude-color');
+    // An explicit `generic` is honoured rather than falling through.
+    expect(logoFor({ provider: 'r-magpie/my-relay', icon: 'generic' })).toBe(GENERIC_LOGO);
+  });
+
+  test('a config override still beats the gateway icon', () => {
+    expect(
+      logoFor({ provider: 'r-magpie/openrouter', icon: 'deepseek-color' }, { openrouter: 'kimi' }),
+    ).toBe('kimi');
+  });
+
+  test('an unshipped gateway icon falls through to the provider chain', () => {
+    // `file:...` uploads live only in the gateway; nothing here can render them.
+    expect(logoFor({ provider: 'r-magpie/openrouter', icon: 'file:uploaded.svg' })).toBe(
+      logoFor('r-magpie/openrouter'),
+    );
+    expect(logoFor({ provider: 'r-magpie/our-free-model', icon: 'file:uploaded.svg' })).toBe(GENERIC_LOGO);
+    // `MORE_ICONS` marks (such as `newapi-color`) are shipped for custom relays.
+    expect(logoFor({ provider: 'r-magpie/my-relay', icon: 'newapi-color' })).toBe('newapi-color');
+    // A provider with no known mark and an unshipped icon stays generic.
+    expect(logoFor({ provider: 'r-magpie/my-relay', icon: '__missing-icon__' })).toBe(GENERIC_LOGO);
+  });
 });
 
 describe('the live payload decodes into rows', () => {

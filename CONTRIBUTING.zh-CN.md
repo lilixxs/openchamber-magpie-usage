@@ -4,13 +4,13 @@
 
 ## 范围
 
-本仓库是 OpenChamber guest 扩展：一个沙箱面板加一个本地 Node 服务。改动必须保持面板与服务契约同步。面板只能使用 `host.*`；不能 `fetch`、不能用 XHR、不能碰 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，也不能直连本地服务。它唯一用到的存储是经 `host.storage` 写入的实例作用域首开标记（见[配置文件](#配置文件)）。
+本仓库是 OpenChamber guest 扩展：一个沙箱面板加一个本地 Node 服务。改动必须保持面板与服务契约同步。面板只能使用 `host.*`；不能 `fetch`、不能用 XHR、不能碰 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，也不能直连本地服务。它只通过 `host.storage` 存两个实例作用域的值：首开标记与 Token 口径（见[配置文件](#配置文件)）。
 
 ## 本地环境
 
 - Bun 1.4 或更高版本。
 - OpenChamber 2.5.0 或更高版本。
-- 本仓库的检出。没有开发服务器、监听模式或发布脚本。
+- 本仓库的检出。没有开发服务器或监听模式。上游图标自动发版链路见[安装、版本、CI](#安装版本ci)。
 - Bun 只用于构建已提交的产物：OpenChamber 不编译 TypeScript，安装时只读取磁盘上的 `panel/main.js` 与 `service/main.js`。
 - Node 22+ 必须在 `PATH` 上（本地测试前置）：`tests/service-bundle.test.ts` 用真实 Node 启动磁盘上的 `service/main.js`，找不到 Node 时该测试直接失败而不是跳过。CI 用 `actions/setup-node@v4` 提供 Node 22。宿主安装不需要系统级 Node——服务由宿主 runtime 启动；Bun 只是构建/测试工具，源码级服务测试仍在 Bun 下运行。
 
@@ -28,6 +28,7 @@ bun run build:panel    # 只构建面板
 bun run build:service  # 只构建服务
 bun run typecheck      # tsc --noEmit
 bun run icons:sync     # 从 yetone/magpie main 强制同步图标（--force）
+bun run icons:release  # 语义图标发版：同步、递增版本、重建（见「安装、版本、CI」）
 ```
 
 - `panel/main.js` 是 classic IIFE。沙箱 iframe 不能加载 ESM。
@@ -37,7 +38,7 @@ bun run icons:sync     # 从 yetone/magpie main 强制同步图标（--force）
 - 构建脚本不创建输出目录。新增输出目录时，先提交其中的第一个产物，或在构建前手动建目录。
 - `bun run build` 只产出上面两个 JS 文件。`panel/index.html` 与 `panel/styles.css` 是静态包文件：`index.html` 链接样式表。它们不是构建产物。包内没有字体资产，样式表也没有 `@font-face` 规则；面板在运行时为自带的界面字族声明 `@font-face`，并从已批准的 jsDelivr 源载入字体文件。
 - 两份图标生成物是源码输入，不是构建输出，必须提交；同步后自动执行 `bun run build:panel`。`providerIcons` 进入 `/config` 与配置模板，所以 `bun run build` 里 `service/main.js` 也会重建。
-- 面板产物 `panel/main.js` 必须小于 900KB，由测试断言。
+- 面板产物 `panel/main.js` 必须小于 1.5 MiB（`1536 * 1024` 字节），由测试断言（2026-12-14 随面板携带网关完整图标集从 900KB 上调）。
 
 ### 图标同步
 
@@ -45,11 +46,11 @@ bun run icons:sync     # 从 yetone/magpie main 强制同步图标（--force）
 - `tools/icons/sync.ts` 从 yetone/magpie 的 `main` 分支真实拉取：先请求 GitHub API `commits/main` 条件请求，ETag 或 sha 未变就跳过；失败时依次回退 `git ls-remote` → HTTP `info/refs` 与 commits atom 的备用解析 → 完整 codeload 快照并按固定 sha 取源 → 仓库里已提交的旧完整生成对。这是实现全量回退的手段，不是新的同步入口。
 - 条件请求匿名发出，仍受 GitHub 出口 IP 配额限制；官方只保证正确带 `Authorization` 头的 304 不计入 primary rate limit，secondary 限制仍适用（[官方说明](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)）。同步不加 Token。
 - 下载并发 8–16；SVG 404 时改取同名 PNG。
-- 解析 magpie 的 presets、market、agent 与 provider 补充来源；数量阈值只有 4 项：presets ≥ 40、agent ≥ 30、market provider ≥ 10、assets ≥ 40，不为 googleApp/accountCards 新增门槛；任一步失败整体回退到上一次结果，只发一条告警。
+- 解析 magpie 的 presets、market、agent、googleApps、accountCards，以及 2026-12-14 新增的 `internal/provider/plugin_usage.go` 的 `movedCards`（12 个内置渠道映射）与 `internal/gui/assets/providericons.js` 的 `MORE_ICONS`（92 个自定义渠道可选图标，仅进入 `ICON_NAMES`/`GENERATED_LOGOS`，不写入 `PROVIDER_ICONS`）；数量下限不变：presets ≥ 40、agent ≥ 30、market provider ≥ 10、下载图标 ≥ 40，不为 googleApp/accountCards 新增门槛；任一步失败整体回退到上一次结果，只发一条告警。GitHub Contents API 单目录返回 1,000 项时切换 `git/trees/<sha>?recursive=1`，再失败回退 codeload 快照。
 - 生成物是 `src/shared/provider-icons.generated.ts` 与 `src/panel/logos.generated.ts`：固定排序，内嵌来源仓库、`main` 分支与提交 sha（以生成物头部为准），以及「图标归各自所有者，MIT 来自 yetone/magpie」的归属声明，不含时间戳。不要手改，改动只能来自 `bun run icons:sync`。
 - 缓存在 `.cache/magpie-icons/`，已被 `.gitignore` 排除，不提交。
-- 渲染：PNG 与带 `-color` 后缀的图标是彩色（data URI `<img>`），其余图标用 `currentColor` 遮罩；彩色图标没有 `-color` 变体时显示为剪影，这是选定的代价。`generic` 是本项目自绘的兜底字形，不来自生成物。
-- 解析链（`src/shared/quotas-view.ts` 的 `logoFor`）：`providerIcons` 覆盖 → 生成的映射 → 与 id 同名的打包文件（`id`、`id-color`、`id.png`；PNG 图标 `base` 与 `base.png` 两种别名都可命中）→ `generic`。只有已打包的图标名能生效，坏名静默落到下一步。本机自定义渠道（例如自建 OpenAI 兼容端点）不保证自动命中，需要时在 `providerIcons` 里自行覆盖。
+- 渲染：PNG 与带 `-color` 后缀的图标是彩色（data URI `<img>`），其余图标用 `currentColor` 遮罩；彩色图标没有 `-color` 变体时显示为剪影，这是选定的代价。`<img>` 渲染的图标经 `src/panel/app.ts` 的 `markNode` 内 `toneCheck` 处理：以 24×24 canvas 检测单色近黑/近白图像（如 `voyage-color`），在 `load` 时原地替换为 `currentColor` 遮罩以适配浅/深色主题；无 2D canvas 环境静默保留原图。`generic` 是本项目自绘的兜底字形，不来自生成物。
+- 解析链（`src/shared/quotas-view.ts` 的 `logoFor`，共五步）：`providerIcons` 覆盖（`config.jsonc`）→ 网关卡片 `icon`（解码自 `GET /v1/magpie/quotas` 的 `SubscriptionQuota.icon`；仅当打包产物确实带该名字才生效，尾随 `.svg` 忽略；未打包名如 `file:...` 静默跳过）→ 生成的映射 → 与 id 同名的打包文件（`id`、`id-color`、`id.png`；PNG 图标 `base` 与 `base.png` 两种别名都可命中）→ `generic`。每一步只有已打包的图标名能生效，坏名静默落到下一步。本机自定义渠道（例如自建 OpenAI 兼容端点）若网关未给出 `icon`，需要时在 `providerIcons` 里自行覆盖。
 
 面板入口是 `src/panel/main.ts`（`connectHost()` 与挂载）。面板实现是 `src/panel/app.ts`（`mountPanel`）。运行时语言包由 `app.ts` 导入，并在构建期内联进 `panel/main.js`。
 
@@ -113,7 +114,7 @@ bun run icons:sync     # 从 yetone/magpie main 强制同步图标（--force）
 - `GET /config` 回报 `providerIcons`，内容不含任何由密钥推导的信息。
 - 结构损坏重建时，`providerIcons` 只从可证明完整的根级对象恢复并只保留其中的有效字符串项，否则回退模板默认；其余字段的恢复行为不变。
 
-覆盖：`tests/config.test.ts`（`providerIcons` 宽松对象解析）、`tests/config-document.test.ts`（检查、恢复、`setCardOrderText`、`setConfigValuesText`、`validateRawConfigDocument`）、`tests/icons-parse.test.ts`（图标同步：Go/JSON 三源与补充模式的解析夹具、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、可复现性）、`tests/service.test.ts`（`GET /config`、`GET /config/raw`、`POST /config/create`、`POST /config/order`、`POST /config/save`）、`tests/service-bundle.test.ts`（真实 Node 启动产物后的 `/config`、`/config/raw`、创建、顺序写盘与 `/config/save`）、`tests/quotas-view.test.ts`（`logoFor` 图标解析链）、`tests/panel-bundle.test.ts`（面板产物断言）、`tests/panel-host.test.ts`（顶部设置触发器与弹窗、面板配置与配置代码双视图、键名气泡与 `cardOrder` 图标按钮、帮助链接与校验结果卡片、保存与立即生效、冲突与创建流程、读取失败状态与面板时序）。
+覆盖：`tests/config.test.ts`（`providerIcons` 宽松对象解析）、`tests/config-document.test.ts`（检查、恢复、`setCardOrderText`、`setConfigValuesText`、`validateRawConfigDocument`）、`tests/icons-parse.test.ts`（图标同步：Go/JSON 五源的解析夹具（`tests/fixtures/icons/`），外加 `movedCards`、`MORE_ICONS` 的内联夹具与 Contents API 1,000 项截断切换 `git/trees` 的回退、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、可复现性）、`tests/icons-release.test.ts`（发版驱动：语义 diff、semver、双语说明、快照恢复、dry-run、构建失败回滚；离线内存运行时）、`tests/service.test.ts`（`GET /config`、`GET /config/raw`、`POST /config/create`、`POST /config/order`、`POST /config/save`）、`tests/service-bundle.test.ts`（真实 Node 启动产物后的 `/config`、`/config/raw`、创建、顺序写盘与 `/config/save`）、`tests/quotas-view.test.ts`（`logoFor` 五步图标解析链与 `icon` 解码）、`tests/panel-bundle.test.ts`（面板产物断言）、`tests/panel-host.test.ts`（顶部设置触发器与弹窗、面板配置与配置代码双视图、键名气泡与 `cardOrder` 图标按钮、帮助链接与校验结果卡片、保存与立即生效、冲突与创建流程、读取失败状态与面板时序）。
 
 ## 测试
 
@@ -143,22 +144,23 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 | `tests/config-document.test.ts` | 严格 JSONC 检查：行/块注释、字符串内的 `//` 与 `/*`、尾随逗号、截断的字符串、空内容、重复顶层键（允许嵌套重复）、根不是对象；单个前导 UTF-8 BOM 被接受且本地 `cardOrder` 编辑保留，第二个/中途 BOM 仍无效；宽松字段错误保留端点而致命错误整体回退；端点/密钥成组的保守恢复、重复字段、无法证明的值、`auto`/`en`/`zh-CN` 语言白名单；`setCardOrderText` 只改 `cardOrder`、`setConfigValuesText` 就地更新 7 个字段（均保留注释、未知键、缩进与 CRLF）；`validateRawConfigDocument` / `validateRawConfigText` 严格校验原始 JSONC；生成的模板本身是合法 JSONC 且只有七个生效键（含 `providerIcons`）。 |
 | `tests/i18n.test.ts` | 注册表合法性、键齐全、占位符一致、CLDR 复数类别（en 的 `one/other`、zh-CN 的 `other`）、插值/回退、`resolveLocale` 的精确匹配与 unsupported 标记；阿拉伯语 `test` 夹具是 RTL 但绝不是运行时匹配。 |
 | `tests/format.test.ts` | 数字/成本/积分/百分比/时间格式化，命中率分母为 0，窗口百分比回退链，金额行优先级。 |
-| `tests/quotas-view.test.ts` | pool 分组与分层折叠（Antigravity 3 行、9 个分层隐藏）、时长排序、无 pool 窗口共用一行、剩余口径金额行、余额拆分、最紧剩余、`logoFor` 图标解析链与兜底。 |
-| `tests/icons-parse.test.ts` | 图标同步工具 `tools/icons/` 的解析：Go/JSON 三源与补充模式的解析夹具（`tests/fixtures/icons/`）、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 404 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、同步可复现。 |
+| `tests/quotas-view.test.ts` | pool 分组与分层折叠（Antigravity 3 行、9 个分层隐藏）、时长排序、无 pool 窗口共用一行、剩余口径金额行、余额拆分、最紧剩余、`logoFor` 五步图标解析链（`providerIcons` → 网关卡片 `icon` → 生成映射 → id 同名打包文件 → `generic`）与兜底，以及配额载荷中的 `icon` 解码。 |
+| `tests/icons-parse.test.ts` | 图标同步工具 `tools/icons/` 的解析：Go/JSON 五源的解析夹具（`tests/fixtures/icons/`），外加 `plugin_usage.go`（`movedCards`）与 `providericons.js`（`MORE_ICONS`）的内联夹具、Contents API 单目录 1,000 项截断时切换到 `git/trees/<sha>?recursive=1`（失败回退 codeload 快照）、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 404 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、同步可复现。 |
+| `tests/icons-release.test.ts` | `tools/icons/release.ts` 在内存运行时 + 注入假 `runIconSync` 下的测试：两个生成物解析、语义 diff（忽略 `SOURCE_SHA`；新增/变更/移除渠道与图标逐项报告）、`bumpSemver`（仅 `X.Y.Z`，1.0.0→1.0.1 / 1.2.9→1.3.0）、列出 sha 与版本的双语说明、失败/锁占用/无语义变化时恢复快照、`--dry-run`、语义变化路径（递增版本、重建、写输出）、构建失败回滚、`--bump minor`。不联网、不碰真实文件。 |
 | `tests/service.test.ts` | Bearer 校验、`/health` 契约、`/config` 回报（路径、端点、不含密钥的 `apiKeyConfigured`、`fontScale`/`fontScaleInvalid`、`providerIcons`、`validity`、`recovery`、旧 `config.json` 被忽略、BOM 前缀文件保留端点/密钥）、`GET /config/raw`（返回 `rawText`、`revision`、含 `apiKey` 的 `values` 与损坏恢复值）、改文件即时生效、方法与路径组合 405/404；`POST /config/create`（双语七字段模板、空体、显式顺序、已有文件原样保留、坏体、拒绝非普通路径）；`POST /config/order`（只改 `cardOrder`、保留未知键与权限、保留 BOM 与数组外注释、缺失时新建、原地重建且无 `.bak`、BOM 文件重建保留 BOM 并注释去 BOM 的旧正文、字段错误不重建、拒绝坏体与超大体积、并发写入、401）；`POST /config/save`（`mode: 'form'` 就地编辑与损坏重建、`mode: 'raw'` 校验与原文本写入、256 KiB 请求体上限、`expectedRevision` / `expectedText` 含 `null` 缺失基线与 409 `config-conflict`、变更 `baseUrl` / `apiKey` 时清空额度缓存）。全部在 Bun 下从 `src/` 加载服务模块。 |
 | `tests/service-bundle.test.ts` | 磁盘产物 `service/main.js` 的真实 Node 回归：把 bundle 复制到没有 `node_modules` 的隔离临时目录，用 `PATH` 上的真实 Node 子进程（绝不用 Bun 的 `process.execPath`）启动，覆盖 Bearer 鉴权、`/health` 契约、文件缺失回退、`POST /config/create` 的双语模板、`config.jsonc` 字段到达 `/config`、`GET /config/raw`、usage/quotas 经真实 HTTP 转发到假网关、`POST /config/order` 与 `POST /config/save` 保存后保留注释与未知键。仍解析 `./impl/*` 的 bundle 会在这里失败而不是只在宿主上失败。找不到 Node 时测试直接失败，不跳过。 |
 | `tests/usage.test.ts` | 周期与密钥转发、缺省周期、非法周期、缺失字段不产生 NaN、401/403/500/超时/连不上/非 JSON/结构不符。 |
 | `tests/quotas.test.ts` | 全部卡片变体、`kept`/`refresh` 转发、节流、空缓存回退、跨源重定向拒绝、同源重定向跟随。 |
 | `tests/secret.test.ts` | 密钥不出现在 `/config`、`/v1/magpie/*`、日志与构建产物；源码无密钥字面量（`/config/raw` 与 `/config/save` 为授权设置接口，按设计携带密钥供设置弹窗编辑，由服务测试覆盖）。 |
-| `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存首开标记（绝不存配置、路径、密钥、顺序或折叠状态）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、包体积不超 900KB（`900 * 1024` 字节）上限、两列网格与容器查询存在。 |
-| `tests/panel-host.test.ts` | 用 fake host 挂载面板：首屏 `/config`、usage、`kept=1` 请求与 KPI/额度卡；`HostRequestError` 各 code、服务错误词汇表、非 JSON 与响应形状错误且不回显上游原文；周期切换只重拉 usage；手动刷新带 `refresh=1`；throttled/stale 文案；键盘排序写入 `/config/order`、写失败显示 `order not saved`、展开/折叠；重复 `onReady` 不重复挂载、`serviceStatus` 四种徽章；`language` 与宿主 locale 的选择、回退与 `languageInvalid`；阿拉伯语回退英文且 `dir=ltr`；重复 ready 后的根字号；无效 `fontScale` 提示；图表标签：MM-DD 与 HH 文本、固定数量、各标签所在格，以及与 `fontScale` 无关；顶部设置齿轮触发器（含提示圆点）与模态设置弹窗（替换旧版底部配置卡、状态头只看文件有效性、路径复制按钮的成功与失败反馈、恢复详情、面板配置与配置代码双视图切换（面板配置用键名气泡标注 7 个字段并用图标按钮控制 `cardOrder` 上移/下移/移除、排版精简；配置代码视图上方提供通过 `host.openUrl` 打开的 GitHub 帮助链接与「校验」按钮并在最下方弹出通过/完整错误结果卡片，附简洁复制/粘贴引导）、掩码 `apiKey` 显示/隐藏/清除并在关闭/取消/保存/销毁时清零、底部仅保留保存与取消按钮、`expectedRevision` 与 409 冲突提示、保存后立即生效且端点/密钥变化时重拉）；配置创建（首开只创建一次并记住、已有文件绝不覆盖、存储失败既不自动创建也不挡住手动按钮、确认/取消流程只发意图与顺序、创建失败可重试、标记写入失败绝不回滚文件）；配置读取失败（`/config` 失败或结构异常时状态显示 `Unable to check`/`无法检查` 而不是 `Invalid`/`Checking`，`config.loadFailed` 显示原因且不回显上游原文，下一轮读取成功后恢复真实有效性，usage/quotas 失败不会把有效配置变成 `Unable to check`，失败期间不写存储、不触发创建）。 |
+| `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存首开标记与 Token 口径（绝不存配置、路径、密钥、顺序或折叠状态）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、包体积不超 1.5 MiB（`1536 * 1024` 字节）上限、两列网格与容器查询存在。 |
+| `tests/panel-host.test.ts` | 用 fake host 挂载面板：首屏 `/config`、usage、`kept=1` 请求与 KPI/额度卡；Token 口径的含缓存与不含缓存数值及其保存的选择；`HostRequestError` 各 code、服务错误词汇表、非 JSON 与响应形状错误且不回显上游原文；周期切换只重拉 usage；手动刷新带 `refresh=1`；throttled/stale 文案；键盘排序写入 `/config/order`、写失败显示 `order not saved`、展开/折叠；重复 `onReady` 不重复挂载、`serviceStatus` 四种徽章；`language` 与宿主 locale 的选择、回退与 `languageInvalid`；阿拉伯语回退英文且 `dir=ltr`；重复 ready 后的根字号；无效 `fontScale` 提示；图表标签：MM-DD 与 HH 文本、固定数量、各标签所在格，以及与 `fontScale` 无关；顶部设置齿轮触发器（含提示圆点）与模态设置弹窗（替换旧版底部配置卡、状态头只看文件有效性、路径复制按钮的成功与失败反馈、恢复详情、面板配置与配置代码双视图切换（面板配置用键名气泡标注 7 个字段并用图标按钮控制 `cardOrder` 上移/下移/移除、排版精简；配置代码视图上方提供通过 `host.openUrl` 打开的 GitHub 帮助链接与「校验」按钮并在最下方弹出通过/完整错误结果卡片，附简洁复制/粘贴引导）、掩码 `apiKey` 显示/隐藏/清除并在关闭/取消/保存/销毁时清零、底部仅保留保存与取消按钮、`expectedRevision` 与 409 冲突提示、保存后立即生效且端点/密钥变化时重拉）；配置创建（首开只创建一次并记住、已有文件绝不覆盖、存储失败既不自动创建也不挡住手动按钮、确认/取消流程只发意图与顺序、创建失败可重试、标记写入失败绝不回滚文件）；配置读取失败（`/config` 失败或结构异常时状态显示 `Unable to check`/`无法检查` 而不是 `Invalid`/`Checking`，`config.loadFailed` 显示原因且不回显上游原文，下一轮读取成功后恢复真实有效性，usage/quotas 失败不会把有效配置变成 `Unable to check`，失败期间不写存储、不触发创建）。 |
 | `tests/health.test.ts` | 面板与服务共用的 `/health` 契约。 |
 | `tests/manifest.test.ts` | 清单路径、必需构建产物与包元数据。 |
 | `tests/harness.ts`、`tests/fixtures.ts` | 假网关与抓取载荷夹具；支撑文件，不是测试套件。 |
 
 ## 验证
 
-本记录支撑 README 的行为与截图说明。2026-11-01 验证；该记录早于 `fontScale`、语言回退改动与 `config.jsonc` 切换。套件的测试总数以本次 `bun run check` 输出为准（历史记录为 280 个/13 个文件），`bun run check` 仍是门禁。下面的哈希与字节数属于那次 2026-11-01 的构建，已不能描述当前产物——产物后来为 JSONC 改动重建过：
+本记录支撑 README 的行为与截图说明。2026-11-01 验证；该记录早于 `fontScale`、语言回退改动与 `config.jsonc` 切换。套件的测试总数以本次 `bun run check` 输出为准（历史记录为 280 个/13 个文件），`bun run check` 仍是门禁。自 2026-11-09 起套件还覆盖厂商图标与宿主字体，自 2026-12-14 起还覆盖五步图标解析链与上游图标发版驱动。下面的哈希与字节数属于那次 2026-11-01 的构建，已不能描述当前产物——产物后来为 JSONC 改动重建过：
 
 - `bun run check` 全绿：类型检查、12 个文件共 211 个测试（0 失败、1,783 次断言）、两次构建。
 - 连续两次构建字节一致。SHA-256：
@@ -178,12 +180,14 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 
 - 设置弹窗与 `/config/raw`、`/config/save` 早期轮次（历史记录）：`bun run check`（typecheck → build → test）全绿，16 个文件共 490 个测试通过、0 失败；`panel/main.js` 为 903,024 字节（在 `tests/panel-bundle.test.ts` 断言的 `900 * 1024` = 921,600 字节上限内），`service/main.js` 为 111,908 字节。
 - 设置弹窗精简与 `1.0.0` 文档/图标同步检查：**配置代码** 标签页、GitHub **帮助** 链接、**校验** 按钮与底部校验结果卡片、7 项键名气泡、`cardOrder` 图标按钮、底部仅保留 **保存** / **取消**，以及精简后中英文文档检查；`bun run check`（typecheck → build → test）全绿，16 个文件共 497 个测试通过、0 失败（6,398 次断言）；`src/shared/provider-icons.generated.ts` 的 `SOURCE_SHA` 为 `003ea565e1e3097cc60c3c581a3c295c1b640778`（精确值以生成物头部为准），`panel/main.js` 为 899,221 字节（在 `900 * 1024` = 921,600 字节上限内），`service/main.js` 为 111,908 字节。
-- 配置与设置截图更新（`docs/images/` 现共 28 张，覆盖全部 8 组）：`config-openchamber.png`、`settings-panel-openchamber.png`、`settings-order-openchamber.png`、`settings-code-valid-openchamber.png`、`settings-code-error-openchamber.png` 与 `config-english-openchamber.png` 均基于已构建的 `panel/main.js` 与 `service/main.js` 在本地 Playwright + Edge 夹具（假宿主桥接与假网关）中渲染截取，`configPath` 已用不可逆实心黑条遮盖。
+- 双语文档截图更新（`docs/images/` 现共 46 张，覆盖全部 8 组）：`README.md` 的扩展面板截图全部使用英文界面（`*-en-openchamber.png` 与 `config-english-openchamber.png`），`README.zh-CN.md` 全部使用中文界面（`*-openchamber.png` 与 `config-zh-cn-openchamber.png`）。全部 18 张英文面板截图以及 `1.0.0` 中文设置截图（`config-openchamber.png`、`settings-*-openchamber.png`、`config-zh-cn-openchamber.png`）均基于已构建的 `panel/main.js` 与 `service/main.js` 在本地 Playwright + Edge 夹具（假宿主桥接与假网关）中渲染截取，`configPath` 与自定义供应商名称已用不可逆实心黑条遮盖。
+- 2026-12-14 渠道图标对齐与上游自动同步/发版：`bun run check`（typecheck → build → test）实测 526 通过 / 0 失败、17 个文件、7,143 次断言；`panel/main.js` 约 1.00 MiB，在 `tests/panel-bundle.test.ts` 现断言的 `1536 * 1024` 上限内。图标同步新增 `internal/provider/plugin_usage.go` 的 `movedCards`（12 个内置渠道映射）与 `internal/gui/assets/providericons.js` 的 `MORE_ICONS`（92 个自定义渠道可选图标，仅进 `ICON_NAMES`/`GENERATED_LOGOS`，不写入 `PROVIDER_ICONS`）解析，并修复 Contents API 单目录 1,000 项截断（切换 `git/trees/<sha>?recursive=1`，再失败回退 codeload 快照）。面板卡片图标改为解码网关 `GET /v1/magpie/quotas` 返回的 `icon` 字段；`logoFor` 解析链更新为 `providerIcons` → 网关卡片 `icon` → 生成映射 → 同名打包文件 → `generic`；`markNode` 新增与上游 `app.js` 一致的 `toneCheck`（24×24 canvas 检测单色近黑/近白彩色图标，如 `voyage-color`，原地转为 `currentColor` 遮罩，无 2D canvas 环境静默保留原图）。新增 `bun run icons:release`（`tools/icons/release.ts`）与 `.github/workflows/upstream-icon-release.yml` 用于接收上游更新与小版本自动发布；`tests/icons-release.test.ts` 在离线假运行时下覆盖发版驱动。这不是 OpenChamber 真实宿主或侧栏像素验证。
 
 未验证：
 
-- `docs/images/` 中其余早期截图（用量、趋势、DeepSeek/自定义余额、错误卡等）仍早于 `fontScale` 与 `0.3.1` 拍摄；配置与设置组 6 张截图已基于 `1.0.0` 构建在本地 Playwright 浏览器夹具（假宿主桥接与假网关）中重截。
+- `README.zh-CN.md` 中其余早期面板截图（用量、趋势、DeepSeek/自定义余额、错误卡等）仍早于 `fontScale` 与 `0.3.1` 拍摄；`install-openchamber-extensions.png` 与 9 张桌面端对比截图在两篇文档中共用原始中文实机截图。全部英文面板截图（`*-en-openchamber.png`、`config-english-openchamber.png`）与 `1.0.0` 设置截图均在本地 Playwright 浏览器夹具（假宿主桥接与假网关）中渲染截取。
 - 真实 Electron 右侧栏外壳、权限批准弹窗、`--oc-*` 深色主题矩阵与 `1.0.0` 实机交互未做全量实机检查。
+- 上游图标发版工作流（`.github/workflows/upstream-icon-release.yml`）尚未在 GitHub Actions 上端到端实跑验证（schedule、`repository_dispatch`、`workflow_dispatch`、打 tag、推送与 `gh release create`）；只有 `tools/icons/release.ts` 在离线 `tests/icons-release.test.ts` 夹具与本地 `bun run check` 中得到验证。新图标链（含 `toneCheck` 在 Electron 中的效果）的真实 OpenChamber 侧栏外观未验证，`docs/images/` 截图未重截。
 - 其他 magpie 版本的窗口命名与 `kept=1` 语义、Windows 超时行为、以及跨进程同时写入（读取与 `rename` 之间）的竞态未验证。
 - 图标同步的未解决风险：锁崩溃后 PID 被无关活进程复用可能让 `.cache/magpie-icons/` 锁持续 locked（确认无同步进程后手动清理）；codeload 快照无压缩/解压硬上限，pax 头 sha 格式不可证时安全保留旧生成物。
 
@@ -207,7 +211,7 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 
 ## 安装、版本、CI
 
-在 OpenChamber 的 **Settings → Extensions** 里用文件夹、ZIP 或 Git URL 安装。宿主更新时会整体替换 Git 安装的包目录，所以用户设置必须放在包外。部署就是同一次安装：没有单独的 deploy、publish 或发布脚本。
+在 OpenChamber 的 **Settings → Extensions** 里用文件夹、ZIP 或 Git URL 安装。宿主更新时会整体替换 Git 安装的包目录，所以用户设置必须放在包外。部署就是同一次安装：没有单独的部署或发布步骤；上游图标发版工作流（见下文）是唯一的自动发版途径，且只在上游图标出现语义变化时触发。
 
 版本流程：
 
@@ -216,7 +220,12 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 3. 运行 `bun run check`。
 4. 提交 `package.json`、`panel/main.js` 与 `service/main.js`。
 
-仓库里没有发布脚本或部署步骤。CI（`.github/workflows/ci.yml`）先用 `actions/setup-node@v4` 装 Node 22（产物测试需要真实 Node），再装 Bun 1.4.2，然后在推送到 `main` 和拉取请求时运行：
+上游图标发版：
+
+- `tools/icons/release.ts`（`bun run icons:release`）驱动上游图标更新路径。它先快照工作区（两份生成物、两个产物、`package.json`），跑一次不重建面板的图标同步，再对两份生成物做语义 diff——`SOURCE_SHA`、头部注释、排序与格式都忽略，只看渠道映射与图标定义。只有真正出现变化（渠道新增/移除/改映射，或图标新增/移除/内容变化）且非 `--dry-run` 时，才递增 `package.json` 版本（默认 `patch`；`--bump minor` 可选）、用 `bun run build` 重建两个产物、写入中英双语变更说明（`--notes-file`，标注上游 sha 与可选的 `yetone/magpie-releases` tag，经 `--upstream-release` 记录）并保持工作区可提交；若回滚失败会向结果与警告报错而非静默吞掉。同步失败、被锁、无语义变化或 `--dry-run` 时恢复全部快照，不留下修改；`--dry-run` 只打印报告并写 `$GITHUB_OUTPUT`（`publish=false`），不递增版本、不重建、不写 `--notes-file`；`--force` 走全量下载而非条件请求。
+- `.github/workflows/upstream-icon-release.yml` 把这条链路接到 GitHub。触发方式：每 6 小时 `schedule`（`17 */6 * * *`）、`repository_dispatch`（`upstream-magpie-update` / `upstream-update`）与 `workflow_dispatch`（可选 `bump: patch|minor`、`dry_run`、`force`）；checkout 设置 `persist-credentials: false`，推流前才经 `gh auth setup-git` 启用凭据。仅当 `steps.release.outputs.publish == 'true'` 时，工作流装 Node 22 与 Bun 1.4.2，跑 `bun run check` 与 `bun run build`，校验 `SOURCE_SHA` 与 `package.json` 版本未被测试预载同步漂移，再提交 `package.json`、两份生成物与两个产物，重新构建并 `git diff --exit-code` 校验，使用 `git push --atomic` 原子推送 `main` 与 `vX.Y.Z` tag，并用 `gh release create` 发布 GitHub Release（附双语说明）；若先前自动发版 tag 已推送但 Release 缺失，非 dry-run 运行会自动幂等补建 Release。需要 `contents: write`；并发组 `upstream-icon-release`，不取消进行中的运行。该工作流尚未在 GitHub Actions 上端到端实跑验证；驱动本身由 `tests/icons-release.test.ts` 离线覆盖。
+
+CI（`.github/workflows/ci.yml`）先用 `actions/setup-node@v4` 装 Node 22（产物测试需要真实 Node），再装 Bun 1.4.2，然后在推送到 `main` 和拉取请求时运行：
 
 ```text
 bun install --frozen-lockfile
@@ -233,12 +242,12 @@ git diff --exit-code -- panel/main.js service/main.js
 规则：
 
 - 只用本机的真实截图。不要用示意图、mockup、旧图或无关截图。
-- 覆盖 8 组（共 28 张）：安装入口、用量汇总、趋势、额度卡（套餐卡与折叠列表）、余额卡、错误卡、排序、配置与语言（含右上角设置入口、面板配置页、配置代码校验通过/失败、保存后英文生效态及桌面端对比）。
+- 覆盖 8 组（每篇 README 各 28 个图片位，`docs/images/` 共 46 张）：英文版 `README.md` 的面板截图使用英文界面（`-en-openchamber.png` / `config-english-openchamber.png`），中文版 `README.zh-CN.md` 使用中文界面（`-openchamber.png` / `config-zh-cn-openchamber.png`），安装页与桌面端对比图共用实机中文截图。
 - Magpie 桌面端有同一界面时，必须两应用并排：同一功能，尽量同一周期/供应商。确实没有对应界面时，只截 OpenChamber，并在图注说明。
 - 裁到相关面板、卡片或设置页。不要带无关项目、会话、终端或桌面。
 - 邮箱、账户 ID、API key 片段、本机绝对路径等个人信息用不可逆的实心色块或像素化去掉。不要用可逆效果或假占位。
 - 排序的静态图可以只展示可见拖拽手柄与最终顺序，不必捕捉拖动瞬间。
-- 文件名为 `<feature>-<app>.png`，`app` 为 `openchamber` 或 `magpie`；需要时加 `-collapsed`、`-english` 等状态后缀。
+- 文件名为 `<feature>-<app>.png`，`app` 为 `openchamber` 或 `magpie`；需要时加 `-collapsed`、`-en`、`-english`、`-zh-cn` 等状态与语言后缀。
 - 按 GitHub 正文宽度缩放：成对图片每张约 420px，单张约 860px。保证文字可读。
 - 每张图都要有描述性 alt 文本，写明应用、界面、周期与状态。
 - 脱敏后按 100% 检查；只要还能看见密钥的一个字符，就视为失败。

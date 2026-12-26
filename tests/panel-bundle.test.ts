@@ -33,14 +33,16 @@ describe('panel bundle', () => {
     expect(bundle.includes('正在读取本地服务')).toBe(true);
   });
 
-  test('uses only host instance storage, for the first-open marker', () => {
+  test('uses only host instance storage, for the marker and the token pick', () => {
     for (const key of ['localStorage', 'sessionStorage', 'indexedDB', 'document.cookie']) {
       expect({ key, found: bundle.includes(key) }).toEqual({ key, found: false });
     }
-    // The one approved exception: a versioned first-open marker in the host's
-    // instance storage. It must never carry the config, path, key, order, or fold state.
+    // The approved exceptions: a versioned first-open marker and the token
+    // pick, both in the host's instance storage. They must never carry the
+    // config, path, key, order, or fold state.
     expect(source.includes('host.storage')).toBe(true);
     expect(source.includes('INIT_MARKER_KEY')).toBe(true);
+    expect(source.includes('TOKENS_WITH_CACHE_KEY')).toBe(true);
     expect(source.includes("scope: 'instance'")).toBe(true);
     expect(source).not.toContain('host.storage.set(INIT_MARKER_KEY, state.');
   });
@@ -62,7 +64,11 @@ describe('panel bundle', () => {
   });
 
   test('the committed panel bundle stays within its size cap', () => {
-    expect(statSync(join(root, 'panel/main.js')).size).toBeLessThanOrEqual(1000 * 1024);
+    // Raised from 900 KiB to 1.5 MiB when the panel began carrying the same
+    // provider icon set as the gateway (`MORE_ICONS`, ~131 KB), so a card's own
+    // `icon` resolves without a network request. The host imposes no 900 KB
+    // limit; this cap still catches accidental asset duplication.
+    expect(statSync(join(root, 'panel/main.js')).size).toBeLessThan(1536 * 1024);
   });
 
   test('references no remote asset', () => {
@@ -76,6 +82,7 @@ describe('panel bundle', () => {
     // generator's files are not on disk yet.
     const panel = await import('../src/panel/logos.generated.ts');
     const shared = await import('../src/shared/provider-icons.generated.ts');
+    const magpie = await import('../src/shared/magpie.ts');
     const generated = panel.GENERATED_LOGOS as Record<
       string,
       { color: boolean; svg?: string; dataUrl?: string }
@@ -173,6 +180,18 @@ describe('panel bundle', () => {
     expect(providerIcons.paseo).toBe('paseo');
     expect(names.has('paseo')).toBe(true);
     expect(Object.hasOwn(generated, 'paseo')).toBe(true);
+
+    // The template's `providerIcons` defaults must remain populated and name bundled
+    // marks (or `generic`), or a fresh install would render a silently broken override.
+    const defaultIcons = magpie.DEFAULT_PROVIDER_ICONS as Readonly<Record<string, string>>;
+    expect(defaultIcons['~keys']).toBe('magpie');
+    for (const [provider, name] of Object.entries(defaultIcons)) {
+      expect({ provider, name, packaged: names.has(name) || name === 'generic' }).toEqual({
+        provider,
+        name,
+        packaged: true,
+      });
+    }
   });
 
   test('renders one pool grid per pool row', () => {

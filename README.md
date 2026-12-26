@@ -29,7 +29,7 @@ An OpenChamber right-sidebar extension for [Magpie](https://usemagpie.ai): usage
 3. Approve **Run a local service**.
 4. Open the panel from the bar-chart icon in the right sidebar.
 
-<img src="docs/images/install-openchamber-extensions.png" alt="OpenChamber Settings, Extensions: Add extension card and the installed Magpie Usage extension" width="860">
+<img src="docs/images/install-openchamber-extensions.png" alt="OpenChamber Settings, Extensions (Chinese host UI): Add extension card and the installed Magpie Usage extension" width="860">
 
 <p><sub><b>OpenChamber</b> Extensions settings (shown as <b>Magpie Usage</b>); magpie desktop has no extension installer.</sub></p>
 
@@ -44,7 +44,7 @@ All figures come from the local service for requests sent through this local gat
 
 The `today` / `7d` / `30d` switch selects the upstream period:
 
-- **TOKEN**: input + output (cache reads are shown separately).
+- **TOKEN**: input + output, or with cache read and written counted on top. The label is a one-click pick between the two, kept through the host's instance storage; the default counts cache. Cache traffic is still shown on its own in **Cache hit**.
 - **Cache hit**: `cache_read / (input + cache_read + cache_write)`; shows `—` when the denominator is `0`.
 - **Calls**: includes failures, retries, and looped calls.
 - **Cost (est.)** and unpriced call count.
@@ -53,18 +53,18 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-today-openchamber.png" alt="OpenChamber Magpie Usage panel, Today: 8.47M tokens, 97.1% cache hit, 1,494 calls, about 3.24 USD, 110.69 credits" width="420"></td>
+<td width="50%"><img src="docs/images/usage-today-en-openchamber.png" alt="OpenChamber Magpie Usage panel, Today (English UI): 6.81M tokens, 47.4% cache hit, 1,284 calls, about 4.18 USD, 92.4 credits" width="420"></td>
 <td width="50%"><img src="docs/images/usage-today-magpie.png" alt="Magpie desktop usage page, Today: token, request, cost, cache hit, and output speed cards" width="420"></td>
 </tr>
 <tr>
 <td><sub><b>OpenChamber</b>, Today.</sub></td>
-<td><sub><b>magpie desktop</b>, Today (its Token metric includes cache reads, which the panel separates).</sub></td>
+<td><sub><b>magpie desktop</b>, Today (its Token metric includes cache reads; the panel's pick counts cache read and written too. This panel screenshot predates the pick and shows input + output only).</sub></td>
 </tr>
 </table>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-7d-openchamber.png" alt="OpenChamber Magpie Usage panel, 7 days: 43.49M tokens, 97.2% cache hit, 7,579 calls, about 55.44 USD" width="420"></td>
+<td width="50%"><img src="docs/images/usage-7d-en-openchamber.png" alt="OpenChamber Magpie Usage panel, 7 days (English UI): 43.49M tokens, 94.6% cache hit, 7,579 calls, about 55.44 USD, 412.8 credits" width="420"></td>
 <td width="50%"><img src="docs/images/usage-7d-magpie.png" alt="Magpie desktop usage page, 7 days: token, request, cost, cache hit, and output speed cards" width="420"></td>
 </tr>
 <tr>
@@ -75,7 +75,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-30d-openchamber.png" alt="OpenChamber Magpie Usage panel, 30 days: 57.1M tokens, 96.7% cache hit, 10,208 calls, about 87.94 USD" width="420"></td>
+<td width="50%"><img src="docs/images/usage-30d-en-openchamber.png" alt="OpenChamber Magpie Usage panel, 30 days (English UI): 57.1M tokens, 94% cache hit, 10,208 calls, about 87.94 USD, 685 credits" width="420"></td>
 <td width="50%"><img src="docs/images/usage-30d-magpie.png" alt="Magpie desktop usage page, 30 days: token, request, cost, cache hit, and output speed cards" width="420"></td>
 </tr>
 <tr>
@@ -91,7 +91,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/trend-7d-openchamber.png" alt="OpenChamber panel 7-day trend: input and output bars per day from October 26 to November 1" width="420"></td>
+<td width="50%"><img src="docs/images/trend-7d-en-openchamber.png" alt="OpenChamber panel 7-day trend (English UI): input and output bars per day from December 1 to December 7" width="420"></td>
 <td width="50%"><img src="docs/images/trend-7d-magpie.png" alt="Magpie desktop 7-day usage chart with stacked model colours and a weekly heat map below" width="420"></td>
 </tr>
 <tr>
@@ -103,7 +103,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 ### Quota cards
 
 - **Card header**: shows the provider mark (drag handle), card name, plan badge, and tightest remaining percentage; click the header or chevron to expand or collapse (first two expanded by default, remembered per session; **error cards never collapse**).
-- **Mark resolution**: resolves in order via `providerIcons` in `config.jsonc` → generated magpie icon mapping → bundled file matching the provider id (`id`, `id-color`, `id.png`) → `generic`; custom channels can set `providerIcons`.
+- **Mark resolution**: resolves in order via `providerIcons` in `config.jsonc` → the gateway card's own `icon` (only when the bundle ships that name; a trailing `.svg` is ignored, unshipped names such as `file:...` fall through) → generated magpie icon mapping → bundled file matching the provider id (`id`, `id-color`, `id.png`) → `generic`; custom channels can set `providerIcons`. Flat near-black/near-white colour marks are swapped in place for a theme-coloured mask so they stay legible on both light and dark themes.
 - **Window layout**: grouped by upstream `pool` in a two-column grid per row (switching to one column below `260px` card width); within a pool, layered model names ending in `(High)`, `(Low)`, or `(Medium)` fold away (keeping the most-used layer if no duration window exists).
 - **Window cell details**:
   - Window name and `N% left`
@@ -115,18 +115,18 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/quota-command-code-openchamber.png" alt="OpenChamber Command Code quota card: 5 hours, Weekly, and Credits windows in two columns; the Credits row shows the upstream 43.21 / 70.00 credits string" width="420"></td>
+<td width="50%"><img src="docs/images/quota-command-code-en-openchamber.png" alt="OpenChamber Command Code quota card (English UI): 5h, Weekly, and Credits windows in two columns showing remaining percentages and reset times" width="420"></td>
 <td width="50%"><img src="docs/images/quota-command-code-magpie.png" alt="Magpie desktop Command Code quota card: 5-hour, weekly, and credits windows" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>OpenChamber</b>: three windows in two columns; Credits renders upstream <code>display</code> unchanged.</sub></td>
+<td><sub><b>OpenChamber</b>: three windows in two columns; Credits can render remaining / limit or upstream <code>display</code> unchanged.</sub></td>
 <td><sub><b>magpie desktop</b>: same provider and windows (desktop credit-trend chart is omitted in the panel).</sub></td>
 </tr>
 </table>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/quota-opencode-go-openchamber.png" alt="OpenChamber OpenCode Go quota card: 5 hours, 7 days, and Month windows in two columns" width="420"></td>
+<td width="50%"><img src="docs/images/quota-opencode-go-en-openchamber.png" alt="OpenChamber OpenCode Go quota card (English UI): 5h, 7d, and Month windows in two columns" width="420"></td>
 <td width="50%"><img src="docs/images/quota-opencode-go-magpie.png" alt="Magpie desktop OpenCode Go quota card: 5-hour, 7-day, and monthly windows" width="420"></td>
 </tr>
 <tr>
@@ -135,7 +135,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 </tr>
 </table>
 
-<img src="docs/images/quota-collapsed-openchamber.png" alt="OpenChamber quota list with seven cards collapsed, showing handles, names, plan labels, remaining percentages, and balances" width="860">
+<img src="docs/images/quota-collapsed-en-openchamber.png" alt="OpenChamber quota list with seven cards collapsed (English UI), showing handles, names (custom provider redacted), plan labels, remaining percentages, and balances" width="860">
 
 <p><sub>Seven collapsed cards with drag-handle marks visible (error cards never collapse).</sub></p>
 
@@ -146,7 +146,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/balance-deepseek-openchamber.png" alt="OpenChamber DeepSeek balance card showing 21.08 CNY and the read timestamp" width="420"></td>
+<td width="50%"><img src="docs/images/balance-deepseek-en-openchamber.png" alt="OpenChamber DeepSeek balance card (English UI) showing 21.08 CNY and the read timestamp" width="420"></td>
 <td width="50%"><img src="docs/images/balance-deepseek-magpie.png" alt="Magpie desktop DeepSeek balance card with 21.08 CNY, read time, and remaining-credit trend" width="420"></td>
 </tr>
 <tr>
@@ -157,7 +157,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/balance-openai-compatible-openchamber.png" alt="OpenChamber balance card for a custom OpenAI-compatible endpoint, provider name redacted, showing balance, used amount, remaining percentage, daily spend, mode, and request counters" width="420"></td>
+<td width="50%"><img src="docs/images/balance-openai-compatible-en-openchamber.png" alt="OpenChamber balance card for a custom OpenAI-compatible endpoint (English UI), provider name redacted, showing balance, used amount, remaining percentage, daily spend, mode, and request counters" width="420"></td>
 <td width="50%"><img src="docs/images/balance-openai-compatible-magpie.png" alt="Magpie desktop balance card for the same custom OpenAI-compatible endpoint, provider name redacted, showing balance, used amount, remaining percentage, daily spend, mode, and request counters" width="420"></td>
 </tr>
 <tr>
@@ -173,8 +173,8 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/sort-before-openchamber.png" alt="OpenChamber quota list before sorting: Command Code first, OpenCode Go second, Command Code balance third" width="420"></td>
-<td width="50%"><img src="docs/images/sort-after-openchamber.png" alt="OpenChamber quota list after sorting: OpenCode Go first, Command Code second, Command Code balance third" width="420"></td>
+<td width="50%"><img src="docs/images/sort-before-en-openchamber.png" alt="OpenChamber quota list before sorting (English UI): Command Code first, OpenCode Go second, Command Code balance third" width="420"></td>
+<td width="50%"><img src="docs/images/sort-after-en-openchamber.png" alt="OpenChamber quota list after sorting (English UI): OpenCode Go first, Command Code second, Command Code balance third" width="420"></td>
 </tr>
 <tr>
 <td><sub><b>Before</b>: Command Code first, with provider marks acting as drag handles.</sub></td>
@@ -186,7 +186,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 Upstream failures render individual error cards showing category, status code, and endpoint (never passing through upstream response bodies).
 
-<img src="docs/images/error-cards-openchamber.png" alt="OpenChamber error cards for Our Free Model and OpenRouter with their messages and source endpoint" width="860">
+<img src="docs/images/error-cards-en-openchamber.png" alt="OpenChamber error cards for Our Free Model and OpenRouter (English UI) with their messages and source endpoint" width="860">
 
 <p><sub>Individual endpoint errors do not block other cards from rendering (magpie desktop has no equivalent error card).</sub></p>
 
@@ -213,7 +213,7 @@ The Settings modal includes:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/config-openchamber.png" alt="OpenChamber panel header showing the ready badge and top-right Settings gear button above Usage KPIs" width="420"></td>
+<td width="50%"><img src="docs/images/config-en-openchamber.png" alt="OpenChamber panel header (English UI) showing the ready badge and top-right Settings gear button above Usage KPIs" width="420"></td>
 <td width="50%"><img src="docs/images/config-magpie.png" alt="Magpie desktop Settings, General: language menu open with System, English, Simplified Chinese, and Traditional Chinese" width="420"></td>
 </tr>
 <tr>
@@ -224,8 +224,8 @@ The Settings modal includes:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-panel-openchamber.png" alt="OpenChamber Settings modal, Panel tab: Valid status pill, redacted config.jsonc path button, pill key badges for baseUrl, masked apiKey with Show and Clear buttons, refreshSeconds, fontScale slider, and language selector" width="420"></td>
-<td width="50%"><img src="docs/images/settings-order-openchamber.png" alt="OpenChamber Settings modal, Panel tab scrolled down: providerIcons mappings with icon previews and cardOrder entries with Up, Down, and Remove icon buttons, Fill from current cards, Clear order, and Cancel/Save footer" width="420"></td>
+<td width="50%"><img src="docs/images/settings-panel-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab: Valid status pill, redacted config.jsonc path button, pill key badges for baseUrl, masked apiKey with Show and Clear buttons, refreshSeconds, fontScale slider, and language selector" width="420"></td>
+<td width="50%"><img src="docs/images/settings-order-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab scrolled down: providerIcons mappings with icon previews and cardOrder entries with Up, Down, and Remove icon buttons, Fill from current cards, Clear all, and Cancel/Save footer" width="420"></td>
 </tr>
 <tr>
 <td><sub><b>Panel (core settings)</b>: status header, path copy button, key badges, masked key, scale, and language controls.</sub></td>
@@ -235,8 +235,8 @@ The Settings modal includes:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-code-valid-openchamber.png" alt="OpenChamber Settings modal, Config code tab with valid JSONC: copy/paste guidance banner, Help link, Validate button, config.jsonc editor, and green bottom validation passed card" width="420"></td>
-<td width="50%"><img src="docs/images/settings-code-error-openchamber.png" alt="OpenChamber Settings modal, Config code tab with invalid JSONC: red-bordered editor and bottom validation failed card showing baseUrl is not an absolute URL" width="420"></td>
+<td width="50%"><img src="docs/images/settings-code-valid-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with valid JSONC: copy/paste guidance banner, Help link, Validate button, config.jsonc editor, and green bottom validation passed card" width="420"></td>
+<td width="50%"><img src="docs/images/settings-code-error-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with invalid JSONC: red-bordered editor and bottom validation failed card showing baseUrl is not an absolute URL" width="420"></td>
 </tr>
 <tr>
 <td><sub><b>Config code (valid)</b>: edit raw JSONC, copy/paste to import or export, click <b>Help</b> or <b>Validate</b> for the bottom pass card.</sub></td>
@@ -297,7 +297,7 @@ Language support and apply timing:
 - **Live reload**: the service re-reads the config file on every request with no restart required.
 - **Order key format**: `cardOrder` entries use `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)` (duplicate triples append `#2`, `#3`); missing cards are ignored and new ones append at the end.
 - **In-place edit vs. structural rebuild**: valid files update target fields in place while preserving comments and unknown keys; structurally broken files (syntax errors, duplicate top-level keys, non-object root) are rebuilt in place on `cardOrder` or form save with old content appended as `//` comments (no `.bak` files). Field-value errors do not trigger rebuilds.
-- **First open and storage**: the panel never touches `localStorage`, `sessionStorage`, IndexedDB, or cookies; it stores only an instance-scoped host marker (`openchamber-magpie-usage:v1:config-initialized`). When the config file is genuinely missing and no marker exists, it calls `POST /config/create` once; existing files are never overwritten, and deleted files are not auto-recreated afterward.
+- **First open and storage**: the panel never touches `localStorage`, `sessionStorage`, IndexedDB, or cookies; it stores only two instance-scoped host keys: the first-open marker (`openchamber-magpie-usage:v1:config-initialized`) and the token pick (`openchamber-magpie-usage:v1:tokens-with-cache`). When the config file is genuinely missing and no marker exists, it calls `POST /config/create` once; existing files are never overwritten, and deleted files are not auto-recreated afterward.
 - **Key boundary**: `apiKey` lives only in dialog memory while Settings is open and is cleared on close, cancel, save, or dispose; copying text in **Config code** includes a configured `apiKey`.
 
 ## Service API
@@ -347,4 +347,4 @@ Local setup, build and bundle constraints, test coverage, verification records, 
 
 MIT. See [LICENSE](LICENSE).
 
-Provider marks are synced via `tools/icons/sync.ts` from [yetone/magpie](https://github.com/yetone/magpie) (`main`, MIT), with source commit and attribution recorded in `src/shared/provider-icons.generated.ts` and `src/panel/logos.generated.ts`. PNG and `-color` icons keep their brand colours while others inherit the host theme; `generic` is drawn by this project.
+Provider marks are synced via `tools/icons/sync.ts` from [yetone/magpie](https://github.com/yetone/magpie) (`main`, MIT), with the source commit and attribution recorded in `src/shared/provider-icons.generated.ts` and `src/panel/logos.generated.ts` (see the generated headers; this document does not hard-code it). The icon set tracks `main`: `.github/workflows/upstream-icon-release.yml` checks upstream every 6 hours (and on demand) and, when channel mappings or icon assets change semantically, bumps a patch version, rebuilds, tags `vX.Y.Z`, and publishes a GitHub Release with bilingual notes naming the upstream commit. That workflow has not been verified to run end-to-end on GitHub Actions yet; the release driver itself is covered by local tests (`tests/icons-release.test.ts`). PNG and `-color` icons keep their brand colours while others inherit the host theme; `generic` is drawn by this project.

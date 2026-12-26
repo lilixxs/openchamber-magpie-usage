@@ -199,36 +199,56 @@ const providerKey = (provider: string): string => {
 };
 
 /**
- * The icon for a card, in four steps:
+ * A card's icon source: a provider name, a decoded card (provider plus the
+ * gateway's own `icon`), or nothing. A plain string keeps the old call sites
+ * working, so `logoFor('r-magpie/openrouter')` is unchanged.
+ */
+export type LogoSource = string | { provider: string | null; icon?: string | null } | null;
+
+/**
+ * The icon for a card, in five steps:
  *
- * 1. `providerIcons` from `config.jsonc`, keyed by the provider id;
- * 2. the mapping generated from magpie's own provider icons;
- * 3. a bundled file named after the id (`id`, `id-color`, `id.png`);
- * 4. the generic glyph.
+ * 1. `providerIcons` from `config.jsonc`, keyed by the provider id: an explicit
+ *    user override always wins;
+ * 2. the gateway's own `icon` from `SubscriptionQuota.icon`, when the bundle
+ *    actually carries it (a trailing `.svg` is ignored);
+ * 3. the mapping generated from magpie's own provider icons;
+ * 4. a bundled file named after the id (`id`, `id-color`, `id.png`);
+ * 5. the generic glyph.
  *
- * A step only wins with a bundled icon name, so a typo in the config falls
- * through silently instead of rendering a broken mark. `constructor` and
- * `__proto__` are plain strings here: every lookup is an own-property check,
- * so a provider name can never reach object internals.
+ * A step only wins with a bundled icon name, so a typo in the config or an
+ * unshipped gateway name (`file:...`) falls through silently instead of
+ * rendering a broken mark. `constructor` and `__proto__` are plain strings
+ * here: every lookup is an own-property check, so a provider name can never
+ * reach object internals.
  */
 export const logoFor = (
-  provider: string | null,
+  target: LogoSource,
   overrides?: Readonly<Record<string, string>> | null,
 ): LogoId => {
-  if (!provider) return GENERIC_LOGO;
-  const key = providerKey(provider);
-  if (key === '') return GENERIC_LOGO;
+  const provider = typeof target === 'string' ? target : target?.provider ?? null;
+  const icon = typeof target === 'string' || target === null ? null : target.icon ?? null;
 
-  if (overrides) {
+  const key = provider ? providerKey(provider) : '';
+  const hasKey = key !== '';
+
+  if (hasKey && overrides) {
     const configured = owns(overrides, key) ? overrides[key] : undefined;
     if (bundled(configured)) return configured;
   }
 
-  const mapped = owns(PROVIDER_ICONS, key) ? PROVIDER_ICONS[key] : undefined;
-  if (bundled(mapped)) return mapped;
+  // The gateway names its own mark; only a name the bundle carries is usable,
+  // and `ICON_NAMES` covers `generic` too, so an explicit `generic` sticks.
+  const named = icon === null ? '' : icon.replace(/\.svg$/i, '');
+  if (named !== '' && bundled(named)) return named;
 
-  for (const candidate of [key, `${key}-color`, `${key}.png`]) {
-    if (PACKAGED_ICONS.has(candidate)) return candidate;
+  if (hasKey) {
+    const mapped = owns(PROVIDER_ICONS, key) ? PROVIDER_ICONS[key] : undefined;
+    if (bundled(mapped)) return mapped;
+
+    for (const candidate of [key, `${key}-color`, `${key}.png`]) {
+      if (PACKAGED_ICONS.has(candidate)) return candidate;
+    }
   }
   return GENERIC_LOGO;
 };

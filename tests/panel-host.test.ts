@@ -176,6 +176,7 @@ type Responder = (request: GuestRequest) => Reply | Promise<Reply>;
 
 type StorageState = {
   values: Map<string, unknown>;
+  getKeys: string[];
   getCalls: number;
   setCalls: number;
   getError: Error | null;
@@ -208,6 +209,7 @@ const makeHost = (reply: Responder = respondOk): FakeHost => {
     status: 'ready',
     storage: {
       values: new Map<string, unknown>(),
+      getKeys: [],
       getCalls: 0,
       setCalls: 0,
       getError: null,
@@ -234,6 +236,7 @@ const makeHost = (reply: Responder = respondOk): FakeHost => {
     },
     storage: {
       get: async (key: string): Promise<unknown> => {
+        state.storage.getKeys.push(key);
         state.storage.getCalls += 1;
         if (state.storage.getError) throw state.storage.getError;
         if (state.storage.getGate) await state.storage.getGate;
@@ -507,7 +510,8 @@ describe('panel first paint', () => {
     expect(host.requests[2]?.query).toEqual({ kept: '1' });
 
     const values = [...root.querySelectorAll('.kpi .kpi-value')].map((node) => node.textContent);
-    expect(values).toEqual(['1.5k', '66.7%', '10', '≈$1.23', '3.5']);
+    // The token tile counts cache read and written by default: 1000 + 2000 + 500.
+    expect(values).toEqual(['3.5k', '66.7%', '10', '≈$1.23', '3.5']);
     expect([...root.querySelectorAll('.quo-card .quo-name')].map((node) => node.textContent)).toEqual([
       'DeepSeek',
       'OpenRouter',
@@ -622,6 +626,61 @@ describe('provider icons', () => {
     expect(root.querySelectorAll('.quo-logo')[1]?.firstElementChild).not.toBeNull();
   });
 
+  test("the gateway's own icon labels a custom channel", async () => {
+    // A relay the generated mapping does not know, but the gateway names its
+    // mark: the card must show what magpie's own panel shows.
+    const relayCard: QuotaCard = {
+      ...quotaCards()[1]!,
+      provider: 'r-magpie/my-relay',
+      name: 'My Relay',
+      icon: 'deepseek-color',
+    };
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards: [relayCard] })) : respondOk(request),
+    );
+    start(host);
+    await drain();
+
+    expect(marks()).toEqual(['deepseek-color']);
+    const logo = root.querySelector<HTMLElement>('.quo-logo');
+    expect(logo?.dataset.provider).toBe('r-magpie/my-relay');
+    expect(logo?.dataset.icon).toBe('deepseek-color');
+  });
+
+  test('a /config override re-skins a card that carries a gateway icon', async () => {
+    const relayCard: QuotaCard = {
+      ...quotaCards()[1]!,
+      provider: 'r-magpie/my-relay',
+      name: 'My Relay',
+      icon: 'deepseek-color',
+    };
+    let overrides: Record<string, string> = {};
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(configReport({ providerIcons: overrides }));
+      if (request.path === '/config/raw') {
+        return json(rawReport(configReport({ providerIcons: overrides })));
+      }
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: [relayCard] }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    expect(marks()).toEqual(['deepseek-color']);
+
+    overrides = { 'my-relay': 'kimi' };
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await drain();
+    expect(marks()).toEqual(['kimi']);
+
+    // The gateway's own name stays on the handle, so removing the override
+    // restores it instead of collapsing to the generic glyph.
+    expect(root.querySelector<HTMLElement>('.quo-logo')?.dataset.icon).toBe('deepseek-color');
+    overrides = {};
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await drain();
+    expect(marks()).toEqual(['deepseek-color']);
+  });
+
   test('prototype-named providers resolve from own override properties safely', async () => {
     const overrides = JSON.parse(
       '{"__proto__":"kimi","constructor":"commandcode"}',
@@ -663,6 +722,279 @@ describe('provider icons', () => {
     // The panel did not mutate anything through the prototype chain.
     expect(Object.getPrototypeOf({})).toBe(Object.prototype);
     expect('kimi' in ({} as Record<string, unknown>)).toBe(false);
+  });
+
+  test('markNode renders colour icons as img.quo-mark and generic as span.quo-mask', async () => {
+    const relayCard: QuotaCard = {
+      ...quotaCards()[1]!,
+      provider: 'r-magpie/custom-color',
+      name: 'Custom Color',
+      icon: 'deepseek-color',
+    };
+    const genericCard: QuotaCard = {
+      ...quotaCards()[1]!,
+      provider: 'r-magpie/plain-unknown',
+      name: 'Plain Unknown',
+      icon: null,
+    };
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/quotas'
+        ? json(quotaReport({ cards: [relayCard, genericCard] }))
+        : respondOk(request),
+    );
+    start(host);
+    await drain();
+
+    const logos = [...root.querySelectorAll<HTMLElement>('.quo-logo')];
+    expect(logos[0]?.querySelector('img.quo-mark')?.getAttribute('src')).toMatch(
+      /^data:image\/svg\+xml;/,
+    );
+    expect(logos[0]?.querySelector('span.quo-mask')).toBeNull();
+    expect(logos[1]?.querySelector('span.quo-mask')).not.toBeNull();
+    expect(logos[1]?.querySelector('img.quo-mark')).toBeNull();
+  });
+});
+
+describe('panel toneCheck canvas downgrade and caching', () => {
+  const solidRgba = (r: number, g: number, b: number, a = 255): Uint8ClampedArray => {
+    const data = new Uint8ClampedArray(24 * 24 * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = r;
+      data[i + 1] = g;
+      data[i + 2] = b;
+      data[i + 3] = a;
+    }
+    return data;
+  };
+
+  const twoColorRgba = (): Uint8ClampedArray => {
+    const data = solidRgba(10, 10, 10, 255);
+    data[0] = 180;
+    data[1] = 30;
+    data[2] = 30;
+    return data;
+  };
+
+  const installCanvasMock = (
+    handler: (() => {
+      drawImage?: (img: HTMLImageElement) => void;
+      pixels: Uint8ClampedArray;
+    }) | null,
+  ): { drawCalls: number; imageDataCalls: number; restore: () => void } => {
+    const proto = (
+      dom.window as unknown as { HTMLCanvasElement: { prototype: { getContext: unknown } } }
+    ).HTMLCanvasElement.prototype;
+    const original = proto.getContext;
+    const tracker = {
+      drawCalls: 0,
+      imageDataCalls: 0,
+      restore: () => {
+        proto.getContext = original;
+      },
+    };
+    proto.getContext = function (type: string) {
+      if (type !== '2d' || handler === null) return null;
+      return {
+        drawImage: (img: HTMLImageElement) => {
+          tracker.drawCalls += 1;
+          handler().drawImage?.(img);
+        },
+        getImageData: () => {
+          tracker.imageDataCalls += 1;
+          return { data: handler().pixels };
+        },
+      };
+    };
+    return tracker;
+  };
+
+  const fireLoads = (): void => {
+    for (const img of root.querySelectorAll('.quo-logo img.quo-mark')) {
+      img.dispatchEvent(new dom.window.Event('load') as unknown as Event);
+    }
+  };
+
+  test('replaces near-black and near-white flat color icons with a mask, keeps mid-grey/multicolor/transparent', async () => {
+    const cards: QuotaCard[] = [
+      { ...quotaCards()[0]!, provider: 'r-magpie/dark', name: 'Dark', icon: 'deepseek-color' },
+      { ...quotaCards()[1]!, provider: 'r-magpie/light', name: 'Light', icon: 'claude-color' },
+      { ...quotaCards()[1]!, provider: 'r-magpie/mid', name: 'Mid', icon: 'alibaba-color' },
+      { ...quotaCards()[1]!, provider: 'r-magpie/multi', name: 'Multi', icon: 'azure-color' },
+      { ...quotaCards()[1]!, provider: 'r-magpie/clear', name: 'Clear', icon: 'cloudflare-color' },
+    ];
+    const pixelsBySrc = new Map<string, Uint8ClampedArray>([
+      ['deepseek', solidRgba(12, 14, 18, 255)],
+      ['claude', solidRgba(240, 242, 245, 255)],
+      ['alibaba', solidRgba(128, 128, 128, 255)],
+      ['azure', twoColorRgba()],
+      ['cloudflare', solidRgba(0, 0, 0, 0)],
+    ]);
+    const proto = (
+      dom.window as unknown as { HTMLCanvasElement: { prototype: { getContext: unknown } } }
+    ).HTMLCanvasElement.prototype;
+    const original = proto.getContext;
+    let currentKey = 'deepseek';
+    let imageDataCalls = 0;
+    proto.getContext = () => ({
+      drawImage: (img: HTMLImageElement) => {
+        const src = decodeURIComponent(img.src);
+        currentKey =
+          [...pixelsBySrc.keys()].find((key) => src.toLowerCase().includes(key)) ?? 'deepseek';
+      },
+      getImageData: () => {
+        imageDataCalls += 1;
+        return { data: pixelsBySrc.get(currentKey) ?? solidRgba(128, 128, 128, 255) };
+      },
+    });
+    try {
+      const host = makeHost((request) =>
+        request.path === '/v1/magpie/quotas'
+          ? json(quotaReport({ cards }))
+          : respondOk(request),
+      );
+      start(host);
+      await drain();
+      fireLoads();
+
+      const logos = [...root.querySelectorAll<HTMLElement>('.quo-logo')];
+      expect(logos).toHaveLength(5);
+      // Near-black and near-white become span.quo-mask with an inline data-URI mask.
+      expect(
+        logos[0]?.querySelector<HTMLElement>('span.quo-mask')?.style.getPropertyValue('mask'),
+      ).toContain('data:image/svg+xml');
+      expect(logos[0]?.querySelector('img.quo-mark')).toBeNull();
+      expect(logos[1]?.querySelector('span.quo-mask')).not.toBeNull();
+      expect(logos[1]?.querySelector('img.quo-mark')).toBeNull();
+      // Mid-grey, multi-color, and all-transparent stay img.quo-mark.
+      expect(logos[2]?.querySelector('img.quo-mark')).not.toBeNull();
+      expect(logos[3]?.querySelector('img.quo-mark')).not.toBeNull();
+      expect(logos[4]?.querySelector('img.quo-mark')).not.toBeNull();
+      expect(imageDataCalls).toBe(5);
+    } finally {
+      proto.getContext = original;
+    }
+  });
+
+  test('oneTone caches flat detection across duplicate cards and subsequent renders skip canvas', async () => {
+    const cards: QuotaCard[] = [
+      { ...quotaCards()[0]!, provider: 'r-magpie/first', name: 'First', icon: 'deepseek-color' },
+      { ...quotaCards()[1]!, provider: 'r-magpie/second', name: 'Second', icon: 'deepseek-color' },
+    ];
+    const mock = installCanvasMock(() => ({ pixels: solidRgba(10, 10, 10, 255) }));
+    try {
+      const host = makeHost((request) =>
+        request.path === '/v1/magpie/quotas'
+          ? json(quotaReport({ cards }))
+          : respondOk(request),
+      );
+      start(host);
+      await drain();
+      fireLoads();
+
+      expect(mock.imageDataCalls).toBe(1);
+      for (const logo of root.querySelectorAll<HTMLElement>('.quo-logo')) {
+        expect(logo.querySelector('span.quo-mask')).not.toBeNull();
+        expect(logo.querySelector('img.quo-mark')).toBeNull();
+      }
+
+      // Refresh forces re-evaluation: the cache short-circuits markNode before creating an img.
+      (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+      await drain();
+      expect(mock.drawCalls).toBe(1);
+      expect(mock.imageDataCalls).toBe(1);
+      expect(root.querySelectorAll('.quo-logo span.quo-mask')).toHaveLength(2);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  test('canvas errors, null 2d context, and detached image loads degrade safely without crashing', async () => {
+    const card: QuotaCard = {
+      ...quotaCards()[0]!,
+      provider: 'r-magpie/safe',
+      name: 'Safe',
+      icon: 'deepseek-color',
+    };
+    const throwing = installCanvasMock(() => ({
+      drawImage: () => {
+        throw new Error('tainted canvas');
+      },
+      pixels: solidRgba(10, 10, 10, 255),
+    }));
+    try {
+      const host = makeHost((request) =>
+        request.path === '/v1/magpie/quotas'
+          ? json(quotaReport({ cards: [card] }))
+          : respondOk(request),
+      );
+      start(host);
+      await drain();
+      const img = root.querySelector<HTMLImageElement>('.quo-logo img.quo-mark');
+      expect(img).not.toBeNull();
+      fireLoads();
+      // Kept the color image on drawImage failure.
+      expect(root.querySelector('.quo-logo img.quo-mark')).not.toBeNull();
+    } finally {
+      throwing.restore();
+    }
+
+    // Null 2d context keeps the color image.
+    dom.close();
+    dom = new Window({ url: 'https://openchamber.test/' });
+    dom.document.documentElement.lang = 'en';
+    installGlobals(dom);
+    root = dom.document.createElement('div') as unknown as HTMLElement;
+    root.id = 'root';
+    (dom.document.body as unknown as HTMLElement).append(root);
+    const nullCtx = installCanvasMock(null);
+    try {
+      const host = makeHost((request) =>
+        request.path === '/v1/magpie/quotas'
+          ? json(quotaReport({ cards: [card] }))
+          : respondOk(request),
+      );
+      start(host);
+      await drain();
+      fireLoads();
+      expect(root.querySelector('.quo-logo img.quo-mark')).not.toBeNull();
+    } finally {
+      nullCtx.restore();
+    }
+
+    // Detached image load populates cache cleanly without throwing and applies on re-render.
+    dom.close();
+    dom = new Window({ url: 'https://openchamber.test/' });
+    dom.document.documentElement.lang = 'en';
+    installGlobals(dom);
+    root = dom.document.createElement('div') as unknown as HTMLElement;
+    root.id = 'root';
+    (dom.document.body as unknown as HTMLElement).append(root);
+    let sawDetached = false;
+    const detachedMock = installCanvasMock(() => ({
+      drawImage: (img) => {
+        img.remove();
+        sawDetached = img.parentNode === null;
+      },
+      pixels: solidRgba(5, 5, 5, 255),
+    }));
+    try {
+      const host = makeHost((request) =>
+        request.path === '/v1/magpie/quotas'
+          ? json(quotaReport({ cards: [card] }))
+          : respondOk(request),
+      );
+      start(host);
+      await drain();
+      fireLoads();
+      expect(sawDetached).toBe(true);
+      expect(detachedMock.imageDataCalls).toBe(1);
+      (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+      await drain();
+      expect(detachedMock.imageDataCalls).toBe(1);
+      expect(root.querySelector('.quo-logo span.quo-mask')).not.toBeNull();
+    } finally {
+      detachedMock.restore();
+    }
   });
 });
 
@@ -938,6 +1270,57 @@ describe('period and refresh', () => {
     await tick();
 
     expect(text(root.querySelector('.stamp-slot .stamp:last-child'))).toContain('fresh');
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Token pick                                                                 */
+/* -------------------------------------------------------------------------- */
+
+const TOKENS_KEY = 'openchamber-magpie-usage:v1:tokens-with-cache';
+
+const tokenTile = (): { pick: HTMLButtonElement; value: string; sub: string } => {
+  const cell = root.querySelectorAll<HTMLElement>('.kpi')[0];
+  if (!cell) throw new Error('no token tile');
+  return {
+    pick: cell.querySelector<HTMLButtonElement>('.kpi-pick') as HTMLButtonElement,
+    value: text(cell.querySelector('.kpi-value')),
+    sub: text(cell.querySelector('.kpi-sub')),
+  };
+};
+
+describe('token pick', () => {
+  test('counts cache read and written by default, and the pick switches and saves', async () => {
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/usage'
+        ? json(usageReport('today', { totals: { ...usageReport().totals, cacheWrite: 100 } }))
+        : respondOk(request),
+    );
+    start(host);
+    await tick();
+
+    // input 1000 + cache read 2000 + cache write 100 + output 500.
+    expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('true');
+    expect(tokenTile().value).toBe('3.6k');
+    expect(tokenTile().sub).toBe('in (with cache) 3.1k · out 500');
+
+    tokenTile().pick.click();
+    await tick();
+
+    expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('false');
+    expect(tokenTile().value).toBe('1.5k');
+    expect(tokenTile().sub).toBe('in 1k · out 500');
+    expect(host.state.storage.values.get(TOKENS_KEY)).toMatchObject({ version: 1, withCache: false });
+  });
+
+  test('a saved pick of without cache starts without cache', async () => {
+    const host = makeHost();
+    host.state.storage.values.set(TOKENS_KEY, { version: 1, withCache: false });
+    start(host);
+    await tick();
+
+    expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('false');
+    expect(tokenTile().value).toBe('1.5k');
   });
 });
 
@@ -1953,7 +2336,7 @@ describe('configuration check failures', () => {
     expect(root.querySelectorAll('.quo-card[data-key]').length).toBe(3);
     expect(noticeButtons().some((button) => button.textContent === 'Create config file')).toBe(false);
     expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
-    expect(host.state.storage.getCalls).toBe(0);
+    expect(host.state.storage.getKeys).not.toContain(INIT_KEY);
     expect(host.state.storage.setCalls).toBe(0);
   });
 
@@ -2141,7 +2524,7 @@ describe('configuration check failures', () => {
     start(host);
     await drain();
 
-    expect(host.state.storage.getCalls).toBe(0);
+    expect(host.state.storage.getKeys).not.toContain(INIT_KEY);
     expect(host.requests.filter((request) => request.path === '/config/create')).toEqual([]);
 
     failing = false;
@@ -2218,7 +2601,7 @@ describe('configuration check failures', () => {
       await tick();
       // The failed first read leaves the first-open flow pending with cards painted.
       expect(triggerStatus()).toBe('Unable to check');
-      expect(host.state.storage.getCalls).toBe(0);
+      expect(host.state.storage.getKeys).not.toContain(INIT_KEY);
       expect(root.querySelectorAll('.quo-card[data-key]').length).toBe(3);
 
       failing = false;
@@ -2229,7 +2612,7 @@ describe('configuration check failures', () => {
       host.state.storage.getGate = gate;
       (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
       await tick();
-      expect(host.state.storage.getCalls).toBe(1);
+      expect(host.state.storage.getKeys.filter((key) => key === INIT_KEY)).toHaveLength(1);
 
       // A concurrent read fails while the storage read is still in flight.
       failing = true;

@@ -25,6 +25,8 @@ import {
   parseGoogleAppIcons,
   parseAccountCardIcons,
   parseMarketIcons,
+  parseMovedCardIcons,
+  parseMoreIcons,
   mergeProviderIcons,
   iconFileCandidates,
   type IconPair,
@@ -51,6 +53,7 @@ import {
 import {
   runIconSync,
   bundleFromArchive,
+  PROVIDER_ICONS_JS,
   normalizeSvgViewBox,
   hasNonNeutralSvgColor,
   optimizeSvg,
@@ -653,6 +656,8 @@ const presetsFixture = readFileSync(join(fixtureDir, 'presets.go'), 'utf8');
 const agentsFixture = readFileSync(join(fixtureDir, 'agents.go'), 'utf8');
 const googleCardsFixture = readFileSync(join(fixtureDir, 'google_cards.go'), 'utf8');
 const marketFixture = readFileSync(join(fixtureDir, 'market.json'), 'utf8');
+const pluginUsageFixture = readFileSync(join(fixtureDir, 'plugin_usage.go'), 'utf8');
+const providerIconsJsFixture = readFileSync(join(fixtureDir, 'providericons.js'), 'utf8');
 
 describe('parsers: real tests/fixtures/icons files', () => {
   test('presets.go: constants resolve; comments and strings never become presets', () => {
@@ -696,6 +701,37 @@ describe('parsers: real tests/fixtures/icons files', () => {
       { id: 'workbuddy', icon: 'workbuddy-color' },
       { id: 'workbuddy-ai', icon: 'workbuddy-color' },
     ]);
+  });
+
+  test('plugin_usage.go: movedCards keys resolve constants; the second field is the icon', () => {
+    const constants = parseStringConstants([pluginUsageFixture]);
+    expect(constants.get('MiMoID')).toBe('mimo');
+    expect(parseMovedCardIcons(pluginUsageFixture, constants)).toEqual([
+      { id: 'mimo', icon: 'mimo-color' },
+      { id: 'command-code-plan', icon: 'commandcode' },
+      { id: 'literal-provider', icon: 'literal-mark' },
+      { id: 'positional-provider', icon: 'positional-mark' },
+    ]);
+    // No `movedCards` declaration in an unrelated file: no pairs, no throw.
+    expect(parseMovedCardIcons('package provider\n\nvar other = 1\n')).toEqual([]);
+    // Without the constants the constant-keyed entries are dropped, not named
+    // after the constant.
+    expect(parseMovedCardIcons(pluginUsageFixture).map((pair) => pair.id)).toEqual([
+      'literal-provider',
+      'positional-provider',
+    ]);
+  });
+
+  test('providericons.js: MORE_ICONS skips comments, empties, and duplicates', () => {
+    expect(parseMoreIcons(providerIconsJsFixture)).toEqual([
+      'ai302-color',
+      'aigocode',
+      'workbuddy-color',
+    ]);
+    expect(parseMoreIcons("const MORE_ICONS = ['a', \"b\", `c`];")).toEqual(['a', 'b', 'c']);
+    expect(parseMoreIcons('export const OTHER = ["x"];')).toEqual([]);
+    // A comment may name the identifier before the real declaration.
+    expect(parseMoreIcons('// MORE_ICONS moved below\nexport const MORE_ICONS = ["a"];')).toEqual(['a']);
   });
 
   test('all four fixtures merge without conflicts; ghost ids never surface', () => {
@@ -746,8 +782,9 @@ describe('parse: lexical layer', () => {
   test('tokenizeGo drops comments and keeps string bodies as single tokens', () => {
     const tokens = tokenizeGo('s := "}{ " /* } */ // }\nnum := 42');
     expect(tokens.map((token) => token.kind)).toEqual([
-      'ident', 'punct', 'punct', 'string', 'ident', 'punct', 'punct', 'number',
+      'ident', 'punct', 'string', 'ident', 'punct', 'number',
     ]);
+    expect(tokens.filter((token) => token.kind === 'punct').map((t) => t.value)).toEqual([':=', ':=']);
     expect(tokens.find((token) => token.kind === 'string')!.value).toBe('}{ ');
     expect(tokens.some((token) => token.kind === 'punct' && token.value === '{')).toBe(false);
   });
@@ -1066,6 +1103,64 @@ describe('synthetic upstream: shapes and merge rule', () => {
     // Minimal synthetic fixture without chunk headers is returned untouched.
     const mini = pngBytes();
     expect(stripPngMetadata(mini)).toBe(mini);
+  });
+
+  test('movedCards merges second; its count key appears only when supplied', () => {
+    const merged = mergeProviderIcons({
+      accountCards: [{ id: 'a', icon: 'card-a' }],
+      movedCards: [
+        { id: 'a', icon: 'moved-a' },
+        { id: 'b', icon: 'moved-b' },
+      ],
+      googleApps: [],
+      presets: [{ id: 'b', icon: 'preset-b' }],
+      agents: [],
+      market: [],
+    });
+    expect(merged.icons).toEqual({ a: 'card-a', b: 'moved-b' });
+    expect(merged.counts).toEqual({
+      accountCards: 1,
+      movedCards: 2,
+      googleApps: 0,
+      presets: 1,
+      agents: 0,
+      market: 0,
+    });
+    expect(merged.conflicts).toEqual([
+      { id: 'a', kept: 'card-a', discarded: 'moved-a', source: 'movedCard' },
+      { id: 'b', kept: 'moved-b', discarded: 'preset-b', source: 'preset' },
+    ]);
+    const legacy = mergeProviderIcons({
+      presets: [], agents: [], googleApps: [], accountCards: [], market: [],
+    });
+    expect('movedCards' in legacy.counts).toBe(false);
+  });
+
+  test('parsePresetIcons and parseMovedCardIcons support := declarations, keyed icon ordering, and comment-guarded MORE_ICONS', () => {
+    const presetGo = `package provider\nfunc f() { presets := []PresetDef{{ID: "wal", Icon: "wal-mark"}} }`;
+    expect(parsePresetIcons(presetGo)).toEqual([{ id: 'wal', icon: 'wal-mark' }]);
+
+    const movedGo = `
+      package provider
+      func g() {
+        movedCards := map[string]struct{ icon, name string }{
+          "reordered": {icon: "reordered-mark", name: "Reordered"},
+          "pos": {"Positional", "pos-mark"},
+        }
+      }
+    `;
+    expect(parseMovedCardIcons(movedGo)).toEqual([
+      { id: 'reordered', icon: 'reordered-mark' },
+      { id: 'pos', icon: 'pos-mark' },
+    ]);
+
+    const jsWithDecoys = [
+      '// MORE_ICONS = ["comment-decoy"]',
+      '/* MORE_ICONS = ["block-decoy"] */',
+      'const doc = "MORE_ICONS = [\'string-decoy\']";',
+      'export const MORE_ICONS = ["real-icon"];',
+    ].join('\n');
+    expect(parseMoreIcons(jsWithDecoys)).toEqual(['real-icon']);
   });
 });
 
@@ -2234,3 +2329,158 @@ describe('SVG viewBox normalization and brand color detection', () => {
   });
 });
 
+/* ----------------------------------- movedCards and providericons.js end-to-end */
+
+describe('sync engine: movedCards and MORE_ICONS', () => {
+  test('moved card faces merge as channels; MORE_ICONS ships as assets, not provider ids', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 71 });
+    const { upstream } = fixture;
+    upstream.files['internal/provider/plugin_usage.go'] = [
+      'package provider',
+      '',
+      'const MiMoID = "mimo"',
+      '',
+      'var movedCards = map[string]struct{ name, icon, site string }{',
+      '\tMiMoID: {name: "MiMo", icon: "mimo-color", site: "https://example.com/mimo"},',
+      '\t"relay": {name: "Relay", icon: "relay-mark", site: "https://example.com/relay"},',
+      '}',
+      '',
+    ].join('\n');
+    upstream.orders['internal/provider']!.push({
+      type: 'file',
+      name: 'plugin_usage.go',
+      path: 'internal/provider/plugin_usage.go',
+    });
+    upstream.files[PROVIDER_ICONS_JS] =
+      'export const MORE_ICONS = ["extra-mark", "another-mark"];';
+    upstream.icons['mimo-color.svg'] = svgBytes('mimo');
+    upstream.icons['relay-mark.svg'] = svgBytes('relay');
+    upstream.icons['extra-mark.svg'] = svgBytes('extra');
+    upstream.icons['another-mark.svg'] = svgBytes('another');
+
+    const { transport } = makeTransport(upstream, { kind: 'ok' });
+    const runtime = makeRuntime(base);
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(result.status).toBe('updated');
+    expect(result.counts?.movedCards).toBe(2);
+    expect(result.counts?.moreIcons).toBe(2);
+
+    const shared = readGenerated(runtime, SHARED);
+    const byKey = new Map(sharedEntries(shared));
+    expect(byKey.get('mimo')).toBe('mimo-color');
+    expect(byKey.get('relay')).toBe('relay-mark');
+    // A MORE_ICONS name is an asset, never a provider id.
+    expect(byKey.has('extra-mark')).toBe(false);
+
+    const iconNames = /export const ICON_NAMES[^[]*\[([\s\S]*?)\];/.exec(shared)![1]!;
+    expect(iconNames).toContain('"extra-mark"');
+    expect(iconNames).toContain('"another-mark"');
+    const panel = readGenerated(runtime, PANEL);
+    expect(panel).toContain('"extra-mark"');
+    expect(panel).toContain('"another-mark"');
+  });
+
+  test('contents 1000-entry truncation switches to git trees and recovers plugin_usage.go', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 72 });
+    const { upstream } = fixture;
+    upstream.files['internal/provider/plugin_usage.go'] = [
+      'package provider',
+      'var movedCards = map[string]struct{ name, icon, site string }{',
+      '\t"zed": {"Zed", "zed-mark", "https://zed.dev"},',
+      '}',
+    ].join('\n');
+    upstream.icons['zed-mark.svg'] = svgBytes('zed');
+
+    // Simulate GitHub Contents API returning 1,000 test entries (truncating plugin_usage.go).
+    const originalProviderEntries = [...(upstream.orders['internal/provider'] ?? [])];
+    upstream.orders['internal/provider'] = [
+      ...originalProviderEntries,
+      ...Array.from({ length: 1000 - originalProviderEntries.length }, (_, index) => ({
+        type: 'file',
+        name: `aaa_pad_${index}_test.go`,
+        path: `internal/provider/aaa_pad_${index}_test.go`,
+      })),
+    ];
+
+    const { transport: baseTransport } = makeTransport(upstream, { kind: 'ok' });
+    let treeRequested = false;
+    const transport: Transport = {
+      async get(url, headers) {
+        if (url.includes(`/git/trees/${upstream.sha}?recursive=1`)) {
+          treeRequested = true;
+          return respond(200, JSON.stringify({
+            truncated: false,
+            tree: [
+              ...(upstream.orders['internal/agent'] ?? []).map((entry) => ({
+                type: 'blob',
+                path: entry.path,
+              })),
+              ...originalProviderEntries.map((entry) => ({
+                type: 'blob',
+                path: entry.path,
+              })),
+              { type: 'blob', path: 'internal/provider/plugin_usage.go' },
+            ],
+          }));
+        }
+        return baseTransport.get(url, headers);
+      },
+    };
+
+    const runtime = makeRuntime(base);
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(treeRequested).toBe(true);
+    expect(result.status).toBe('updated');
+    expect(result.counts?.movedCards).toBe(1);
+    const byKey = new Map(sharedEntries(readGenerated(runtime, SHARED)));
+    expect(byKey.get('zed')).toBe('zed-mark');
+  });
+
+  test('archive snapshot excludes nested subdirectories identically to contents/tree and triggers on tree failure', async () => {
+    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 73 });
+    const { upstream } = fixture;
+    upstream.files['internal/provider/plugin_usage.go'] = [
+      'package provider',
+      'var movedCards = map[string]struct{ name, icon, site string }{',
+      '\t"arc": {name: "Arc", icon: "arc-mark", site: "https://arc.example"},',
+      '}',
+    ].join('\n');
+    // Nested file must be ignored by archive just like contents and git/trees.
+    upstream.files['internal/provider/nested/ignored.go'] = [
+      'package nested',
+      'var movedCards = map[string]struct{ name, icon, site string }{',
+      '\t"nested-only": {name: "Nested", icon: "arc-mark", site: "https://nested.example"},',
+      '}',
+    ].join('\n');
+    upstream.icons['arc-mark.svg'] = svgBytes('arc');
+    upstream.extraHttp = { archive: makeArchive(upstream) };
+
+    const bundle = bundleFromArchive('yetone/magpie', upstream.extraHttp.archive!);
+    expect(bundle.providerFiles).not.toContain('internal/provider/nested/ignored.go');
+    expect(bundle.providerFiles).toContain('internal/provider/plugin_usage.go');
+
+    // Simulate 1000-item truncation + git/trees returning 500 -> falls back cleanly to codeload.
+    const originalProviderEntries = [...(upstream.orders['internal/provider'] ?? [])];
+    upstream.orders['internal/provider'] = [
+      ...originalProviderEntries,
+      ...Array.from({ length: 1000 - originalProviderEntries.length }, (_, index) => ({
+        type: 'file',
+        name: `pad_${index}_test.go`,
+        path: `internal/provider/pad_${index}_test.go`,
+      })),
+    ];
+    const { transport: baseTransport } = makeTransport(upstream, { kind: 'ok' });
+    const transport: Transport = {
+      async get(url, headers) {
+        if (url.includes(`/git/trees/${upstream.sha}`)) return respond(500, 'tree unavailable');
+        return baseTransport.get(url, headers);
+      },
+    };
+    const runtime = makeRuntime(base);
+    const result = await runIconSync(syncOptions(runtime, transport));
+    expect(result.status).toBe('updated');
+    const byKey = new Map(sharedEntries(readGenerated(runtime, SHARED)));
+    expect(byKey.get('arc')).toBe('arc-mark');
+    expect(byKey.has('nested-only')).toBe(false);
+  });
+});

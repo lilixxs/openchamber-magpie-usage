@@ -4,9 +4,13 @@
  * The sources are Go, so the extraction is deliberately lexical: comments and
  * strings are tokenised, then composite-literal fields are read at one brace
  * level. That is enough for `PresetDef{ID, Icon}`, `Agent{ID, Icon}`,
- * `googleApp{agent, icon}`, and `accountCard`'s `case "id": ... cardFace{...}`.
- * Nested literals (`Region{ID: ...}`) are skipped rather than mistaken for the
- * outer preset.
+ * `googleApp{agent, icon}`, `accountCard`'s `case "id": ... cardFace{...}`, and
+ * the `movedCards` map of built-in provider faces. Nested literals
+ * (`Region{ID: ...}`) are skipped rather than mistaken for the outer preset.
+ *
+ * One source is JavaScript: `internal/gui/assets/providericons.js` lists the
+ * marks a self-hosted channel may pick from (`MORE_ICONS`). That array is read
+ * by a quote/comment-aware scanner, not by the Go tokenizer.
  */
 
 export type IconPair = {
@@ -23,6 +27,11 @@ export type IconMergeInput = {
   googleApps: readonly IconPair[];
   /** `accountCard` faces from provider/*.go. */
   accountCards: readonly IconPair[];
+  /**
+   * `movedCards` entries from provider/plugin_usage.go. Optional so callers
+   * written before the parser existed keep their exact `counts` shape.
+   */
+  movedCards?: readonly IconPair[];
   /** Provider ids a market plugin signs in to, with the plugin's icon. */
   market: readonly IconPair[];
 };
@@ -42,6 +51,8 @@ export type MergedIcons = {
     agents: number;
     googleApps: number;
     accountCards: number;
+    /** Present only when `movedCards` was supplied. */
+    movedCards?: number;
     market: number;
   };
 };
@@ -216,6 +227,11 @@ export const tokenizeGo = (source: string): Token[] => {
       while (j < source.length && /[0-9A-Za-z._]/.test(source[j]!)) j += 1;
       tokens.push({ kind: 'number', value: source.slice(i, j) });
       i = j;
+      continue;
+    }
+    if (source.slice(i, i + 2) === ':=') {
+      tokens.push({ kind: 'punct', value: ':=' });
+      i += 2;
       continue;
     }
     tokens.push({ kind: 'punct', value: ch });
@@ -924,6 +940,297 @@ export const parseAccountCardIcons = (source: string): IconPair[] => {
   return pairs;
 };
 
+/**
+ * Index of the bracket that closes the one at `open`, counting every bracket
+ * kind. Map types (`map[string]struct{ ... }`) put a brace pair before the
+ * literal body, so depth must include `[` and `(` as well.
+ */
+const matchingClose = (tokens: readonly Token[], open: number): number => {
+  const closers: Record<string, string> = { '{': '}', '[': ']', '(': ')' };
+  const stack: string[] = [];
+  for (let i = open; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.kind !== 'punct') continue;
+    const closer = closers[token.value];
+    if (closer) {
+      stack.push(closer);
+      continue;
+    }
+    if (token.value === '}' || token.value === ']' || token.value === ')') {
+      if (stack[stack.length - 1] === token.value) stack.pop();
+      if (stack.length === 0) return i;
+    }
+  }
+  return tokens.length - 1;
+};
+
+const readMovedCardStructIcon = (
+  tokens: readonly Token[],
+  open: number,
+  close: number,
+  constants: ReadonlyMap<string, string>,
+): string | undefined => {
+  const keyed = new Map<string, string>();
+  const positional: string[] = [];
+  let hasKeyed = false;
+  let depth = 0;
+  for (let i = open + 1; i < close; i += 1) {
+    const token = tokens[i]!;
+    if (isOpen(token)) {
+      depth += 1;
+      continue;
+    }
+    if (isClose(token)) {
+      depth -= 1;
+      continue;
+    }
+    if (depth !== 0) continue;
+    if (token.kind === 'ident' && tokens[i + 1]?.value === ':') {
+      hasKeyed = true;
+      const value = tokens[i + 2];
+      const resolved =
+        value?.kind === 'string'
+          ? value.value
+          : value?.kind === 'ident'
+            ? constants.get(value.value)
+            : undefined;
+      if (resolved !== undefined) keyed.set(token.value, resolved);
+      i += 2;
+      continue;
+    }
+    if (token.kind === 'string') {
+      positional.push(token.value);
+      continue;
+    }
+    if (token.kind === 'ident') {
+      const resolved = constants.get(token.value);
+      if (resolved !== undefined) positional.push(resolved);
+    }
+  }
+  return hasKeyed ? keyed.get('icon') : positional[1];
+};
+
+/**
+ * A map key is a string literal or a package constant, optionally qualified
+ * (`agent.MiMoID`). The last path segment is the constant name.
+ */
+const readMapKey = (
+  tokens: readonly Token[],
+  start: number,
+  constants: ReadonlyMap<string, string>,
+): { id?: string; next: number } => {
+  const token = tokens[start];
+  if (token?.kind === 'string') return { id: token.value, next: start + 1 };
+  if (token?.kind !== 'ident') return { next: start + 1 };
+  let name = token.value;
+  let i = start + 1;
+  while (tokens[i]?.value === '.' && tokens[i + 1]?.kind === 'ident') {
+    name = tokens[i + 1]!.value;
+    i += 2;
+  }
+  return { id: constants.get(name), next: i };
+};
+
+/**
+ * `movedCards` from provider/plugin_usage.go:
+ *
+ * ```go
+ * var movedCards = map[string]struct{ name, icon, site string }{
+ *     MiMoID: {name: "MiMo", icon: "mimo-color", site: "https://..."},
+ * }
+ * ```
+ *
+ * The map type's own `struct{...}` brace pair is skipped by matching brackets;
+ * the second field of each value is the icon. Strings only, like the other
+ * parsers: a dynamic icon id is not a mapping.
+ */
+export const parseMovedCardIcons = (
+  source: string,
+  constants: ReadonlyMap<string, string> = new Map(),
+): IconPair[] => {
+  const tokens = tokenizeGo(source);
+  let start = -1;
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    if (tokens[i]?.kind !== 'ident' || tokens[i]?.value !== 'movedCards') continue;
+    const next = tokens[i + 1];
+    if (next?.value !== '=' && next?.value !== ':=') continue;
+    start = i + 2;
+    break;
+  }
+  if (start === -1) return [];
+
+  let body = -1;
+  for (let i = start; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.kind === 'punct' && token.value === '{') {
+      const close = matchingClose(tokens, i);
+      const after = tokens[close + 1];
+      // `map[string]struct{...}{`: the first brace pair is the value type, the
+      // second is the literal. A named element type puts the body first.
+      if (after?.kind === 'punct' && after.value === '{') body = close + 1;
+      else body = i;
+      break;
+    }
+    if (token.kind === 'punct' && token.value === ';') break;
+  }
+  if (body === -1) return [];
+
+  const end = matchingClose(tokens, body);
+  const pairs: IconPair[] = [];
+  const seen = new Set<string>();
+  let i = body + 1;
+  while (i < end) {
+    const { id, next } = readMapKey(tokens, i, constants);
+    if (id === undefined || id === '') {
+      // `readMapKey` already points one token past whatever it consumed.
+      i = next;
+      continue;
+    }
+    let j = next;
+    if (tokens[j]?.value !== ':') {
+      i = j + 1;
+      continue;
+    }
+    j += 1;
+    if (tokens[j]?.kind !== 'punct' || tokens[j]?.value !== '{') {
+      i = j + 1;
+      continue;
+    }
+    const valueEnd = matchingClose(tokens, j);
+    const icon = readMovedCardStructIcon(tokens, j, valueEnd, constants);
+    if (icon && icon !== 'generic' && !seen.has(id)) {
+      seen.add(id);
+      pairs.push({ id, icon });
+    }
+    i = valueEnd + 1;
+  }
+  return pairs;
+};
+
+const decodeJsEscape = (next: string): string => {
+  switch (next) {
+    case 'n':
+      return '\n';
+    case 'r':
+      return '\r';
+    case 't':
+      return '\t';
+    case 'b':
+      return '\b';
+    case 'f':
+      return '\f';
+    case 'v':
+      return '\v';
+    case '0':
+      return '\0';
+    default:
+      return next;
+  }
+};
+
+/**
+ * `MORE_ICONS` in internal/gui/assets/providericons.js: the array of asset
+ * names offered for custom channels and relays. Comments and strings are
+ * skipped structurally; only top-level strings of the array are returned, in
+ * source order, without duplicates.
+ */
+export const parseMoreIcons = (source: string): string[] => {
+  const length = source.length;
+
+  const skipTrivia = (from: number): number => {
+    let i = from;
+    for (;;) {
+      while (i < length && /\s/.test(source[i]!)) i += 1;
+      if (source[i] === '/' && source[i + 1] === '/') {
+        while (i < length && source[i] !== '\n') i += 1;
+        continue;
+      }
+      if (source[i] === '/' && source[i + 1] === '*') {
+        i += 2;
+        while (i < length && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+        i += 2;
+        continue;
+      }
+      return i;
+    }
+  };
+
+  const readString = (start: number): { value: string; end: number } | null => {
+    const quote = source[start];
+    if (quote !== '"' && quote !== "'" && quote !== '`') return null;
+    let value = '';
+    let i = start + 1;
+    while (i < length) {
+      const ch = source[i]!;
+      if (ch === '\\') {
+        const next = source[i + 1];
+        if (next === undefined) return null;
+        value += decodeJsEscape(next);
+        i += 2;
+        continue;
+      }
+      if (ch === quote) return { value, end: i + 1 };
+      value += ch;
+      i += 1;
+    }
+    return null;
+  };
+
+  // Skip trivia and string literals structurally so a comment or string
+  // mentioning `MORE_ICONS = [...]` ahead of the real binding is ignored.
+  let scan = 0;
+  while (scan < length) {
+    scan = skipTrivia(scan);
+    if (scan >= length) break;
+    const str = readString(scan);
+    if (str) {
+      scan = str.end;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(source[scan]!)) {
+      let identEnd = scan + 1;
+      while (identEnd < length && /[A-Za-z0-9_$]/.test(source[identEnd]!)) identEnd += 1;
+      const ident = source.slice(scan, identEnd);
+      if (ident === 'MORE_ICONS') {
+        let i = skipTrivia(identEnd);
+        if (source[i] === '=') {
+          i = skipTrivia(i + 1);
+          if (source[i] === '[') {
+            i += 1;
+            const items: string[] = [];
+            let depth = 0;
+            while (i < length) {
+              if (source[i] === '/' && (source[i + 1] === '/' || source[i + 1] === '*')) {
+                i = skipTrivia(i);
+                continue;
+              }
+              const text = readString(i);
+              if (text) {
+                const value = text.value.trim();
+                if (depth === 0 && value !== '') items.push(value);
+                i = text.end;
+                continue;
+              }
+              const ch = source[i]!;
+              if (ch === '[' || ch === '{' || ch === '(') depth += 1;
+              else if (ch === ']' || ch === '}' || ch === ')') {
+                if (depth === 0) break;
+                depth -= 1;
+              }
+              i += 1;
+            }
+            return [...new Set(items)];
+          }
+        }
+      }
+      scan = identEnd;
+      continue;
+    }
+    scan += 1;
+  }
+  return [];
+};
+
 /** `plugins[].providers[]` with `plugins[].icon` from plugin/market.json. */
 export const parseMarketIcons = (text: string): IconPair[] => {
   let data: unknown;
@@ -969,15 +1276,19 @@ const mergePairs = (
 };
 
 /**
- * Merge the five upstream sources. More specific faces win over presets, and a
+ * Merge the six upstream sources. More specific faces win over presets, and a
  * real mark wins over `generic`; otherwise the first mapping is kept and the
- * conflict is reported.
+ * conflict is reported. `movedCards` is optional: when it is omitted the
+ * result is byte-for-byte the previous merge, including the `counts` keys.
  */
 export const mergeProviderIcons = (input: IconMergeInput): MergedIcons => {
   const icons = new Map<string, string>();
   const conflicts: IconConflict[] = [];
-  const counts = {
+  const counts: MergedIcons['counts'] = {
     accountCards: mergePairs(icons, input.accountCards, 'accountCard', conflicts),
+    ...(input.movedCards !== undefined
+      ? { movedCards: mergePairs(icons, input.movedCards, 'movedCard', conflicts) }
+      : {}),
     googleApps: mergePairs(icons, input.googleApps, 'googleApp', conflicts),
     presets: mergePairs(icons, input.presets, 'preset', conflicts),
     agents: mergePairs(icons, input.agents, 'agent', conflicts),

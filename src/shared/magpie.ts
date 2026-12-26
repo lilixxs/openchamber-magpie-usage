@@ -747,6 +747,13 @@ export type QuotaWindow = {
 export type QuotaCard = {
   provider: string | null;
   name: string;
+  /**
+   * The gateway's own icon name for this card (magpie's `SubscriptionQuota.icon`):
+   * a bundled name such as `claude-color` or `magpie`, `generic`, or a name the
+   * bundle does not carry (`file:...` uploads). Optional so hand-built cards and
+   * older fixtures stay valid; the panel skips names it cannot render.
+   */
+  icon?: string | null;
   kind: string | null;
   plan: string | null;
   user: string | null;
@@ -809,6 +816,8 @@ const readCard = (value: unknown): QuotaCard | null => {
     provider,
     // Empty when neither name nor provider exists; the panel localizes it.
     name: name ?? '',
+    // The gateway's own icon choice; the panel resolves it ahead of provider keys.
+    icon: text(value.icon),
     kind: text(value.kind),
     plan: text(value.plan),
     user: text(value.user),
