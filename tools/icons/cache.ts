@@ -15,8 +15,24 @@ export type HttpResponse = {
   body: Uint8Array;
 };
 
+export type HttpStreamResponse = {
+  status: number;
+  /** Header names are lower-cased. */
+  headers: Record<string, string>;
+  body: ReadableStream<Uint8Array>;
+};
+
+export type TransportStreamOptions = {
+  maxBytes?: number;
+};
+
 export type Transport = {
   get(url: string, headers?: Record<string, string>): Promise<HttpResponse>;
+  getStream?(
+    url: string,
+    headers?: Record<string, string>,
+    options?: TransportStreamOptions,
+  ): Promise<HttpStreamResponse>;
 };
 
 export type RuntimeStat = {
@@ -185,6 +201,8 @@ export const parseLsRemote = (stdout: string): string | undefined => {
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
 export const DEFAULT_FETCH_MAX_BYTES = 16 * 1024 * 1024;
+/** Upper bound on compressed codeload archive downloads when streaming. */
+export const MAX_ARCHIVE_COMPRESSED_BYTES = 256 * 1024 * 1024;
 
 const parseContentLength = (value: string | undefined): number | null => {
   if (!value) return null;
@@ -193,23 +211,30 @@ const parseContentLength = (value: string | undefined): number | null => {
   return Number(trimmed);
 };
 
+const resolveByteLimit = (value: number | undefined, fallback: number): number =>
+  value !== undefined && Number.isFinite(value) ? Math.max(1, Math.floor(value)) : fallback;
+
 /**
  * A fetch-backed transport; tests replace it with a fixture transport.
  *
  * GitHub redirects (codeload) are followed: this transport only talks to the
  * public icon sources, not to a user's gateway. A timeout keeps a dead network
  * or stalled TLS connection from hanging the test preload, and a byte limit
- * bounds response buffering in memory.
+ * bounds response buffering or streaming in memory.
  */
 export const createFetchTransport = (
   fetchImpl: typeof fetch = fetch,
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
   maxBytes = DEFAULT_FETCH_MAX_BYTES,
-): Transport => ({
-  async get(url, headers) {
-    const byteLimit = Number.isFinite(maxBytes)
-      ? Math.max(1, Math.floor(maxBytes))
-      : DEFAULT_FETCH_MAX_BYTES;
+): Transport => {
+  const defaultLimit = resolveByteLimit(maxBytes, DEFAULT_FETCH_MAX_BYTES);
+
+  const getStream = async (
+    url: string,
+    headers?: Record<string, string>,
+    options?: TransportStreamOptions,
+  ): Promise<HttpStreamResponse> => {
+    const byteLimit = resolveByteLimit(options?.maxBytes, defaultLimit);
     const controller = new AbortController();
     let timedOut = false;
     let sizeLimitError: Error | null = null;
@@ -217,6 +242,13 @@ export const createFetchTransport = (
       timedOut = true;
       controller.abort();
     }, Math.max(1, timeoutMs));
+    let timerCleared = false;
+    const clearTimer = (): void => {
+      if (timerCleared) return;
+      timerCleared = true;
+      clearTimeout(timer);
+    };
+
     try {
       const response = await fetchImpl(url, {
         headers,
@@ -234,11 +266,91 @@ export const createFetchTransport = (
         );
         controller.abort();
         await response.body?.cancel().catch(() => undefined);
+        clearTimer();
         throw sizeLimitError;
       }
       if (!response.body) {
-        return { status: response.status, headers: normalized, body: new Uint8Array(0) };
+        clearTimer();
+        const emptyBody = new ReadableStream<Uint8Array>({
+          start(streamController) {
+            streamController.close();
+          },
+        });
+        return { status: response.status, headers: normalized, body: emptyBody };
       }
+
+      const reader = response.body.getReader();
+      let totalBytes = 0;
+      let released = false;
+      const release = (): void => {
+        clearTimer();
+        if (released) return;
+        released = true;
+        try {
+          reader.releaseLock();
+        } catch {
+          // Already released.
+        }
+      };
+
+      const boundedBody = new ReadableStream<Uint8Array>({
+        async pull(streamController) {
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) {
+                release();
+                streamController.close();
+                return;
+              }
+              if (!value || value.byteLength === 0) continue;
+              totalBytes += value.byteLength;
+              if (totalBytes > byteLimit) {
+                sizeLimitError = new Error(
+                  `fetch ${url} response exceeds limit of ${byteLimit} bytes`,
+                );
+                controller.abort();
+                await reader.cancel().catch(() => undefined);
+                release();
+                streamController.error(sizeLimitError);
+                return;
+              }
+              streamController.enqueue(value);
+              return;
+            }
+          } catch (error) {
+            release();
+            if (sizeLimitError) {
+              streamController.error(sizeLimitError);
+            } else if (timedOut) {
+              streamController.error(new Error(`fetch ${url} timed out after ${timeoutMs}ms`));
+            } else {
+              streamController.error(error);
+            }
+          }
+        },
+        async cancel(reason) {
+          controller.abort();
+          await reader.cancel(reason).catch(() => undefined);
+          release();
+        },
+      });
+
+      return { status: response.status, headers: normalized, body: boundedBody };
+    } catch (error) {
+      clearTimer();
+      if (sizeLimitError) throw sizeLimitError;
+      if (timedOut) {
+        throw new Error(`fetch ${url} timed out after ${timeoutMs}ms`);
+      }
+      throw error;
+    }
+  };
+
+  return {
+    getStream,
+    async get(url, headers) {
+      const response = await getStream(url, headers);
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let totalBytes = 0;
@@ -248,14 +360,6 @@ export const createFetchTransport = (
           if (done) break;
           if (!value || value.byteLength === 0) continue;
           totalBytes += value.byteLength;
-          if (totalBytes > byteLimit) {
-            sizeLimitError = new Error(
-              `fetch ${url} response exceeds limit of ${byteLimit} bytes`,
-            );
-            controller.abort();
-            await reader.cancel().catch(() => undefined);
-            throw sizeLimitError;
-          }
           chunks.push(value);
         }
       } finally {
@@ -274,18 +378,10 @@ export const createFetchTransport = (
           offset += chunk.byteLength;
         }
       }
-      return { status: response.status, headers: normalized, body };
-    } catch (error) {
-      if (sizeLimitError) throw sizeLimitError;
-      if (timedOut) {
-        throw new Error(`fetch ${url} timed out after ${timeoutMs}ms`);
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
-  },
-});
+      return { status: response.status, headers: response.headers, body };
+    },
+  };
+};
 
 type FsPromises = typeof import('node:fs/promises');
 

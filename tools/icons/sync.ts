@@ -10,7 +10,7 @@
  * exercised offline.
  */
 
-import { gunzipSync } from 'node:zlib';
+import { createGunzip, gunzipSync } from 'node:zlib';
 
 import {
   iconFileCandidates,
@@ -27,6 +27,7 @@ import {
 } from './parse.ts';
 import {
   CACHE_FILE,
+  MAX_ARCHIVE_COMPRESSED_BYTES,
   SYNC_LOCK,
   createFetchTransport,
   createRuntime,
@@ -38,12 +39,14 @@ import {
   type Transport,
 } from './cache.ts';
 
-export { SYNC_LOCK } from './cache.ts';
+export { MAX_ARCHIVE_COMPRESSED_BYTES, SYNC_LOCK } from './cache.ts';
 export type {
   CacheState,
   HttpResponse,
+  HttpStreamResponse,
   Runtime,
   Transport,
+  TransportStreamOptions,
 } from './cache.ts';
 
 export const REPO = 'yetone/magpie';
@@ -55,11 +58,15 @@ export const PANEL_BUNDLE = 'panel/main.js';
 export const PROVIDER_ICONS_JS = 'internal/gui/assets/providericons.js';
 /** Bundler runs are bounded; a timeout kills the whole child tree first. */
 export const BUILD_TIMEOUT_MS = 120_000;
-/** Upper bound for gunzipped codeload tarballs in memory. */
+/** Upper bound for gunzipped codeload tarballs in memory (synchronous helper). */
 export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+/** Upper bound on total decompressed bytes processed across a streaming codeload archive. */
+export const MAX_ARCHIVE_STREAM_BYTES = 512 * 1024 * 1024;
+/** Upper bound on cumulative bytes retained for whitelisted source files from an archive. */
+export const MAX_ARCHIVE_RETAINED_BYTES = 64 * 1024 * 1024;
 /** Upper bound on tar headers processed per archive. */
-export const MAX_TAR_ENTRIES = 10_000;
-/** Upper bound on a single tar entry's payload size. */
+export const MAX_TAR_ENTRIES = 50_000;
+/** Upper bound on a single retained tar entry or metadata header payload size. */
 export const MAX_TAR_ENTRY_BYTES = 8 * 1024 * 1024;
 
 /**
@@ -409,16 +416,24 @@ type TarEntry = {
   data: Uint8Array;
 };
 
-type TarRead = {
-  entries: TarEntry[];
-  /** `git archive` puts the commit sha in the pax global header's comment. */
-  globalComment?: string;
-};
-
-type ReadTarOptions = {
+export type TarStreamParserOptions = {
   maxEntries?: number;
   maxEntryBytes?: number;
-  shouldCopyData?: (path: string) => boolean;
+  maxRetainedBytes?: number;
+  shouldRetain?: (path: string) => boolean;
+  onFile?: (path: string, data: Uint8Array | null) => void;
+};
+
+export type TarStreamParser = {
+  push(chunk: Uint8Array): void;
+  finish(): { globalComment?: string; entryCount: number; retainedBytes: number };
+};
+
+export type ArchiveStreamOptions = {
+  maxStreamBytes?: number;
+  maxRetainedBytes?: number;
+  maxEntries?: number;
+  maxEntryBytes?: number;
 };
 
 const EMPTY_BYTES = new Uint8Array(0);
@@ -428,64 +443,200 @@ const isBundleSourcePath = (relative: string): boolean =>
   relative === 'internal/plugin/market.json' ||
   relative === PROVIDER_ICONS_JS;
 
-const readTar = (bytes: Uint8Array, options: ReadTarOptions = {}): TarRead => {
-  const maxEntries = options.maxEntries ?? MAX_TAR_ENTRIES;
-  const maxEntryBytes = options.maxEntryBytes ?? MAX_TAR_ENTRY_BYTES;
-  const shouldCopyData = options.shouldCopyData;
-  const entries: TarEntry[] = [];
+const resolvePositiveLimit = (value: number | undefined, fallback: number): number =>
+  value !== undefined && Number.isFinite(value) ? Math.max(1, Math.floor(value)) : fallback;
+
+/**
+ * Incremental 512-byte tar parser supporting ustar, `prefix`, GNU longname
+ * (`L`), and PAX extended headers (`x` / `g`) across arbitrary chunk
+ * boundaries. Non-whitelisted entries are skipped without allocating
+ * persistent buffers.
+ */
+export const createTarStreamParser = (options: TarStreamParserOptions = {}): TarStreamParser => {
+  const maxEntries = resolvePositiveLimit(options.maxEntries, MAX_TAR_ENTRIES);
+  const maxEntryBytes = resolvePositiveLimit(options.maxEntryBytes, MAX_TAR_ENTRY_BYTES);
+  const maxRetainedBytes =
+    options.maxRetainedBytes === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : resolvePositiveLimit(options.maxRetainedBytes, MAX_ARCHIVE_RETAINED_BYTES);
+  const shouldRetain = options.shouldRetain;
+  const onFile = options.onFile;
+
+  const headerBuf = new Uint8Array(512);
+  let headerFilled = 0;
+  let state: 'header' | 'payload' | 'padding' | 'eof' = 'header';
   let entryCount = 0;
-  let offset = 0;
+  let retainedBytes = 0;
   let longPath: string | undefined;
   let paxPath: string | undefined;
   let globalComment: string | undefined;
-  while (offset + 512 <= bytes.length) {
-    const header = bytes.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
-    entryCount += 1;
-    if (entryCount > maxEntries) {
-      throw new Error(`tar archive exceeds entry limit of ${maxEntries}`);
-    }
-    const size = parseOctal(header, 124, 12);
-    const type = String.fromCharCode(header[156] ?? 0);
-    const name = cString(header, 0, 100);
-    const prefix = cString(header, 345, 155);
-    const headerPath = prefix ? `${prefix}/${name}` : name;
-    const dataStart = offset + 512;
-    if (size < 0 || dataStart + size > bytes.length) {
-      throw new Error(`tar entry ${headerPath || '(unnamed)'} size ${size} exceeds archive bounds`);
-    }
-    if (size > maxEntryBytes) {
-      throw new Error(
-        `tar entry ${headerPath || '(unnamed)'} size ${size} exceeds entry limit of ${maxEntryBytes} bytes`,
-      );
-    }
-    const data = bytes.subarray(dataStart, dataStart + size);
-    if (type === 'L') {
-      longPath = decode(data).replace(/\0+$/, '');
-    } else if (type === 'x' || type === 'g') {
-      const pax = parsePax(decode(data));
+
+  let currentType = '';
+  let currentHeaderPath = '';
+  let currentEntryPath = '';
+  let currentSize = 0;
+  let remainingData = 0;
+  let remainingPad = 0;
+  let retainMode: 'meta' | 'file' | 'skip' = 'skip';
+  let entryBuf: Uint8Array | null = null;
+  let entryOffset = 0;
+
+  const finalizeEntry = (): void => {
+    if (currentType === 'L') {
+      longPath = decode(entryBuf ?? EMPTY_BYTES).replace(/\0+$/, '');
+    } else if (currentType === 'x' || currentType === 'g') {
+      const pax = parsePax(decode(entryBuf ?? EMPTY_BYTES));
       if (pax.path) paxPath = pax.path;
       if (pax.comment) globalComment = pax.comment;
-    } else if (type === '0' || type === '\0') {
-      const entryPath = longPath ?? paxPath ?? headerPath;
-      entries.push({
-        path: entryPath,
-        data: !shouldCopyData || shouldCopyData(entryPath) ? new Uint8Array(data) : EMPTY_BYTES,
-      });
+    } else if (currentType === '0' || currentType === '\0') {
+      onFile?.(currentEntryPath, retainMode === 'file' ? (entryBuf ?? EMPTY_BYTES) : null);
+      longPath = undefined;
+      paxPath = undefined;
+    } else {
       longPath = undefined;
       paxPath = undefined;
     }
-    const nextOffset = dataStart + Math.ceil(size / 512) * 512;
-    if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
-      throw new Error(`tar entry ${headerPath || '(unnamed)'} does not advance offset`);
-    }
-    offset = nextOffset;
-  }
-  return { entries, globalComment };
+    entryBuf = null;
+    entryOffset = 0;
+  };
+
+  return {
+    push(chunk: Uint8Array): void {
+      let cursor = 0;
+      while (cursor < chunk.byteLength) {
+        if (state === 'eof') return;
+        if (state === 'header') {
+          const need = 512 - headerFilled;
+          const take = Math.min(need, chunk.byteLength - cursor);
+          headerBuf.set(chunk.subarray(cursor, cursor + take), headerFilled);
+          headerFilled += take;
+          cursor += take;
+          if (headerFilled < 512) continue;
+          headerFilled = 0;
+
+          let allZero = true;
+          for (let i = 0; i < 512; i += 1) {
+            if (headerBuf[i] !== 0) {
+              allZero = false;
+              break;
+            }
+          }
+          if (allZero) {
+            state = 'eof';
+            return;
+          }
+
+          entryCount += 1;
+          if (entryCount > maxEntries) {
+            throw new Error(`tar archive exceeds entry limit of ${maxEntries}`);
+          }
+
+          const size = parseOctal(headerBuf, 124, 12);
+          const type = String.fromCharCode(headerBuf[156] ?? 0);
+          const name = cString(headerBuf, 0, 100);
+          const prefix = cString(headerBuf, 345, 155);
+          const headerPath = prefix ? `${prefix}/${name}` : name;
+          const isMeta = type === 'L' || type === 'x' || type === 'g';
+          const isFile = type === '0' || type === '\0';
+          const entryPath = isFile ? (longPath ?? paxPath ?? headerPath) : headerPath;
+
+          if (isMeta) {
+            if (size > maxEntryBytes) {
+              throw new Error(
+                `tar entry ${headerPath || '(unnamed)'} size ${size} exceeds entry limit of ${maxEntryBytes} bytes`,
+              );
+            }
+            retainMode = 'meta';
+          } else if (isFile) {
+            const retain = !shouldRetain || shouldRetain(entryPath);
+            if (retain) {
+              if (size > maxEntryBytes) {
+                throw new Error(
+                  `tar entry ${entryPath || '(unnamed)'} size ${size} exceeds entry limit of ${maxEntryBytes} bytes`,
+                );
+              }
+              retainedBytes += size;
+              if (retainedBytes > maxRetainedBytes) {
+                throw new Error(
+                  `tar archive exceeds retained content limit of ${maxRetainedBytes} bytes`,
+                );
+              }
+              retainMode = 'file';
+            } else {
+              retainMode = 'skip';
+            }
+          } else {
+            retainMode = 'skip';
+          }
+
+          currentType = type;
+          currentHeaderPath = headerPath;
+          currentEntryPath = entryPath;
+          currentSize = size;
+          remainingData = size;
+          remainingPad = (512 - (size % 512)) % 512;
+          entryOffset = 0;
+          entryBuf =
+            retainMode === 'skip'
+              ? null
+              : size === 0
+                ? EMPTY_BYTES
+                : new Uint8Array(size);
+
+          if (size === 0) {
+            finalizeEntry();
+            state = 'header';
+          } else {
+            state = 'payload';
+          }
+        } else if (state === 'payload') {
+          const take = Math.min(remainingData, chunk.byteLength - cursor);
+          if (entryBuf !== null) {
+            entryBuf.set(chunk.subarray(cursor, cursor + take), entryOffset);
+            entryOffset += take;
+          }
+          cursor += take;
+          remainingData -= take;
+          if (remainingData === 0) {
+            finalizeEntry();
+            state = remainingPad > 0 ? 'padding' : 'header';
+          }
+        } else {
+          const take = Math.min(remainingPad, chunk.byteLength - cursor);
+          cursor += take;
+          remainingPad -= take;
+          if (remainingPad === 0) {
+            state = 'header';
+          }
+        }
+      }
+    },
+    finish(): { globalComment?: string; entryCount: number; retainedBytes: number } {
+      if (state === 'payload' && remainingData > 0) {
+        throw new Error(
+          `tar entry ${currentHeaderPath || '(unnamed)'} size ${currentSize} exceeds archive bounds`,
+        );
+      }
+      return { globalComment, entryCount, retainedBytes };
+    },
+  };
 };
 
 /** Minimal ustar/pax reader: GitHub codeload archives use these headers. */
-export const parseTar = (bytes: Uint8Array): TarEntry[] => readTar(bytes).entries;
+export const parseTar = (bytes: Uint8Array): TarEntry[] => {
+  const entries: TarEntry[] = [];
+  const parser = createTarStreamParser({
+    maxEntries: MAX_TAR_ENTRIES,
+    maxEntryBytes: MAX_TAR_ENTRY_BYTES,
+    maxRetainedBytes: Number.POSITIVE_INFINITY,
+    onFile(path, data) {
+      entries.push({ path, data: data ?? EMPTY_BYTES });
+    },
+  });
+  parser.push(bytes);
+  parser.finish();
+  return entries;
+};
 
 export const archiveUrl = (repo: string, ref: string): string =>
   `https://codeload.github.com/${repo}/tar.gz/${
@@ -497,18 +648,86 @@ const archiveHeaders = (): Record<string, string> => ({
   'User-Agent': 'openchamber-magpie-usage-icons',
 });
 
+const createBundleTarExtractor = (options: ArchiveStreamOptions = {}) => {
+  let firstFilePath: string | undefined;
+  let root = '';
+  let prefix = '';
+  const texts = new Map<string, string>();
+
+  const recordFirst = (entryPath: string): void => {
+    if (firstFilePath !== undefined) return;
+    firstFilePath = entryPath;
+    const normalized = entryPath.replace(/^\.\//, '');
+    root = normalized.split('/')[0] ?? '';
+    prefix = root ? `${root}/` : '';
+  };
+
+  const parser = createTarStreamParser({
+    maxEntries: options.maxEntries,
+    maxEntryBytes: options.maxEntryBytes,
+    maxRetainedBytes: options.maxRetainedBytes,
+    shouldRetain(entryPath) {
+      recordFirst(entryPath);
+      if (!prefix) return false;
+      const normalized = entryPath.replace(/^\.\//, '');
+      if (!normalized.startsWith(prefix)) return false;
+      return isBundleSourcePath(normalized.slice(prefix.length));
+    },
+    onFile(entryPath, data) {
+      recordFirst(entryPath);
+      if (data === null || !prefix) return;
+      const normalized = entryPath.replace(/^\.\//, '');
+      if (!normalized.startsWith(prefix)) return;
+      const relative = normalized.slice(prefix.length);
+      if (isBundleSourcePath(relative)) {
+        texts.set(relative, decode(data));
+      }
+    },
+  });
+
+  return {
+    push(chunk: Uint8Array): void {
+      parser.push(chunk);
+    },
+    finalize(): SourceBundle {
+      const { globalComment } = parser.finish();
+      if (firstFilePath === undefined) throw new Error('codeload archive is empty');
+      // Branch archives are named `<repo>-<branch>`; commit archives end in the
+      // sha, and git archive's pax global header carries the sha either way.
+      const rootSha = /([0-9a-f]{40})$/.exec(root)?.[1];
+      const headerSha = globalComment ? /([0-9a-f]{40})/.exec(globalComment)?.[1] : undefined;
+      const sha = rootSha ?? headerSha;
+      if (!sha) throw new Error('codeload archive has no commit sha');
+      if (root === '') throw new Error('codeload archive has no root directory');
+      if (texts.size === 0) throw new Error('codeload archive has no source files');
+      return {
+        sha,
+        agentFiles: [...texts.keys()]
+          .filter((path) => path.startsWith('internal/agent/'))
+          .sort(),
+        providerFiles: [...texts.keys()]
+          .filter((path) => path.startsWith('internal/provider/'))
+          .sort(),
+        gatewayFiles: [...texts.keys()]
+          .filter((path) => path.startsWith('internal/gateway/'))
+          .sort(),
+        texts,
+      };
+    },
+  };
+};
+
 /**
- * Read one codeload snapshot. GitHub names the root `<repo>-<sha>`; the sha is
- * read from that root, so the archive cannot silently mix two commits.
+ * Read one codeload snapshot from a buffered gzip payload. GitHub names the
+ * root `<repo>-<sha>`; the sha is read from that root (or the PAX global
+ * comment), so the archive cannot silently mix two commits.
  */
 export const bundleFromArchive = (
-  repo: string,
+  _repo: string,
   bytes: Uint8Array,
   maxUncompressedBytes = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
 ): SourceBundle => {
-  const outputLimit = Number.isFinite(maxUncompressedBytes)
-    ? Math.max(1, Math.floor(maxUncompressedBytes))
-    : MAX_ARCHIVE_UNCOMPRESSED_BYTES;
+  const outputLimit = resolvePositiveLimit(maxUncompressedBytes, MAX_ARCHIVE_UNCOMPRESSED_BYTES);
   let tar: Uint8Array;
   try {
     tar = new Uint8Array(gunzipSync(bytes, { maxOutputLength: outputLimit }));
@@ -518,58 +737,158 @@ export const bundleFromArchive = (
     }
     throw new Error('codeload archive is not gzip');
   }
-  const { entries, globalComment } = readTar(tar, {
-    shouldCopyData: (entryPath) => {
-      const normalized = entryPath.replace(/^\.\//, '');
-      const slash = normalized.indexOf('/');
-      if (slash === -1) return false;
-      return isBundleSourcePath(normalized.slice(slash + 1));
+  const extractor = createBundleTarExtractor();
+  extractor.push(tar);
+  return extractor.finalize();
+};
+
+const waitForGunzipDrain = (gunzip: ReturnType<typeof createGunzip>): Promise<void> =>
+  new Promise<void>((resolve) => {
+    const done = (): void => {
+      gunzip.off('drain', done);
+      gunzip.off('error', done);
+      gunzip.off('close', done);
+      resolve();
+    };
+    gunzip.once('drain', done);
+    gunzip.once('error', done);
+    gunzip.once('close', done);
+  });
+
+/**
+ * Stream-decompress a codeload `.tar.gz` archive and extract only the
+ * whitelisted Go/JSON/JS sources needed for icon generation.
+ */
+export const bundleFromArchiveStream = async (
+  _repo: string,
+  stream: ReadableStream<Uint8Array>,
+  options: ArchiveStreamOptions = {},
+): Promise<SourceBundle> => {
+  const streamLimit = resolvePositiveLimit(options.maxStreamBytes, MAX_ARCHIVE_STREAM_BYTES);
+  const extractor = createBundleTarExtractor(options);
+  const gunzip = createGunzip();
+  const reader = stream.getReader();
+
+  let totalUncompressedBytes = 0;
+  let totalCompressedBytes = 0;
+  let abortError: Error | null = null;
+  let cancelPromise: Promise<unknown> | null = null;
+  let settled = false;
+  let resolveDone!: () => void;
+  let rejectDone!: (error: Error) => void;
+  const donePromise = new Promise<void>((resolve, reject) => {
+    resolveDone = resolve;
+    rejectDone = reject;
+  });
+
+  const abort = (error: Error): void => {
+    if (!abortError) abortError = error;
+    if (!gunzip.destroyed) gunzip.destroy();
+    if (!cancelPromise) {
+      cancelPromise = reader.cancel(error).catch(() => undefined);
+    }
+    if (!settled) {
+      settled = true;
+      rejectDone(abortError);
+    }
+  };
+
+  gunzip.on('data', (chunk: Uint8Array) => {
+    if (abortError) return;
+    totalUncompressedBytes += chunk.byteLength;
+    if (totalUncompressedBytes > streamLimit) {
+      abort(new Error(`codeload archive exceeds uncompressed limit of ${streamLimit} bytes`));
+      return;
+    }
+    try {
+      extractor.push(chunk);
+    } catch (error) {
+      abort(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+
+  gunzip.on('error', () => {
+    if (abortError) {
+      if (!settled) {
+        settled = true;
+        rejectDone(abortError);
+      }
+      return;
+    }
+    abort(new Error('codeload archive is not gzip'));
+  });
+
+  gunzip.on('end', () => {
+    if (abortError || settled) return;
+    settled = true;
+    resolveDone();
+  });
+
+  try {
+    while (!abortError) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalCompressedBytes += value.byteLength;
+      if (abortError) break;
+      if (!gunzip.write(value)) {
+        await waitForGunzipDrain(gunzip);
+      }
+    }
+    if (!abortError) {
+      if (totalCompressedBytes === 0) {
+        abort(new Error('codeload archive is not gzip'));
+      } else {
+        gunzip.end();
+      }
+    }
+    await donePromise;
+  } catch (error) {
+    const err = abortError ?? (error instanceof Error ? error : new Error(String(error)));
+    abort(err);
+    throw err;
+  } finally {
+    if (cancelPromise) {
+      await cancelPromise;
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released.
+    }
+    if (!gunzip.destroyed) gunzip.destroy();
+  }
+
+  return extractor.finalize();
+};
+
+const bytesToStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (bytes.byteLength > 0) controller.enqueue(bytes);
+      controller.close();
     },
   });
-  if (entries.length === 0) throw new Error('codeload archive is empty');
-  const first = entries[0]!.path.replace(/^\.\//, '');
-  const root = first.split('/')[0] ?? '';
-  // Branch archives are named `<repo>-<branch>`; commit archives end in the
-  // sha, and git archive's pax global header carries the sha either way.
-  const rootSha = /([0-9a-f]{40})$/.exec(root)?.[1];
-  const headerSha = globalComment ? /([0-9a-f]{40})/.exec(globalComment)?.[1] : undefined;
-  const sha = rootSha ?? headerSha;
-  if (!sha) throw new Error('codeload archive has no commit sha');
-  if (root === '') throw new Error('codeload archive has no root directory');
-  const prefix = `${root}/`;
-  const texts = new Map<string, string>();
-  for (const entry of entries) {
-    const path = entry.path.replace(/^\.\//, '');
-    if (!path.startsWith(prefix)) continue;
-    const relative = path.slice(prefix.length);
-    if (isBundleSourcePath(relative)) {
-      texts.set(relative, decode(entry.data));
-    }
-  }
-  if (texts.size === 0) throw new Error('codeload archive has no source files');
-  return {
-    sha,
-    agentFiles: [...texts.keys()]
-      .filter((path) => path.startsWith('internal/agent/'))
-      .sort(),
-    providerFiles: [...texts.keys()]
-      .filter((path) => path.startsWith('internal/provider/'))
-      .sort(),
-    gatewayFiles: [...texts.keys()]
-      .filter((path) => path.startsWith('internal/gateway/'))
-      .sort(),
-    texts,
-  };
-};
 
 const loadBundleViaArchive = async (
   transport: Transport,
   repo: string,
   ref: string,
 ): Promise<SourceBundle> => {
-  const response = await transport.get(archiveUrl(repo, ref), archiveHeaders());
+  const url = archiveUrl(repo, ref);
+  if (transport.getStream) {
+    const response = await transport.getStream(url, archiveHeaders(), {
+      maxBytes: MAX_ARCHIVE_COMPRESSED_BYTES,
+    });
+    if (response.status !== 200) {
+      await response.body.cancel().catch(() => undefined);
+      throw new Error(`codeload ${ref} returned ${response.status}`);
+    }
+    return bundleFromArchiveStream(repo, response.body);
+  }
+  const response = await transport.get(url, archiveHeaders());
   if (response.status !== 200) throw new Error(`codeload ${ref} returned ${response.status}`);
-  return bundleFromArchive(repo, response.body);
+  return bundleFromArchiveStream(repo, bytesToStream(response.body));
 };
 
 const GATEWAY_CONSTANT_FILES = ['internal/gateway/science.go'] as const;
