@@ -191,9 +191,6 @@ export const GENERIC_LOGO: LogoId = 'generic';
 /** Names that actually shipped in the bundle, plus this repo's own fallback. */
 const PACKAGED_ICONS: ReadonlySet<string> = new Set([...ICON_NAMES, GENERIC_LOGO]);
 
-const owns = (record: Readonly<Record<string, unknown>>, key: string): boolean =>
-  Object.prototype.hasOwnProperty.call(record, key);
-
 /** An icon name the bundle really carries; config values are not trusted. */
 const bundled = (name: unknown): name is string =>
   typeof name === 'string' && PACKAGED_ICONS.has(name);
@@ -239,7 +236,7 @@ export const logoFor = (
   const hasKey = key !== '';
 
   if (hasKey && overrides) {
-    const configured = owns(overrides, key) ? overrides[key] : undefined;
+    const configured = Object.hasOwn(overrides, key) ? overrides[key] : undefined;
     if (bundled(configured)) return configured;
   }
 
@@ -249,7 +246,7 @@ export const logoFor = (
   if (named !== '' && bundled(named)) return named;
 
   if (hasKey) {
-    const mapped = owns(PROVIDER_ICONS, key) ? PROVIDER_ICONS[key] : undefined;
+    const mapped = Object.hasOwn(PROVIDER_ICONS, key) ? PROVIDER_ICONS[key] : undefined;
     if (bundled(mapped)) return mapped;
 
     for (const candidate of [key, `${key}-color`, `${key}.png`]) {
@@ -277,7 +274,7 @@ export const lowQuotaThresholdFor = (
 ): number => {
   const provider = typeof target === 'string' ? target : target?.provider ?? null;
   const key = provider ? providerKey(provider) : '';
-  if (key !== '' && overrides && owns(overrides, key)) {
+  if (key !== '' && overrides && Object.hasOwn(overrides, key)) {
     const configured = overrides[key];
     if (
       typeof configured === 'number' &&

@@ -142,7 +142,7 @@ var parseApiKeyEnvValue = (raw) => {
 var resolveEffectiveApiKey = (config, env) => {
   const envName = config.apiKeyEnv ?? null;
   if (envName !== null) {
-    const raw = Object.prototype.hasOwnProperty.call(env, envName) ? env[envName] : undefined;
+    const raw = Object.hasOwn(env, envName) ? env[envName] : undefined;
     const trimmed = typeof raw === "string" ? raw.trim() : "";
     const parsedEnv = trimmed !== "" ? parseApiKeyValue(trimmed) : null;
     if (parsedEnv?.ok && parsedEnv.value !== null) {
@@ -202,8 +202,6 @@ var parseProviderIcons = (value) => {
       break;
     if (key === "" || key.length > MAX_PROVIDER_ICON_LENGTH)
       continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key))
-      continue;
     const raw = value[key];
     if (typeof raw !== "string" || raw === "" || raw.length > MAX_PROVIDER_ICON_LENGTH)
       continue;
@@ -232,8 +230,6 @@ var parseLowQuotaThresholds = (value) => {
     if (count >= MAX_LOW_QUOTA_THRESHOLDS)
       break;
     if (key === "" || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH)
-      continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key))
       continue;
     const raw = value[key];
     if (typeof raw !== "number" || !Number.isFinite(raw) || raw < MIN_LOW_QUOTA_THRESHOLD || raw > MAX_LOW_QUOTA_THRESHOLD) {
