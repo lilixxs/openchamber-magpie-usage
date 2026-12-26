@@ -44,27 +44,35 @@ var isLoopbackHostname = (hostname) => hostname === "localhost" || hostname === 
 var normaliseBaseUrl = (raw) => {
   const text = raw.trim();
   if (text === "")
-    return { ok: false, message: "baseUrl is empty." };
+    return { ok: false, code: "config.baseUrl.empty", message: "baseUrl is empty." };
   let url;
   try {
     url = new URL(text);
   } catch {
-    return { ok: false, message: "baseUrl is not an absolute URL." };
+    return { ok: false, code: "config.baseUrl.notAbsolute", message: "baseUrl is not an absolute URL." };
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return { ok: false, message: "baseUrl must use http or https." };
+    return { ok: false, code: "config.baseUrl.invalidProtocol", message: "baseUrl must use http or https." };
   }
   if (url.username !== "" || url.password !== "") {
-    return { ok: false, message: "baseUrl must not carry credentials; put the key in apiKey." };
+    return {
+      ok: false,
+      code: "config.baseUrl.hasCredentials",
+      message: "baseUrl must not carry credentials; put the key in apiKey."
+    };
   }
   if (url.search !== "" || url.hash !== "") {
-    return { ok: false, message: "baseUrl must not carry a query or a fragment." };
+    return {
+      ok: false,
+      code: "config.baseUrl.hasQueryOrFragment",
+      message: "baseUrl must not carry a query or a fragment."
+    };
   }
   if (url.hostname === "")
-    return { ok: false, message: "baseUrl has no host." };
+    return { ok: false, code: "config.baseUrl.noHost", message: "baseUrl has no host." };
   const loopback = isLoopbackHostname(url.hostname);
   if (url.protocol === "http:" && !loopback) {
-    return { ok: false, message: "A non-loopback baseUrl must use https." };
+    return { ok: false, code: "config.baseUrl.httpsRequired", message: "A non-loopback baseUrl must use https." };
   }
   const path = url.pathname.replace(/\/+$/, "");
   return { ok: true, baseUrl: `${url.origin}${path}`, host: url.host, loopback };
@@ -74,15 +82,27 @@ var isControlOrSpace = /[\s\u0000-\u001f\u007f]/;
 var parseApiKeyValue = (raw) => {
   if (raw === undefined || raw === null)
     return { ok: true, value: null };
-  if (typeof raw !== "string")
-    return { ok: false, message: "apiKey must be a string." };
+  if (typeof raw !== "string") {
+    return { ok: false, code: "config.apiKey.notString", message: "apiKey must be a string." };
+  }
   const key = raw.trim();
-  if (key === "")
-    return { ok: false, message: "apiKey is empty; remove the field instead." };
-  if (key.length > 4096)
-    return { ok: false, message: "apiKey is longer than 4096 characters." };
+  if (key === "") {
+    return { ok: false, code: "config.apiKey.empty", message: "apiKey is empty; remove the field instead." };
+  }
+  if (key.length > 4096) {
+    return {
+      ok: false,
+      code: "config.apiKey.tooLong",
+      params: { max: 4096 },
+      message: "apiKey is longer than 4096 characters."
+    };
+  }
   if (isControlOrSpace.test(key)) {
-    return { ok: false, message: "apiKey must not contain whitespace or control characters." };
+    return {
+      ok: false,
+      code: "config.apiKey.invalidChars",
+      message: "apiKey must not contain whitespace or control characters."
+    };
   }
   return { ok: true, value: key };
 };
@@ -91,17 +111,29 @@ var ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var parseApiKeyEnvValue = (raw) => {
   if (raw === undefined || raw === null)
     return { ok: true, value: null };
-  if (typeof raw !== "string")
-    return { ok: false, message: "apiKeyEnv must be a string." };
+  if (typeof raw !== "string") {
+    return { ok: false, code: "config.apiKeyEnv.notString", message: "apiKeyEnv must be a string." };
+  }
   const name = raw.trim();
-  if (name === "")
-    return { ok: false, message: "apiKeyEnv is empty; remove the field or set it to null instead." };
+  if (name === "") {
+    return {
+      ok: false,
+      code: "config.apiKeyEnv.empty",
+      message: "apiKeyEnv is empty; remove the field or set it to null instead."
+    };
+  }
   if (name.length > MAX_API_KEY_ENV_LENGTH) {
-    return { ok: false, message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.` };
+    return {
+      ok: false,
+      code: "config.apiKeyEnv.tooLong",
+      params: { max: MAX_API_KEY_ENV_LENGTH },
+      message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.`
+    };
   }
   if (!ENV_VAR_NAME.test(name)) {
     return {
       ok: false,
+      code: "config.apiKeyEnv.invalidName",
       message: "apiKeyEnv must be a valid environment variable name (letters, digits, and underscores, not starting with a digit)."
     };
   }
@@ -128,11 +160,13 @@ var resolveEffectiveApiKey = (config, env) => {
 };
 var parseRefreshSecondsValue = (raw) => {
   if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw)) {
-    return { ok: false, message: "refreshSeconds must be an integer." };
+    return { ok: false, code: "config.refreshSeconds.notInteger", message: "refreshSeconds must be an integer." };
   }
   if (raw < MIN_REFRESH_SECONDS || raw > MAX_REFRESH_SECONDS) {
     return {
       ok: false,
+      code: "config.refreshSeconds.outOfRange",
+      params: { min: MIN_REFRESH_SECONDS, max: MAX_REFRESH_SECONDS },
       message: `refreshSeconds must be between ${MIN_REFRESH_SECONDS} and ${MAX_REFRESH_SECONDS}.`
     };
   }
@@ -140,13 +174,18 @@ var parseRefreshSecondsValue = (raw) => {
 };
 var parseFontScaleValue = (raw) => {
   if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < MIN_FONT_SCALE || raw > MAX_FONT_SCALE) {
-    return { ok: false, message: `fontScale must be an integer from ${MIN_FONT_SCALE} to ${MAX_FONT_SCALE}.` };
+    return {
+      ok: false,
+      code: "config.fontScale.outOfRange",
+      params: { min: MIN_FONT_SCALE, max: MAX_FONT_SCALE },
+      message: `fontScale must be an integer from ${MIN_FONT_SCALE} to ${MAX_FONT_SCALE}.`
+    };
   }
   return { ok: true, value: raw };
 };
 var parseLanguageValue = (raw) => {
   if (typeof raw !== "string" || raw === "") {
-    return { ok: false, message: "language must be a non-empty string." };
+    return { ok: false, code: "config.language.invalid", message: "language must be a non-empty string." };
   }
   return { ok: true, value: raw };
 };
@@ -214,7 +253,12 @@ var parseCardOrderDetailed = (value) => {
   if (value === undefined)
     return { order: [], invalid: false, message: null };
   if (!Array.isArray(value)) {
-    return { order: [], invalid: true, message: "cardOrder must be an array of strings." };
+    return {
+      order: [],
+      invalid: true,
+      code: "config.cardOrder.notArray",
+      message: "cardOrder must be an array of strings."
+    };
   }
   const order = [];
   let invalid = false;
@@ -232,45 +276,84 @@ var parseCardOrderDetailed = (value) => {
   return {
     order,
     invalid,
+    ...invalid ? {
+      code: "config.cardOrder.droppedEntries",
+      params: { max: MAX_CARD_ORDER_KEY }
+    } : {},
     message: invalid ? `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters; bad entries were dropped.` : null
   };
 };
 var parseCardOrder = (value) => parseCardOrderDetailed(value).order;
 var validateConfigSettingsValues = (raw) => {
-  if (!isRecord(raw))
-    return { ok: false, message: "The settings must be a JSON object." };
-  if (typeof raw.baseUrl !== "string")
-    return { ok: false, message: "baseUrl must be a string." };
+  if (!isRecord(raw)) {
+    return { ok: false, code: "config.notObject", message: "The settings must be a JSON object." };
+  }
+  if (typeof raw.baseUrl !== "string") {
+    return { ok: false, code: "config.baseUrl.notString", message: "baseUrl must be a string." };
+  }
   const baseUrl = normaliseBaseUrl(raw.baseUrl);
-  if (!baseUrl.ok)
-    return { ok: false, message: baseUrl.message };
+  if (!baseUrl.ok) {
+    return { ok: false, code: baseUrl.code, ...baseUrl.params ? { params: baseUrl.params } : {}, message: baseUrl.message };
+  }
   const apiKey = parseApiKeyValue(raw.apiKey);
-  if (!apiKey.ok)
-    return { ok: false, message: apiKey.message };
+  if (!apiKey.ok) {
+    return { ok: false, code: apiKey.code, ...apiKey.params ? { params: apiKey.params } : {}, message: apiKey.message };
+  }
   const apiKeyEnv = parseApiKeyEnvValue(raw.apiKeyEnv);
-  if (!apiKeyEnv.ok)
-    return { ok: false, message: apiKeyEnv.message };
+  if (!apiKeyEnv.ok) {
+    return {
+      ok: false,
+      code: apiKeyEnv.code,
+      ...apiKeyEnv.params ? { params: apiKeyEnv.params } : {},
+      message: apiKeyEnv.message
+    };
+  }
   const refreshSeconds = parseRefreshSecondsValue(raw.refreshSeconds);
-  if (!refreshSeconds.ok)
-    return { ok: false, message: refreshSeconds.message };
+  if (!refreshSeconds.ok) {
+    return {
+      ok: false,
+      code: refreshSeconds.code,
+      ...refreshSeconds.params ? { params: refreshSeconds.params } : {},
+      message: refreshSeconds.message
+    };
+  }
   const fontScale = parseFontScaleValue(raw.fontScale);
-  if (!fontScale.ok)
-    return { ok: false, message: fontScale.message };
+  if (!fontScale.ok) {
+    return {
+      ok: false,
+      code: fontScale.code,
+      ...fontScale.params ? { params: fontScale.params } : {},
+      message: fontScale.message
+    };
+  }
   const language = parseLanguageValue(raw.language);
-  if (!language.ok)
-    return { ok: false, message: language.message };
+  if (!language.ok) {
+    return {
+      ok: false,
+      code: language.code,
+      ...language.params ? { params: language.params } : {},
+      message: language.message
+    };
+  }
   let cardOrder = [];
   if (raw.cardOrder !== undefined) {
     if (!Array.isArray(raw.cardOrder)) {
-      return { ok: false, message: "cardOrder must be an array of strings." };
+      return { ok: false, code: "config.cardOrder.notArray", message: "cardOrder must be an array of strings." };
     }
     if (raw.cardOrder.length > MAX_CARD_ORDER) {
-      return { ok: false, message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.` };
+      return {
+        ok: false,
+        code: "config.cardOrder.tooMany",
+        params: { max: MAX_CARD_ORDER },
+        message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.`
+      };
     }
     for (const entry of raw.cardOrder) {
       if (typeof entry !== "string" || entry.length === 0 || entry.length > MAX_CARD_ORDER_KEY) {
         return {
           ok: false,
+          code: "config.cardOrder.invalidEntry",
+          params: { max: MAX_CARD_ORDER_KEY },
           message: `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters.`
         };
       }
@@ -280,16 +363,23 @@ var validateConfigSettingsValues = (raw) => {
   const providerIcons = {};
   if (raw.providerIcons !== undefined) {
     if (!isRecord(raw.providerIcons)) {
-      return { ok: false, message: "providerIcons must be a JSON object." };
+      return { ok: false, code: "config.providerIcons.notObject", message: "providerIcons must be a JSON object." };
     }
     const names = Object.keys(raw.providerIcons);
     if (names.length > MAX_PROVIDER_ICONS) {
-      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
+      return {
+        ok: false,
+        code: "config.providerIcons.tooMany",
+        params: { max: MAX_PROVIDER_ICONS },
+        message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.`
+      };
     }
     for (const name of names) {
       if (name.length === 0 || name.length > MAX_PROVIDER_ICON_LENGTH) {
         return {
           ok: false,
+          code: "config.providerIcons.invalidKey",
+          params: { max: MAX_PROVIDER_ICON_LENGTH },
           message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
         };
       }
@@ -297,6 +387,8 @@ var validateConfigSettingsValues = (raw) => {
       if (typeof value !== "string" || value.length === 0 || value.length > MAX_PROVIDER_ICON_LENGTH) {
         return {
           ok: false,
+          code: "config.providerIcons.invalidValue",
+          params: { max: MAX_PROVIDER_ICON_LENGTH },
           message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
         };
       }
@@ -311,12 +403,18 @@ var validateConfigSettingsValues = (raw) => {
   const lowQuotaThresholds = {};
   if (raw.lowQuotaThresholds !== undefined) {
     if (!isRecord(raw.lowQuotaThresholds)) {
-      return { ok: false, message: "lowQuotaThresholds must be a JSON object." };
+      return {
+        ok: false,
+        code: "config.lowQuotaThresholds.notObject",
+        message: "lowQuotaThresholds must be a JSON object."
+      };
     }
     const names = Object.keys(raw.lowQuotaThresholds);
     if (names.length > MAX_LOW_QUOTA_THRESHOLDS) {
       return {
         ok: false,
+        code: "config.lowQuotaThresholds.tooMany",
+        params: { max: MAX_LOW_QUOTA_THRESHOLDS },
         message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`
       };
     }
@@ -324,6 +422,8 @@ var validateConfigSettingsValues = (raw) => {
       if (name.length === 0 || name.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
         return {
           ok: false,
+          code: "config.lowQuotaThresholds.invalidKey",
+          params: { max: MAX_LOW_QUOTA_PROVIDER_LENGTH },
           message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`
         };
       }
@@ -331,6 +431,8 @@ var validateConfigSettingsValues = (raw) => {
       if (typeof value !== "number" || !Number.isFinite(value) || value < MIN_LOW_QUOTA_THRESHOLD || value > MAX_LOW_QUOTA_THRESHOLD) {
         return {
           ok: false,
+          code: "config.lowQuotaThresholds.invalidValue",
+          params: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD },
           message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
         };
       }
@@ -364,27 +466,56 @@ var parseConfigObject = (value) => {
   let loopback = true;
   const rawBaseUrl = own("baseUrl");
   if (rawBaseUrl !== undefined) {
-    if (typeof rawBaseUrl !== "string")
-      return { ok: false, field: "baseUrl", message: "baseUrl must be a string." };
+    if (typeof rawBaseUrl !== "string") {
+      return { ok: false, field: "baseUrl", code: "config.baseUrl.notString", message: "baseUrl must be a string." };
+    }
     const parsed = normaliseBaseUrl(rawBaseUrl);
-    if (!parsed.ok)
-      return { ok: false, field: "baseUrl", message: parsed.message };
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        field: "baseUrl",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      };
+    }
     baseUrl = parsed.baseUrl;
     host = parsed.host;
     loopback = parsed.loopback;
   }
   const apiKeyResult = parseApiKeyValue(own("apiKey"));
-  if (!apiKeyResult.ok)
-    return { ok: false, field: "apiKey", message: apiKeyResult.message };
+  if (!apiKeyResult.ok) {
+    return {
+      ok: false,
+      field: "apiKey",
+      code: apiKeyResult.code,
+      ...apiKeyResult.params ? { params: apiKeyResult.params } : {},
+      message: apiKeyResult.message
+    };
+  }
   const apiKeyEnvResult = parseApiKeyEnvValue(own("apiKeyEnv"));
-  if (!apiKeyEnvResult.ok)
-    return { ok: false, field: "apiKeyEnv", message: apiKeyEnvResult.message };
+  if (!apiKeyEnvResult.ok) {
+    return {
+      ok: false,
+      field: "apiKeyEnv",
+      code: apiKeyEnvResult.code,
+      ...apiKeyEnvResult.params ? { params: apiKeyEnvResult.params } : {},
+      message: apiKeyEnvResult.message
+    };
+  }
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
   const rawRefreshSeconds = own("refreshSeconds");
   if (rawRefreshSeconds !== undefined) {
     const parsed = parseRefreshSecondsValue(rawRefreshSeconds);
-    if (!parsed.ok)
-      return { ok: false, field: "refreshSeconds", message: parsed.message };
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        field: "refreshSeconds",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      };
+    }
     refreshSeconds = parsed.value;
   }
   const issues = [];
@@ -397,7 +528,13 @@ var parseConfigObject = (value) => {
       fontScale = parsed.value;
     } else {
       fontScaleInvalid = true;
-      issues.push({ field: "fontScale", kind: "invalid", message: parsed.message });
+      issues.push({
+        field: "fontScale",
+        kind: "invalid",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      });
     }
   }
   let language = DEFAULT_LANGUAGE;
@@ -409,12 +546,24 @@ var parseConfigObject = (value) => {
       language = parsed.value;
     else {
       languageInvalid = true;
-      issues.push({ field: "language", kind: "invalid", message: parsed.message });
+      issues.push({
+        field: "language",
+        kind: "invalid",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      });
     }
   }
   const cardOrder = parseCardOrderDetailed(own("cardOrder"));
   if (cardOrder.invalid) {
-    issues.push({ field: "cardOrder", kind: "invalid", message: cardOrder.message ?? "cardOrder is invalid." });
+    issues.push({
+      field: "cardOrder",
+      kind: "invalid",
+      ...cardOrder.code ? { code: cardOrder.code } : {},
+      ...cardOrder.params ? { params: cardOrder.params } : {},
+      message: cardOrder.message ?? "cardOrder is invalid."
+    });
   }
   const providerIcons = parseProviderIcons(own("providerIcons"));
   const lowQuotaThresholds = parseLowQuotaThresholds(own("lowQuotaThresholds"));
@@ -594,30 +743,30 @@ var describeServiceError = (kind) => {
 };
 
 // node_modules/jsonc-parser/lib/esm/impl/scanner.js
-function createScanner(text, ignoreTrivia = false) {
-  const len = text.length;
+function createScanner(text2, ignoreTrivia = false) {
+  const len = text2.length;
   let pos = 0, value = "", tokenOffset = 0, token = 16, lineNumber = 0, lineStartOffset = 0, tokenLineStartOffset = 0, prevTokenLineStartOffset = 0, scanError = 0;
-  function scanHexDigits(count, exact) {
+  function scanHexDigits(count2, exact) {
     let digits = 0;
-    let value = 0;
-    while (digits < count || !exact) {
-      let ch = text.charCodeAt(pos);
+    let value2 = 0;
+    while (digits < count2 || !exact) {
+      let ch = text2.charCodeAt(pos);
       if (ch >= 48 && ch <= 57) {
-        value = value * 16 + ch - 48;
+        value2 = value2 * 16 + ch - 48;
       } else if (ch >= 65 && ch <= 70) {
-        value = value * 16 + ch - 65 + 10;
+        value2 = value2 * 16 + ch - 65 + 10;
       } else if (ch >= 97 && ch <= 102) {
-        value = value * 16 + ch - 97 + 10;
+        value2 = value2 * 16 + ch - 97 + 10;
       } else {
         break;
       }
       pos++;
       digits++;
     }
-    if (digits < count) {
-      value = -1;
+    if (digits < count2) {
+      value2 = -1;
     }
-    return value;
+    return value2;
   }
   function setPosition(newPosition) {
     pos = newPosition;
@@ -628,35 +777,35 @@ function createScanner(text, ignoreTrivia = false) {
   }
   function scanNumber() {
     let start = pos;
-    if (text.charCodeAt(pos) === 48) {
+    if (text2.charCodeAt(pos) === 48) {
       pos++;
     } else {
       pos++;
-      while (pos < text.length && isDigit(text.charCodeAt(pos))) {
+      while (pos < text2.length && isDigit(text2.charCodeAt(pos))) {
         pos++;
       }
     }
-    if (pos < text.length && text.charCodeAt(pos) === 46) {
+    if (pos < text2.length && text2.charCodeAt(pos) === 46) {
       pos++;
-      if (pos < text.length && isDigit(text.charCodeAt(pos))) {
+      if (pos < text2.length && isDigit(text2.charCodeAt(pos))) {
         pos++;
-        while (pos < text.length && isDigit(text.charCodeAt(pos))) {
+        while (pos < text2.length && isDigit(text2.charCodeAt(pos))) {
           pos++;
         }
       } else {
         scanError = 3;
-        return text.substring(start, pos);
+        return text2.substring(start, pos);
       }
     }
     let end = pos;
-    if (pos < text.length && (text.charCodeAt(pos) === 69 || text.charCodeAt(pos) === 101)) {
+    if (pos < text2.length && (text2.charCodeAt(pos) === 69 || text2.charCodeAt(pos) === 101)) {
       pos++;
-      if (pos < text.length && text.charCodeAt(pos) === 43 || text.charCodeAt(pos) === 45) {
+      if (pos < text2.length && text2.charCodeAt(pos) === 43 || text2.charCodeAt(pos) === 45) {
         pos++;
       }
-      if (pos < text.length && isDigit(text.charCodeAt(pos))) {
+      if (pos < text2.length && isDigit(text2.charCodeAt(pos))) {
         pos++;
-        while (pos < text.length && isDigit(text.charCodeAt(pos))) {
+        while (pos < text2.length && isDigit(text2.charCodeAt(pos))) {
           pos++;
         }
         end = pos;
@@ -664,30 +813,30 @@ function createScanner(text, ignoreTrivia = false) {
         scanError = 3;
       }
     }
-    return text.substring(start, end);
+    return text2.substring(start, end);
   }
   function scanString() {
     let result = "", start = pos;
     while (true) {
       if (pos >= len) {
-        result += text.substring(start, pos);
+        result += text2.substring(start, pos);
         scanError = 2;
         break;
       }
-      const ch = text.charCodeAt(pos);
+      const ch = text2.charCodeAt(pos);
       if (ch === 34) {
-        result += text.substring(start, pos);
+        result += text2.substring(start, pos);
         pos++;
         break;
       }
       if (ch === 92) {
-        result += text.substring(start, pos);
+        result += text2.substring(start, pos);
         pos++;
         if (pos >= len) {
           scanError = 2;
           break;
         }
-        const ch2 = text.charCodeAt(pos++);
+        const ch2 = text2.charCodeAt(pos++);
         switch (ch2) {
           case 34:
             result += '"';
@@ -730,7 +879,7 @@ function createScanner(text, ignoreTrivia = false) {
       }
       if (ch >= 0 && ch <= 31) {
         if (isLineBreak(ch)) {
-          result += text.substring(start, pos);
+          result += text2.substring(start, pos);
           scanError = 2;
           break;
         } else {
@@ -751,19 +900,19 @@ function createScanner(text, ignoreTrivia = false) {
       tokenOffset = len;
       return token = 17;
     }
-    let code = text.charCodeAt(pos);
+    let code = text2.charCodeAt(pos);
     if (isWhiteSpace(code)) {
       do {
         pos++;
         value += String.fromCharCode(code);
-        code = text.charCodeAt(pos);
+        code = text2.charCodeAt(pos);
       } while (isWhiteSpace(code));
       return token = 15;
     }
     if (isLineBreak(code)) {
       pos++;
       value += String.fromCharCode(code);
-      if (code === 13 && text.charCodeAt(pos) === 10) {
+      if (code === 13 && text2.charCodeAt(pos) === 10) {
         pos++;
         value += `
 `;
@@ -797,31 +946,31 @@ function createScanner(text, ignoreTrivia = false) {
         return token = 10;
       case 47:
         const start = pos - 1;
-        if (text.charCodeAt(pos + 1) === 47) {
+        if (text2.charCodeAt(pos + 1) === 47) {
           pos += 2;
           while (pos < len) {
-            if (isLineBreak(text.charCodeAt(pos))) {
+            if (isLineBreak(text2.charCodeAt(pos))) {
               break;
             }
             pos++;
           }
-          value = text.substring(start, pos);
+          value = text2.substring(start, pos);
           return token = 12;
         }
-        if (text.charCodeAt(pos + 1) === 42) {
+        if (text2.charCodeAt(pos + 1) === 42) {
           pos += 2;
           const safeLength = len - 1;
           let commentClosed = false;
           while (pos < safeLength) {
-            const ch = text.charCodeAt(pos);
-            if (ch === 42 && text.charCodeAt(pos + 1) === 47) {
+            const ch = text2.charCodeAt(pos);
+            if (ch === 42 && text2.charCodeAt(pos + 1) === 47) {
               pos += 2;
               commentClosed = true;
               break;
             }
             pos++;
             if (isLineBreak(ch)) {
-              if (ch === 13 && text.charCodeAt(pos) === 10) {
+              if (ch === 13 && text2.charCodeAt(pos) === 10) {
                 pos++;
               }
               lineNumber++;
@@ -832,7 +981,7 @@ function createScanner(text, ignoreTrivia = false) {
             pos++;
             scanError = 1;
           }
-          value = text.substring(start, pos);
+          value = text2.substring(start, pos);
           return token = 13;
         }
         value += String.fromCharCode(code);
@@ -841,7 +990,7 @@ function createScanner(text, ignoreTrivia = false) {
       case 45:
         value += String.fromCharCode(code);
         pos++;
-        if (pos === len || !isDigit(text.charCodeAt(pos))) {
+        if (pos === len || !isDigit(text2.charCodeAt(pos))) {
           return token = 16;
         }
       case 48:
@@ -859,10 +1008,10 @@ function createScanner(text, ignoreTrivia = false) {
       default:
         while (pos < len && isUnknownContentCharacter(code)) {
           pos++;
-          code = text.charCodeAt(pos);
+          code = text2.charCodeAt(pos);
         }
         if (tokenOffset !== pos) {
-          value = text.substring(tokenOffset, pos);
+          value = text2.substring(tokenOffset, pos);
           switch (value) {
             case "true":
               return token = 8;
@@ -925,87 +1074,87 @@ function isDigit(ch) {
   return ch >= 48 && ch <= 57;
 }
 var CharacterCodes;
-(function(CharacterCodes) {
-  CharacterCodes[CharacterCodes["lineFeed"] = 10] = "lineFeed";
-  CharacterCodes[CharacterCodes["carriageReturn"] = 13] = "carriageReturn";
-  CharacterCodes[CharacterCodes["space"] = 32] = "space";
-  CharacterCodes[CharacterCodes["_0"] = 48] = "_0";
-  CharacterCodes[CharacterCodes["_1"] = 49] = "_1";
-  CharacterCodes[CharacterCodes["_2"] = 50] = "_2";
-  CharacterCodes[CharacterCodes["_3"] = 51] = "_3";
-  CharacterCodes[CharacterCodes["_4"] = 52] = "_4";
-  CharacterCodes[CharacterCodes["_5"] = 53] = "_5";
-  CharacterCodes[CharacterCodes["_6"] = 54] = "_6";
-  CharacterCodes[CharacterCodes["_7"] = 55] = "_7";
-  CharacterCodes[CharacterCodes["_8"] = 56] = "_8";
-  CharacterCodes[CharacterCodes["_9"] = 57] = "_9";
-  CharacterCodes[CharacterCodes["a"] = 97] = "a";
-  CharacterCodes[CharacterCodes["b"] = 98] = "b";
-  CharacterCodes[CharacterCodes["c"] = 99] = "c";
-  CharacterCodes[CharacterCodes["d"] = 100] = "d";
-  CharacterCodes[CharacterCodes["e"] = 101] = "e";
-  CharacterCodes[CharacterCodes["f"] = 102] = "f";
-  CharacterCodes[CharacterCodes["g"] = 103] = "g";
-  CharacterCodes[CharacterCodes["h"] = 104] = "h";
-  CharacterCodes[CharacterCodes["i"] = 105] = "i";
-  CharacterCodes[CharacterCodes["j"] = 106] = "j";
-  CharacterCodes[CharacterCodes["k"] = 107] = "k";
-  CharacterCodes[CharacterCodes["l"] = 108] = "l";
-  CharacterCodes[CharacterCodes["m"] = 109] = "m";
-  CharacterCodes[CharacterCodes["n"] = 110] = "n";
-  CharacterCodes[CharacterCodes["o"] = 111] = "o";
-  CharacterCodes[CharacterCodes["p"] = 112] = "p";
-  CharacterCodes[CharacterCodes["q"] = 113] = "q";
-  CharacterCodes[CharacterCodes["r"] = 114] = "r";
-  CharacterCodes[CharacterCodes["s"] = 115] = "s";
-  CharacterCodes[CharacterCodes["t"] = 116] = "t";
-  CharacterCodes[CharacterCodes["u"] = 117] = "u";
-  CharacterCodes[CharacterCodes["v"] = 118] = "v";
-  CharacterCodes[CharacterCodes["w"] = 119] = "w";
-  CharacterCodes[CharacterCodes["x"] = 120] = "x";
-  CharacterCodes[CharacterCodes["y"] = 121] = "y";
-  CharacterCodes[CharacterCodes["z"] = 122] = "z";
-  CharacterCodes[CharacterCodes["A"] = 65] = "A";
-  CharacterCodes[CharacterCodes["B"] = 66] = "B";
-  CharacterCodes[CharacterCodes["C"] = 67] = "C";
-  CharacterCodes[CharacterCodes["D"] = 68] = "D";
-  CharacterCodes[CharacterCodes["E"] = 69] = "E";
-  CharacterCodes[CharacterCodes["F"] = 70] = "F";
-  CharacterCodes[CharacterCodes["G"] = 71] = "G";
-  CharacterCodes[CharacterCodes["H"] = 72] = "H";
-  CharacterCodes[CharacterCodes["I"] = 73] = "I";
-  CharacterCodes[CharacterCodes["J"] = 74] = "J";
-  CharacterCodes[CharacterCodes["K"] = 75] = "K";
-  CharacterCodes[CharacterCodes["L"] = 76] = "L";
-  CharacterCodes[CharacterCodes["M"] = 77] = "M";
-  CharacterCodes[CharacterCodes["N"] = 78] = "N";
-  CharacterCodes[CharacterCodes["O"] = 79] = "O";
-  CharacterCodes[CharacterCodes["P"] = 80] = "P";
-  CharacterCodes[CharacterCodes["Q"] = 81] = "Q";
-  CharacterCodes[CharacterCodes["R"] = 82] = "R";
-  CharacterCodes[CharacterCodes["S"] = 83] = "S";
-  CharacterCodes[CharacterCodes["T"] = 84] = "T";
-  CharacterCodes[CharacterCodes["U"] = 85] = "U";
-  CharacterCodes[CharacterCodes["V"] = 86] = "V";
-  CharacterCodes[CharacterCodes["W"] = 87] = "W";
-  CharacterCodes[CharacterCodes["X"] = 88] = "X";
-  CharacterCodes[CharacterCodes["Y"] = 89] = "Y";
-  CharacterCodes[CharacterCodes["Z"] = 90] = "Z";
-  CharacterCodes[CharacterCodes["asterisk"] = 42] = "asterisk";
-  CharacterCodes[CharacterCodes["backslash"] = 92] = "backslash";
-  CharacterCodes[CharacterCodes["closeBrace"] = 125] = "closeBrace";
-  CharacterCodes[CharacterCodes["closeBracket"] = 93] = "closeBracket";
-  CharacterCodes[CharacterCodes["colon"] = 58] = "colon";
-  CharacterCodes[CharacterCodes["comma"] = 44] = "comma";
-  CharacterCodes[CharacterCodes["dot"] = 46] = "dot";
-  CharacterCodes[CharacterCodes["doubleQuote"] = 34] = "doubleQuote";
-  CharacterCodes[CharacterCodes["minus"] = 45] = "minus";
-  CharacterCodes[CharacterCodes["openBrace"] = 123] = "openBrace";
-  CharacterCodes[CharacterCodes["openBracket"] = 91] = "openBracket";
-  CharacterCodes[CharacterCodes["plus"] = 43] = "plus";
-  CharacterCodes[CharacterCodes["slash"] = 47] = "slash";
-  CharacterCodes[CharacterCodes["formFeed"] = 12] = "formFeed";
-  CharacterCodes[CharacterCodes["tab"] = 9] = "tab";
+(function(CharacterCodes2) {
+  CharacterCodes2[CharacterCodes2["lineFeed"] = 10] = "lineFeed";
+  CharacterCodes2[CharacterCodes2["carriageReturn"] = 13] = "carriageReturn";
+  CharacterCodes2[CharacterCodes2["space"] = 32] = "space";
+  CharacterCodes2[CharacterCodes2["_0"] = 48] = "_0";
+  CharacterCodes2[CharacterCodes2["_1"] = 49] = "_1";
+  CharacterCodes2[CharacterCodes2["_2"] = 50] = "_2";
+  CharacterCodes2[CharacterCodes2["_3"] = 51] = "_3";
+  CharacterCodes2[CharacterCodes2["_4"] = 52] = "_4";
+  CharacterCodes2[CharacterCodes2["_5"] = 53] = "_5";
+  CharacterCodes2[CharacterCodes2["_6"] = 54] = "_6";
+  CharacterCodes2[CharacterCodes2["_7"] = 55] = "_7";
+  CharacterCodes2[CharacterCodes2["_8"] = 56] = "_8";
+  CharacterCodes2[CharacterCodes2["_9"] = 57] = "_9";
+  CharacterCodes2[CharacterCodes2["a"] = 97] = "a";
+  CharacterCodes2[CharacterCodes2["b"] = 98] = "b";
+  CharacterCodes2[CharacterCodes2["c"] = 99] = "c";
+  CharacterCodes2[CharacterCodes2["d"] = 100] = "d";
+  CharacterCodes2[CharacterCodes2["e"] = 101] = "e";
+  CharacterCodes2[CharacterCodes2["f"] = 102] = "f";
+  CharacterCodes2[CharacterCodes2["g"] = 103] = "g";
+  CharacterCodes2[CharacterCodes2["h"] = 104] = "h";
+  CharacterCodes2[CharacterCodes2["i"] = 105] = "i";
+  CharacterCodes2[CharacterCodes2["j"] = 106] = "j";
+  CharacterCodes2[CharacterCodes2["k"] = 107] = "k";
+  CharacterCodes2[CharacterCodes2["l"] = 108] = "l";
+  CharacterCodes2[CharacterCodes2["m"] = 109] = "m";
+  CharacterCodes2[CharacterCodes2["n"] = 110] = "n";
+  CharacterCodes2[CharacterCodes2["o"] = 111] = "o";
+  CharacterCodes2[CharacterCodes2["p"] = 112] = "p";
+  CharacterCodes2[CharacterCodes2["q"] = 113] = "q";
+  CharacterCodes2[CharacterCodes2["r"] = 114] = "r";
+  CharacterCodes2[CharacterCodes2["s"] = 115] = "s";
+  CharacterCodes2[CharacterCodes2["t"] = 116] = "t";
+  CharacterCodes2[CharacterCodes2["u"] = 117] = "u";
+  CharacterCodes2[CharacterCodes2["v"] = 118] = "v";
+  CharacterCodes2[CharacterCodes2["w"] = 119] = "w";
+  CharacterCodes2[CharacterCodes2["x"] = 120] = "x";
+  CharacterCodes2[CharacterCodes2["y"] = 121] = "y";
+  CharacterCodes2[CharacterCodes2["z"] = 122] = "z";
+  CharacterCodes2[CharacterCodes2["A"] = 65] = "A";
+  CharacterCodes2[CharacterCodes2["B"] = 66] = "B";
+  CharacterCodes2[CharacterCodes2["C"] = 67] = "C";
+  CharacterCodes2[CharacterCodes2["D"] = 68] = "D";
+  CharacterCodes2[CharacterCodes2["E"] = 69] = "E";
+  CharacterCodes2[CharacterCodes2["F"] = 70] = "F";
+  CharacterCodes2[CharacterCodes2["G"] = 71] = "G";
+  CharacterCodes2[CharacterCodes2["H"] = 72] = "H";
+  CharacterCodes2[CharacterCodes2["I"] = 73] = "I";
+  CharacterCodes2[CharacterCodes2["J"] = 74] = "J";
+  CharacterCodes2[CharacterCodes2["K"] = 75] = "K";
+  CharacterCodes2[CharacterCodes2["L"] = 76] = "L";
+  CharacterCodes2[CharacterCodes2["M"] = 77] = "M";
+  CharacterCodes2[CharacterCodes2["N"] = 78] = "N";
+  CharacterCodes2[CharacterCodes2["O"] = 79] = "O";
+  CharacterCodes2[CharacterCodes2["P"] = 80] = "P";
+  CharacterCodes2[CharacterCodes2["Q"] = 81] = "Q";
+  CharacterCodes2[CharacterCodes2["R"] = 82] = "R";
+  CharacterCodes2[CharacterCodes2["S"] = 83] = "S";
+  CharacterCodes2[CharacterCodes2["T"] = 84] = "T";
+  CharacterCodes2[CharacterCodes2["U"] = 85] = "U";
+  CharacterCodes2[CharacterCodes2["V"] = 86] = "V";
+  CharacterCodes2[CharacterCodes2["W"] = 87] = "W";
+  CharacterCodes2[CharacterCodes2["X"] = 88] = "X";
+  CharacterCodes2[CharacterCodes2["Y"] = 89] = "Y";
+  CharacterCodes2[CharacterCodes2["Z"] = 90] = "Z";
+  CharacterCodes2[CharacterCodes2["asterisk"] = 42] = "asterisk";
+  CharacterCodes2[CharacterCodes2["backslash"] = 92] = "backslash";
+  CharacterCodes2[CharacterCodes2["closeBrace"] = 125] = "closeBrace";
+  CharacterCodes2[CharacterCodes2["closeBracket"] = 93] = "closeBracket";
+  CharacterCodes2[CharacterCodes2["colon"] = 58] = "colon";
+  CharacterCodes2[CharacterCodes2["comma"] = 44] = "comma";
+  CharacterCodes2[CharacterCodes2["dot"] = 46] = "dot";
+  CharacterCodes2[CharacterCodes2["doubleQuote"] = 34] = "doubleQuote";
+  CharacterCodes2[CharacterCodes2["minus"] = 45] = "minus";
+  CharacterCodes2[CharacterCodes2["openBrace"] = 123] = "openBrace";
+  CharacterCodes2[CharacterCodes2["openBracket"] = 91] = "openBracket";
+  CharacterCodes2[CharacterCodes2["plus"] = 43] = "plus";
+  CharacterCodes2[CharacterCodes2["slash"] = 47] = "slash";
+  CharacterCodes2[CharacterCodes2["formFeed"] = 12] = "formFeed";
+  CharacterCodes2[CharacterCodes2["tab"] = 9] = "tab";
 })(CharacterCodes || (CharacterCodes = {}));
 
 // node_modules/jsonc-parser/lib/esm/impl/string-intern.js
@@ -1113,9 +1262,9 @@ function format(documentText, range, options) {
     return token;
   }
   const editOperations = [];
-  function addEdit(text, startOffset, endOffset) {
-    if (!hasError && (!range || startOffset < rangeEnd && endOffset > rangeStart) && documentText.substring(startOffset, endOffset) !== text) {
-      editOperations.push({ offset: startOffset, length: endOffset - startOffset, content: text });
+  function addEdit(text2, startOffset, endOffset) {
+    if (!hasError && (!range || startOffset < rangeEnd && endOffset > rangeStart) && documentText.substring(startOffset, endOffset) !== text2) {
+      editOperations.push({ offset: startOffset, length: endOffset - startOffset, content: text2 });
     }
   }
   let firstToken = scanNext();
@@ -1237,9 +1386,9 @@ function format(documentText, range, options) {
   }
   return editOperations;
 }
-function repeat(s, count) {
+function repeat(s, count2) {
   let result = "";
-  for (let i = 0;i < count; i++) {
+  for (let i = 0;i < count2; i++) {
     result += s;
   }
   return result;
@@ -1261,11 +1410,11 @@ function computeIndentLevel(content, options) {
   }
   return Math.floor(nChars / tabSize);
 }
-function getEOL(options, text) {
-  for (let i = 0;i < text.length; i++) {
-    const ch = text.charAt(i);
+function getEOL(options, text2) {
+  for (let i = 0;i < text2.length; i++) {
+    const ch = text2.charAt(i);
     if (ch === "\r") {
-      if (i + 1 < text.length && text.charAt(i + 1) === `
+      if (i + 1 < text2.length && text2.charAt(i + 1) === `
 `) {
         return `\r
 `;
@@ -1280,19 +1429,19 @@ function getEOL(options, text) {
   return options && options.eol || `
 `;
 }
-function isEOL(text, offset) {
+function isEOL(text2, offset) {
   return `\r
-`.indexOf(text.charAt(offset)) !== -1;
+`.indexOf(text2.charAt(offset)) !== -1;
 }
 
 // node_modules/jsonc-parser/lib/esm/impl/parser.js
 var ParseOptions;
-(function(ParseOptions) {
-  ParseOptions.DEFAULT = {
+(function(ParseOptions2) {
+  ParseOptions2.DEFAULT = {
     allowTrailingComma: false
   };
 })(ParseOptions || (ParseOptions = {}));
-function parse(text, errors = [], options = ParseOptions.DEFAULT) {
+function parse(text2, errors = [], options = ParseOptions.DEFAULT) {
   let currentProperty = null;
   let currentParent = [];
   const previousParents = [];
@@ -1332,10 +1481,10 @@ function parse(text, errors = [], options = ParseOptions.DEFAULT) {
       errors.push({ error, offset, length });
     }
   };
-  visit(text, visitor, options);
+  visit(text2, visitor, options);
   return currentParent[0];
 }
-function parseTree(text, errors = [], options = ParseOptions.DEFAULT) {
+function parseTree(text2, errors = [], options = ParseOptions.DEFAULT) {
   let currentParent = { type: "array", offset: -1, length: -1, children: [], parent: undefined };
   function ensurePropertyComplete(endOffset) {
     if (currentParent.type === "property") {
@@ -1386,7 +1535,7 @@ function parseTree(text, errors = [], options = ParseOptions.DEFAULT) {
       errors.push({ error, offset, length });
     }
   };
-  visit(text, visitor, options);
+  visit(text2, visitor, options);
   const result = currentParent.children[0];
   if (result) {
     delete result.parent;
@@ -1446,8 +1595,8 @@ function getNodeValue(node) {
       return;
   }
 }
-function visit(text, visitor, options = ParseOptions.DEFAULT) {
-  const _scanner = createScanner(text, false);
+function visit(text2, visitor, options = ParseOptions.DEFAULT) {
+  const _scanner = createScanner(text2, false);
   const _jsonPath = [];
   let suppressedCallbacks = 0;
   function toNoArgVisit(visitFunction) {
@@ -1720,10 +1869,10 @@ function getNodeType(value) {
 }
 
 // node_modules/jsonc-parser/lib/esm/impl/edit.js
-function setProperty(text, originalPath, value, options) {
+function setProperty(text2, originalPath, value, options) {
   const path = originalPath.slice();
   const errors = [];
-  const root = parseTree(text, errors);
+  const root = parseTree(text2, errors);
   let parent = undefined;
   let lastSegment = undefined;
   while (path.length > 0) {
@@ -1743,7 +1892,7 @@ function setProperty(text, originalPath, value, options) {
     if (value === undefined) {
       throw new Error("Can not delete in empty document");
     }
-    return withFormatting(text, { offset: root ? root.offset : 0, length: root ? root.length : 0, content: JSON.stringify(value) }, options);
+    return withFormatting(text2, { offset: root ? root.offset : 0, length: root ? root.length : 0, content: JSON.stringify(value) }, options);
   } else if (parent.type === "object" && typeof lastSegment === "string" && Array.isArray(parent.children)) {
     const existing = findNodeAtLocation(parent, [lastSegment]);
     if (existing !== undefined) {
@@ -1764,9 +1913,9 @@ function setProperty(text, originalPath, value, options) {
             removeEnd = next.offset;
           }
         }
-        return withFormatting(text, { offset: removeBegin, length: removeEnd - removeBegin, content: "" }, options);
+        return withFormatting(text2, { offset: removeBegin, length: removeEnd - removeBegin, content: "" }, options);
       } else {
-        return withFormatting(text, { offset: existing.offset, length: existing.length, content: JSON.stringify(value) }, options);
+        return withFormatting(text2, { offset: existing.offset, length: existing.length, content: JSON.stringify(value) }, options);
       }
     } else {
       if (value === undefined) {
@@ -1783,7 +1932,7 @@ function setProperty(text, originalPath, value, options) {
       } else {
         edit = { offset: parent.offset + 1, length: 0, content: newProperty + "," };
       }
-      return withFormatting(text, edit, options);
+      return withFormatting(text2, edit, options);
     }
   } else if (parent.type === "array" && typeof lastSegment === "number" && Array.isArray(parent.children)) {
     const insertIndex = lastSegment;
@@ -1796,7 +1945,7 @@ function setProperty(text, originalPath, value, options) {
         const previous = parent.children[parent.children.length - 1];
         edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
       }
-      return withFormatting(text, edit, options);
+      return withFormatting(text2, edit, options);
     } else if (value === undefined && parent.children.length >= 0) {
       const removalIndex = lastSegment;
       const toRemove = parent.children[removalIndex];
@@ -1811,7 +1960,7 @@ function setProperty(text, originalPath, value, options) {
       } else {
         edit = { offset: toRemove.offset, length: parent.children[removalIndex + 1].offset - toRemove.offset, content: "" };
       }
-      return withFormatting(text, edit, options);
+      return withFormatting(text2, edit, options);
     } else if (value !== undefined) {
       let edit;
       const newProperty = `${JSON.stringify(value)}`;
@@ -1825,7 +1974,7 @@ function setProperty(text, originalPath, value, options) {
         const previous = parent.children[index - 1];
         edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
       }
-      return withFormatting(text, edit, options);
+      return withFormatting(text2, edit, options);
     } else {
       throw new Error(`Can not ${value === undefined ? "remove" : options.isArrayInsertion ? "insert" : "modify"} Array index ${insertIndex} as length is not sufficient`);
     }
@@ -1833,11 +1982,11 @@ function setProperty(text, originalPath, value, options) {
     throw new Error(`Can not add ${typeof lastSegment !== "number" ? "index" : "property"} to parent of type ${parent.type}`);
   }
 }
-function withFormatting(text, edit, options) {
+function withFormatting(text2, edit, options) {
   if (!options.formattingOptions) {
     return [edit];
   }
-  let newText = applyEdit(text, edit);
+  let newText = applyEdit(text2, edit);
   let begin = edit.offset;
   let end = edit.offset + edit.content.length;
   if (edit.length === 0 || edit.content.length === 0) {
@@ -1850,72 +1999,72 @@ function withFormatting(text, edit, options) {
   }
   const edits = format(newText, { offset: begin, length: end - begin }, { ...options.formattingOptions, keepLines: false });
   for (let i = edits.length - 1;i >= 0; i--) {
-    const edit = edits[i];
-    newText = applyEdit(newText, edit);
-    begin = Math.min(begin, edit.offset);
-    end = Math.max(end, edit.offset + edit.length);
-    end += edit.content.length - edit.length;
+    const edit2 = edits[i];
+    newText = applyEdit(newText, edit2);
+    begin = Math.min(begin, edit2.offset);
+    end = Math.max(end, edit2.offset + edit2.length);
+    end += edit2.content.length - edit2.length;
   }
-  const editLength = text.length - (newText.length - end) - begin;
+  const editLength = text2.length - (newText.length - end) - begin;
   return [{ offset: begin, length: editLength, content: newText.substring(begin, end) }];
 }
-function applyEdit(text, edit) {
-  return text.substring(0, edit.offset) + edit.content + text.substring(edit.offset + edit.length);
+function applyEdit(text2, edit) {
+  return text2.substring(0, edit.offset) + edit.content + text2.substring(edit.offset + edit.length);
 }
 
 // node_modules/jsonc-parser/lib/esm/main.js
 var ScanError;
-(function(ScanError) {
-  ScanError[ScanError["None"] = 0] = "None";
-  ScanError[ScanError["UnexpectedEndOfComment"] = 1] = "UnexpectedEndOfComment";
-  ScanError[ScanError["UnexpectedEndOfString"] = 2] = "UnexpectedEndOfString";
-  ScanError[ScanError["UnexpectedEndOfNumber"] = 3] = "UnexpectedEndOfNumber";
-  ScanError[ScanError["InvalidUnicode"] = 4] = "InvalidUnicode";
-  ScanError[ScanError["InvalidEscapeCharacter"] = 5] = "InvalidEscapeCharacter";
-  ScanError[ScanError["InvalidCharacter"] = 6] = "InvalidCharacter";
+(function(ScanError2) {
+  ScanError2[ScanError2["None"] = 0] = "None";
+  ScanError2[ScanError2["UnexpectedEndOfComment"] = 1] = "UnexpectedEndOfComment";
+  ScanError2[ScanError2["UnexpectedEndOfString"] = 2] = "UnexpectedEndOfString";
+  ScanError2[ScanError2["UnexpectedEndOfNumber"] = 3] = "UnexpectedEndOfNumber";
+  ScanError2[ScanError2["InvalidUnicode"] = 4] = "InvalidUnicode";
+  ScanError2[ScanError2["InvalidEscapeCharacter"] = 5] = "InvalidEscapeCharacter";
+  ScanError2[ScanError2["InvalidCharacter"] = 6] = "InvalidCharacter";
 })(ScanError || (ScanError = {}));
 var SyntaxKind;
-(function(SyntaxKind) {
-  SyntaxKind[SyntaxKind["OpenBraceToken"] = 1] = "OpenBraceToken";
-  SyntaxKind[SyntaxKind["CloseBraceToken"] = 2] = "CloseBraceToken";
-  SyntaxKind[SyntaxKind["OpenBracketToken"] = 3] = "OpenBracketToken";
-  SyntaxKind[SyntaxKind["CloseBracketToken"] = 4] = "CloseBracketToken";
-  SyntaxKind[SyntaxKind["CommaToken"] = 5] = "CommaToken";
-  SyntaxKind[SyntaxKind["ColonToken"] = 6] = "ColonToken";
-  SyntaxKind[SyntaxKind["NullKeyword"] = 7] = "NullKeyword";
-  SyntaxKind[SyntaxKind["TrueKeyword"] = 8] = "TrueKeyword";
-  SyntaxKind[SyntaxKind["FalseKeyword"] = 9] = "FalseKeyword";
-  SyntaxKind[SyntaxKind["StringLiteral"] = 10] = "StringLiteral";
-  SyntaxKind[SyntaxKind["NumericLiteral"] = 11] = "NumericLiteral";
-  SyntaxKind[SyntaxKind["LineCommentTrivia"] = 12] = "LineCommentTrivia";
-  SyntaxKind[SyntaxKind["BlockCommentTrivia"] = 13] = "BlockCommentTrivia";
-  SyntaxKind[SyntaxKind["LineBreakTrivia"] = 14] = "LineBreakTrivia";
-  SyntaxKind[SyntaxKind["Trivia"] = 15] = "Trivia";
-  SyntaxKind[SyntaxKind["Unknown"] = 16] = "Unknown";
-  SyntaxKind[SyntaxKind["EOF"] = 17] = "EOF";
+(function(SyntaxKind2) {
+  SyntaxKind2[SyntaxKind2["OpenBraceToken"] = 1] = "OpenBraceToken";
+  SyntaxKind2[SyntaxKind2["CloseBraceToken"] = 2] = "CloseBraceToken";
+  SyntaxKind2[SyntaxKind2["OpenBracketToken"] = 3] = "OpenBracketToken";
+  SyntaxKind2[SyntaxKind2["CloseBracketToken"] = 4] = "CloseBracketToken";
+  SyntaxKind2[SyntaxKind2["CommaToken"] = 5] = "CommaToken";
+  SyntaxKind2[SyntaxKind2["ColonToken"] = 6] = "ColonToken";
+  SyntaxKind2[SyntaxKind2["NullKeyword"] = 7] = "NullKeyword";
+  SyntaxKind2[SyntaxKind2["TrueKeyword"] = 8] = "TrueKeyword";
+  SyntaxKind2[SyntaxKind2["FalseKeyword"] = 9] = "FalseKeyword";
+  SyntaxKind2[SyntaxKind2["StringLiteral"] = 10] = "StringLiteral";
+  SyntaxKind2[SyntaxKind2["NumericLiteral"] = 11] = "NumericLiteral";
+  SyntaxKind2[SyntaxKind2["LineCommentTrivia"] = 12] = "LineCommentTrivia";
+  SyntaxKind2[SyntaxKind2["BlockCommentTrivia"] = 13] = "BlockCommentTrivia";
+  SyntaxKind2[SyntaxKind2["LineBreakTrivia"] = 14] = "LineBreakTrivia";
+  SyntaxKind2[SyntaxKind2["Trivia"] = 15] = "Trivia";
+  SyntaxKind2[SyntaxKind2["Unknown"] = 16] = "Unknown";
+  SyntaxKind2[SyntaxKind2["EOF"] = 17] = "EOF";
 })(SyntaxKind || (SyntaxKind = {}));
 var parse2 = parse;
 var parseTree2 = parseTree;
 var findNodeAtLocation2 = findNodeAtLocation;
 var getNodeValue2 = getNodeValue;
 var ParseErrorCode;
-(function(ParseErrorCode) {
-  ParseErrorCode[ParseErrorCode["InvalidSymbol"] = 1] = "InvalidSymbol";
-  ParseErrorCode[ParseErrorCode["InvalidNumberFormat"] = 2] = "InvalidNumberFormat";
-  ParseErrorCode[ParseErrorCode["PropertyNameExpected"] = 3] = "PropertyNameExpected";
-  ParseErrorCode[ParseErrorCode["ValueExpected"] = 4] = "ValueExpected";
-  ParseErrorCode[ParseErrorCode["ColonExpected"] = 5] = "ColonExpected";
-  ParseErrorCode[ParseErrorCode["CommaExpected"] = 6] = "CommaExpected";
-  ParseErrorCode[ParseErrorCode["CloseBraceExpected"] = 7] = "CloseBraceExpected";
-  ParseErrorCode[ParseErrorCode["CloseBracketExpected"] = 8] = "CloseBracketExpected";
-  ParseErrorCode[ParseErrorCode["EndOfFileExpected"] = 9] = "EndOfFileExpected";
-  ParseErrorCode[ParseErrorCode["InvalidCommentToken"] = 10] = "InvalidCommentToken";
-  ParseErrorCode[ParseErrorCode["UnexpectedEndOfComment"] = 11] = "UnexpectedEndOfComment";
-  ParseErrorCode[ParseErrorCode["UnexpectedEndOfString"] = 12] = "UnexpectedEndOfString";
-  ParseErrorCode[ParseErrorCode["UnexpectedEndOfNumber"] = 13] = "UnexpectedEndOfNumber";
-  ParseErrorCode[ParseErrorCode["InvalidUnicode"] = 14] = "InvalidUnicode";
-  ParseErrorCode[ParseErrorCode["InvalidEscapeCharacter"] = 15] = "InvalidEscapeCharacter";
-  ParseErrorCode[ParseErrorCode["InvalidCharacter"] = 16] = "InvalidCharacter";
+(function(ParseErrorCode2) {
+  ParseErrorCode2[ParseErrorCode2["InvalidSymbol"] = 1] = "InvalidSymbol";
+  ParseErrorCode2[ParseErrorCode2["InvalidNumberFormat"] = 2] = "InvalidNumberFormat";
+  ParseErrorCode2[ParseErrorCode2["PropertyNameExpected"] = 3] = "PropertyNameExpected";
+  ParseErrorCode2[ParseErrorCode2["ValueExpected"] = 4] = "ValueExpected";
+  ParseErrorCode2[ParseErrorCode2["ColonExpected"] = 5] = "ColonExpected";
+  ParseErrorCode2[ParseErrorCode2["CommaExpected"] = 6] = "CommaExpected";
+  ParseErrorCode2[ParseErrorCode2["CloseBraceExpected"] = 7] = "CloseBraceExpected";
+  ParseErrorCode2[ParseErrorCode2["CloseBracketExpected"] = 8] = "CloseBracketExpected";
+  ParseErrorCode2[ParseErrorCode2["EndOfFileExpected"] = 9] = "EndOfFileExpected";
+  ParseErrorCode2[ParseErrorCode2["InvalidCommentToken"] = 10] = "InvalidCommentToken";
+  ParseErrorCode2[ParseErrorCode2["UnexpectedEndOfComment"] = 11] = "UnexpectedEndOfComment";
+  ParseErrorCode2[ParseErrorCode2["UnexpectedEndOfString"] = 12] = "UnexpectedEndOfString";
+  ParseErrorCode2[ParseErrorCode2["UnexpectedEndOfNumber"] = 13] = "UnexpectedEndOfNumber";
+  ParseErrorCode2[ParseErrorCode2["InvalidUnicode"] = 14] = "InvalidUnicode";
+  ParseErrorCode2[ParseErrorCode2["InvalidEscapeCharacter"] = 15] = "InvalidEscapeCharacter";
+  ParseErrorCode2[ParseErrorCode2["InvalidCharacter"] = 16] = "InvalidCharacter";
 })(ParseErrorCode || (ParseErrorCode = {}));
 function printParseErrorCode(code) {
   switch (code) {
@@ -1954,10 +2103,10 @@ function printParseErrorCode(code) {
   }
   return "<unknown ParseErrorCode>";
 }
-function modify(text, path, value, options) {
-  return setProperty(text, path, value, options);
+function modify(text2, path, value, options) {
+  return setProperty(text2, path, value, options);
 }
-function applyEdits(text, edits) {
+function applyEdits(text2, edits) {
   let sortedEdits = edits.slice(0).sort((a, b) => {
     const diff = a.offset - b.offset;
     if (diff === 0) {
@@ -1965,17 +2114,17 @@ function applyEdits(text, edits) {
     }
     return diff;
   });
-  let lastModifiedOffset = text.length;
+  let lastModifiedOffset = text2.length;
   for (let i = sortedEdits.length - 1;i >= 0; i--) {
     let e = sortedEdits[i];
     if (e.offset + e.length <= lastModifiedOffset) {
-      text = applyEdit(text, e);
+      text2 = applyEdit(text2, e);
     } else {
       throw new Error("Overlapping edit");
     }
     lastModifiedOffset = e.offset;
   }
-  return text;
+  return text2;
 }
 
 // src/shared/config-document.ts
@@ -1985,7 +2134,27 @@ var JSONC_PARSE_OPTIONS = {
   allowEmptyContent: false
 };
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var splitLeadingBom = (text) => text.startsWith("\uFEFF") ? { body: text.slice(1), bom: true } : { body: text, bom: false };
+var splitLeadingBom = (text2) => text2.startsWith("\uFEFF") ? { body: text2.slice(1), bom: true } : { body: text2, bom: false };
+var offsetToLineColumn = (body, offset) => {
+  const limit = Math.max(0, Math.min(offset, body.length));
+  let line = 1;
+  let column = 1;
+  for (let i = 0;i < limit; i += 1) {
+    const ch = body.charCodeAt(i);
+    if (ch === 13) {
+      if (i + 1 < limit && body.charCodeAt(i + 1) === 10)
+        i += 1;
+      line += 1;
+      column = 1;
+    } else if (ch === 10) {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column };
+};
 var topLevelPropertyCounts = (root) => {
   const counts = new Map;
   if (root.type !== "object" || !root.children)
@@ -2000,17 +2169,27 @@ var topLevelPropertyCounts = (root) => {
   }
   return counts;
 };
-var inspectConfigDocument = (text) => {
-  const { body } = splitLeadingBom(text);
+var inspectConfigDocument = (text2) => {
+  const { body } = splitLeadingBom(text2);
   const errors = [];
   const tree = parseTree2(body, errors, JSONC_PARSE_OPTIONS);
   if (errors.length > 0) {
-    const codes = [...new Set(errors.map((error) => printParseErrorCode(error.error)))];
-    return { state: "syntax", errors: codes };
+    const details = errors.map((error) => {
+      const { line, column } = offsetToLineColumn(body, error.offset);
+      return {
+        code: printParseErrorCode(error.error),
+        offset: error.offset,
+        length: error.length,
+        line,
+        column
+      };
+    });
+    const codes = [...new Set(details.map((entry) => entry.code))];
+    return { state: "syntax", errors: codes, details };
   }
   if (!tree || tree.type !== "object")
     return { state: "non-object" };
-  const keys = [...topLevelPropertyCounts(tree)].filter(([, count]) => count > 1).map(([key]) => key).sort();
+  const keys = [...topLevelPropertyCounts(tree)].filter(([, count2]) => count2 > 1).map(([key]) => key).sort();
   if (keys.length > 0)
     return { state: "duplicate", keys };
   return { state: "ok", value: getNodeValue2(tree), tree };
@@ -2021,7 +2200,14 @@ var invalidConfig = (issue, message) => ({
     present: true,
     source: "file",
     validity: "invalid",
-    issue: { kind: issue.kind, message },
+    issue: {
+      kind: issue.kind,
+      message,
+      ...issue.code !== undefined ? { code: issue.code } : {},
+      ...issue.params !== undefined ? { params: issue.params } : {},
+      ...issue.line !== undefined ? { line: issue.line } : {},
+      ...issue.column !== undefined ? { column: issue.column } : {}
+    },
     issues: [issue]
   }
 });
@@ -2131,24 +2317,49 @@ var provedLowQuotaThresholds = (property, body) => {
     return null;
   return parseLowQuotaThresholds(materialiseThresholdMap(node));
 };
-var parseConfigText = (text) => {
-  const inspection = inspectConfigDocument(text);
+var parseConfigText = (text2) => {
+  const inspection = inspectConfigDocument(text2);
   if (inspection.state === "syntax") {
+    const first = inspection.details[0];
     const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
     const message = `The config file is not valid JSONC${detail}.`;
-    return invalidConfig({ field: "document", kind: "invalid-json", message }, message);
+    return invalidConfig({
+      field: "document",
+      kind: "invalid-json",
+      code: "config.syntax",
+      ...first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {},
+      message
+    }, message);
   }
   if (inspection.state === "duplicate") {
-    const message = `The config file repeats top-level keys: ${inspection.keys.join(", ")}.`;
-    return invalidConfig({ field: "document", kind: "duplicate-key", message }, message);
+    const keys = inspection.keys.join(", ");
+    const message = `The config file repeats top-level keys: ${keys}.`;
+    return invalidConfig({
+      field: "document",
+      kind: "duplicate-key",
+      code: "config.duplicateKey",
+      params: { keys },
+      message
+    }, message);
   }
   if (inspection.state === "non-object") {
     const message = "The config file must hold a JSON object.";
-    return invalidConfig({ field: "document", kind: "invalid", message }, message);
+    return invalidConfig({
+      field: "document",
+      kind: "invalid",
+      code: "config.notObject",
+      message
+    }, message);
   }
   const parsed = parseConfigObject(inspection.value);
   if (!parsed.ok) {
-    return invalidConfig({ field: parsed.field, kind: "invalid", message: parsed.message }, parsed.message);
+    return invalidConfig({
+      field: parsed.field,
+      kind: "invalid",
+      code: parsed.code,
+      ...parsed.params ? { params: parsed.params } : {},
+      message: parsed.message
+    }, parsed.message);
   }
   const icons = providerIconsFromTree(inspection.tree);
   if (icons !== null)
@@ -2182,8 +2393,8 @@ var allDefaulted = () => ({
   restored: [],
   defaulted: [...RECOVERABLE_FIELDS]
 });
-var recoverConfigValues = (text) => {
-  const { body } = splitLeadingBom(text);
+var recoverConfigValues = (text2) => {
+  const { body } = splitLeadingBom(text2);
   const tree = parseTree2(body, [], JSONC_PARSE_OPTIONS);
   if (!tree || tree.type !== "object")
     return allDefaulted();
@@ -2351,9 +2562,9 @@ var applyCardOrderToTree = (body, bom, tree, order) => {
   const valueNode = findNodeAtLocation2(tree, ["cardOrder"]);
   if (valueNode) {
     const parent = valueNode.parent;
-    const indentText = parent && parent.type === "property" ? propertyIndent(parent) : unit;
-    const next = body.slice(0, valueNode.offset) + arrayText(indentText || unit) + body.slice(valueNode.offset + valueNode.length);
-    return bom ? `\uFEFF${next}` : next;
+    const indentText2 = parent && parent.type === "property" ? propertyIndent(parent) : unit;
+    const next2 = body.slice(0, valueNode.offset) + arrayText(indentText2 || unit) + body.slice(valueNode.offset + valueNode.length);
+    return bom ? `\uFEFF${next2}` : next2;
   }
   const properties = (tree.children ?? []).filter((child) => child.type === "property");
   const last = properties[properties.length - 1];
@@ -2366,9 +2577,9 @@ var applyCardOrderToTree = (body, bom, tree, order) => {
   const next = body.slice(0, anchor) + insertion + tail;
   return bom ? `\uFEFF${next}` : next;
 };
-var setCardOrderText = (text, order, inspection) => {
-  const { body, bom } = splitLeadingBom(text);
-  const checked = inspection ?? inspectConfigDocument(text);
+var setCardOrderText = (text2, order, inspection) => {
+  const { body, bom } = splitLeadingBom(text2);
+  const checked = inspection ?? inspectConfigDocument(text2);
   if (checked.state !== "ok")
     return null;
   return applyCardOrderToTree(body, bom, checked.tree, order);
@@ -2387,92 +2598,115 @@ var findRootProperty = (tree, key) => {
 };
 var validateProviderIconsNode = (node) => {
   if (!node || node.type !== "object" || !node.children) {
-    return { ok: false, message: "providerIcons must be a JSON object." };
+    return { ok: false, code: "config.providerIcons.notObject", message: "providerIcons must be a JSON object." };
   }
   const icons = {};
-  let count = 0;
+  let count2 = 0;
   for (const child of node.children) {
     if (child.type !== "property")
       continue;
     const keyNode = child.children?.[0];
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== "string") {
-      return { ok: false, message: "providerIcons keys must be strings." };
+      return { ok: false, code: "config.providerIcons.keyNotString", message: "providerIcons keys must be strings." };
     }
     const key = keyNode.value;
     if (key.length === 0 || key.length > MAX_PROVIDER_ICON_LENGTH) {
       return {
         ok: false,
+        code: "config.providerIcons.invalidKey",
+        params: { max: MAX_PROVIDER_ICON_LENGTH },
         message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
       };
     }
     if (!valueNode || valueNode.type !== "string" || typeof valueNode.value !== "string" || valueNode.value.length === 0 || valueNode.value.length > MAX_PROVIDER_ICON_LENGTH) {
       return {
         ok: false,
+        code: "config.providerIcons.invalidValue",
+        params: { max: MAX_PROVIDER_ICON_LENGTH },
         message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
       };
     }
     if (!Object.hasOwn(icons, key))
-      count += 1;
+      count2 += 1;
     Object.defineProperty(icons, key, {
       value: valueNode.value,
       enumerable: true,
       writable: true,
       configurable: true
     });
-    if (count > MAX_PROVIDER_ICONS) {
-      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
+    if (count2 > MAX_PROVIDER_ICONS) {
+      return {
+        ok: false,
+        code: "config.providerIcons.tooMany",
+        params: { max: MAX_PROVIDER_ICONS },
+        message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.`
+      };
     }
   }
   return { ok: true, value: icons };
 };
 var validateLowQuotaThresholdsNode = (node) => {
   if (!node || node.type !== "object" || !node.children) {
-    return { ok: false, message: "lowQuotaThresholds must be a JSON object." };
+    return {
+      ok: false,
+      code: "config.lowQuotaThresholds.notObject",
+      message: "lowQuotaThresholds must be a JSON object."
+    };
   }
   const thresholds = {};
-  let count = 0;
+  let count2 = 0;
   for (const child of node.children) {
     if (child.type !== "property")
       continue;
     const keyNode = child.children?.[0];
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== "string") {
-      return { ok: false, message: "lowQuotaThresholds keys must be strings." };
+      return {
+        ok: false,
+        code: "config.lowQuotaThresholds.keyNotString",
+        message: "lowQuotaThresholds keys must be strings."
+      };
     }
     const key = keyNode.value;
     if (key.length === 0 || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
       return {
         ok: false,
+        code: "config.lowQuotaThresholds.invalidKey",
+        params: { max: MAX_LOW_QUOTA_PROVIDER_LENGTH },
         message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`
       };
     }
     if (!valueNode || valueNode.type !== "number" || typeof valueNode.value !== "number" || !Number.isFinite(valueNode.value) || valueNode.value < MIN_LOW_QUOTA_THRESHOLD || valueNode.value > MAX_LOW_QUOTA_THRESHOLD) {
       return {
         ok: false,
+        code: "config.lowQuotaThresholds.invalidValue",
+        params: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD },
         message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
       };
     }
     if (!Object.hasOwn(thresholds, key))
-      count += 1;
+      count2 += 1;
     Object.defineProperty(thresholds, key, {
       value: valueNode.value === 0 ? 0 : valueNode.value,
       enumerable: true,
       writable: true,
       configurable: true
     });
-    if (count > MAX_LOW_QUOTA_THRESHOLDS) {
+    if (count2 > MAX_LOW_QUOTA_THRESHOLDS) {
       return {
         ok: false,
+        code: "config.lowQuotaThresholds.tooMany",
+        params: { max: MAX_LOW_QUOTA_THRESHOLDS },
         message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`
       };
     }
   }
   return { ok: true, value: thresholds };
 };
-var setConfigValuesText = (text, values, inspection) => {
-  const { body, bom } = splitLeadingBom(text);
-  const checked = inspection ?? inspectConfigDocument(text);
+var setConfigValuesText = (text2, values, inspection) => {
+  const { body, bom } = splitLeadingBom(text2);
+  const checked = inspection ?? inspectConfigDocument(text2);
   if (checked.state !== "ok")
     return null;
   const eol = body.includes(`\r
@@ -2506,25 +2740,37 @@ var setConfigValuesText = (text, values, inspection) => {
     return null;
   return applyCardOrderToTree(edited, bom, editedTree, values.cardOrder);
 };
-var readCardOrderLenient = (text) => {
-  const { body } = splitLeadingBom(text);
+var readCardOrderLenient = (text2) => {
+  const { body } = splitLeadingBom(text2);
   const errors = [];
   const value = parse2(body, errors, JSONC_PARSE_OPTIONS);
   if (!isRecord2(value))
     return [];
   return parseCardOrder(Object.hasOwn(value, "cardOrder") ? value.cardOrder : undefined);
 };
-var validateRawConfigDocument = (text, defaultBaseUrl) => {
-  const inspection = inspectConfigDocument(text);
+var validateRawConfigDocument = (text2, defaultBaseUrl) => {
+  const inspection = inspectConfigDocument(text2);
   if (inspection.state === "syntax") {
+    const first = inspection.details[0];
     const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
-    return { ok: false, message: `The config file is not valid JSONC${detail}.` };
+    return {
+      ok: false,
+      code: "config.syntax",
+      ...first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {},
+      message: `The config file is not valid JSONC${detail}.`
+    };
   }
   if (inspection.state === "duplicate") {
-    return { ok: false, message: `The config file repeats top-level keys: ${inspection.keys.join(", ")}.` };
+    const keys = inspection.keys.join(", ");
+    return {
+      ok: false,
+      code: "config.duplicateKey",
+      params: { keys },
+      message: `The config file repeats top-level keys: ${keys}.`
+    };
   }
   if (inspection.state === "non-object") {
-    return { ok: false, message: "The config file must hold a JSON object." };
+    return { ok: false, code: "config.notObject", message: "The config file must hold a JSON object." };
   }
   const raw = inspection.value;
   const ownOrDefault = (key, fallback) => Object.hasOwn(raw, key) ? raw[key] : fallback;
@@ -2539,27 +2785,45 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
     providerIcons: ownOrDefault("providerIcons", {}),
     lowQuotaThresholds: ownOrDefault("lowQuotaThresholds", {})
   });
-  if (!validated.ok)
-    return { ok: false, message: validated.message };
+  if (!validated.ok) {
+    return {
+      ok: false,
+      code: validated.code,
+      ...validated.params ? { params: validated.params } : {},
+      message: validated.message
+    };
+  }
   let providerIcons = validated.value.providerIcons;
   const property = findRootProperty(inspection.tree, "providerIcons");
   if (property) {
     const strict = validateProviderIconsNode(property.children?.[1]);
-    if (!strict.ok)
-      return { ok: false, message: strict.message };
+    if (!strict.ok) {
+      return {
+        ok: false,
+        code: strict.code,
+        ...strict.params ? { params: strict.params } : {},
+        message: strict.message
+      };
+    }
     providerIcons = strict.value;
   }
   let lowQuotaThresholds = validated.value.lowQuotaThresholds;
   const thresholdProperty = findRootProperty(inspection.tree, "lowQuotaThresholds");
   if (thresholdProperty) {
     const strict = validateLowQuotaThresholdsNode(thresholdProperty.children?.[1]);
-    if (!strict.ok)
-      return { ok: false, message: strict.message };
+    if (!strict.ok) {
+      return {
+        ok: false,
+        code: strict.code,
+        ...strict.params ? { params: strict.params } : {},
+        message: strict.message
+      };
+    }
     lowQuotaThresholds = strict.value;
   }
   return { ok: true, values: { ...validated.value, providerIcons, lowQuotaThresholds } };
 };
-var validateRawConfigText = (text) => validateRawConfigDocument(text, DEFAULT_BASE_URL);
+var validateRawConfigText = (text2) => validateRawConfigDocument(text2, DEFAULT_BASE_URL);
 
 // src/service/config.ts
 import { lstat, readFile, stat } from "node:fs/promises";
@@ -2597,12 +2861,12 @@ var modeOf = async (path) => {
     return 384;
   }
 };
-var unreadable = (present, message) => ({
+var unreadable = (present, message, code, params) => ({
   ...fallbackConfig(),
   present,
   validity: "unreadable",
-  issue: { kind: "unreadable", message },
-  issues: [{ field: "document", kind: "unreadable", message }]
+  issue: { kind: "unreadable", code, ...params ? { params } : {}, message },
+  issues: [{ field: "document", kind: "unreadable", code, ...params ? { params } : {}, message }]
 });
 var MAX_CONFIG_CACHE_ENTRIES = 64;
 var configCache = new Map;
@@ -2626,14 +2890,14 @@ var readConfig = async (path) => {
       return { config: fallbackConfig(), path };
     }
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`),
+      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
       path
     };
   }
   if (!info.isFile()) {
     configCache.delete(path);
     return {
-      config: unreadable(false, "The config path is not a regular file."),
+      config: unreadable(false, "The config path is not a regular file.", "config.fileNotRegular"),
       path
     };
   }
@@ -2643,18 +2907,18 @@ var readConfig = async (path) => {
     configCache.set(path, cached);
     return { config: cached.config, path };
   }
-  let text;
+  let text2;
   try {
-    text = await readFile(path, "utf8");
+    text2 = await readFile(path, "utf8");
   } catch (error) {
     configCache.delete(path);
     const code = error.code ?? null;
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`),
+      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
       path
     };
   }
-  const config = parseConfigText(text).config;
+  const config = parseConfigText(text2).config;
   setCachedConfig(path, {
     mtimeMs: info.mtimeMs,
     ctimeMs: info.ctimeMs,
@@ -2737,9 +3001,9 @@ var renderConfigTemplate = (order = [], values = TEMPLATE_DEFAULTS) => {
 var API_KEY_GAP = `(?:[ \\t\\r\\n]+|\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)*`;
 var DOUBLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|(?=\\r|\\n|$))`, "g");
 var SINGLE_QUOTED_API_KEY = new RegExp(`(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})'(?:[^'\\\\\\r\\n]|\\\\.)*(?:'|(?=\\r|\\n|$))`, "g");
-var redactApiKeysInText = (text) => text.replace(DOUBLE_QUOTED_API_KEY, '$1"[REDACTED]"').replace(SINGLE_QUOTED_API_KEY, "$1'[REDACTED]'");
-var commentPreviousText = (text) => {
-  const lines = text.split(/\r\n|\n|\r/);
+var redactApiKeysInText = (text2) => text2.replace(DOUBLE_QUOTED_API_KEY, '$1"[REDACTED]"').replace(SINGLE_QUOTED_API_KEY, "$1'[REDACTED]'");
+var commentPreviousText = (text2) => {
+  const lines = text2.split(/\r\n|\n|\r/);
   if (lines.length > 1 && lines[lines.length - 1] === "")
     lines.pop();
   return lines.map((line) => line === "" ? "//" : `// ${line}`).join(`
@@ -2782,12 +3046,12 @@ class ConfigWriteError extends Error {
 }
 var isCode = (error, code) => error.code === code;
 var tempName = (path) => `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-var revisionOf = (text) => createHash("sha256").update(text, "utf8").digest("hex");
-var writeAtomic = async (path, text, mode, options) => {
+var revisionOf = (text2) => createHash("sha256").update(text2, "utf8").digest("hex");
+var writeAtomic = async (path, text2, mode, options) => {
   await mkdir(dirname(path), { recursive: true });
   const temp = tempName(path);
   try {
-    await writeFile(temp, text, { encoding: "utf8", mode });
+    await writeFile(temp, text2, { encoding: "utf8", mode });
     await chmod(temp, mode).catch(() => {
       return;
     });
@@ -2802,7 +3066,7 @@ var writeAtomic = async (path, text, mode, options) => {
         try {
           handle = await open(path, "wx", mode);
           createdHere = true;
-          await handle.writeFile(text, "utf8");
+          await handle.writeFile(text2, "utf8");
           await handle.sync();
         } catch (fallbackError) {
           if (createdHere)
@@ -2969,19 +3233,19 @@ var saveFormOnce = async (path, values, options) => {
   await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
   return { recovery: recoveryReport(at, recovered) };
 };
-var saveRawOnce = async (path, text, options) => {
+var saveRawOnce = async (path, text2, options) => {
   const existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
   if (existing.kind === "missing") {
-    await writeAtomic(path, text, 384, { exclusive: true });
+    await writeAtomic(path, text2, 384, { exclusive: true });
     return { recovery: null };
   }
   const mode = await modeOf(path);
   await options?.hooks?.beforePublish?.(path);
-  await writeAtomic(path, text, mode, { exclusive: false, expectedText: existing.text });
+  await writeAtomic(path, text2, mode, { exclusive: false, expectedText: existing.text });
   return { recovery: null };
 };
 var saveConfigForm = (path, values, options) => serialized(() => saveFormOnce(path, values, options));
-var saveConfigRaw = (path, text, options) => serialized(() => saveRawOnce(path, text, options));
+var saveConfigRaw = (path, text2, options) => serialized(() => saveRawOnce(path, text2, options));
 
 // src/service/upstream.ts
 var DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -3014,16 +3278,16 @@ var parseContentLength = (header) => {
 };
 var readBoundedText = async (response, maxBytes) => {
   if (response.body === null) {
-    const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    const text3 = await response.text();
+    if (Buffer.byteLength(text3, "utf8") > maxBytes) {
       return { ok: false, kind: "too-large" };
     }
-    return { ok: true, text };
+    return { ok: true, text: text3 };
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let totalBytes = 0;
-  let text = "";
+  let text2 = "";
   try {
     for (;; ) {
       const { done, value } = await reader.read();
@@ -3038,10 +3302,10 @@ var readBoundedText = async (response, maxBytes) => {
         });
         return { ok: false, kind: "too-large" };
       }
-      text += decoder.decode(value, { stream: true });
+      text2 += decoder.decode(value, { stream: true });
     }
-    text += decoder.decode();
-    return { ok: true, text };
+    text2 += decoder.decode();
+    return { ok: true, text: text2 };
   } catch (error) {
     await reader.cancel().catch(() => {
       return;
@@ -3227,10 +3491,10 @@ var parseOrderArray = (raw, allowEmpty) => {
   }
   return order;
 };
-var parseOrderBody = (text) => {
+var parseOrderBody = (text2) => {
   let value;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(text2);
   } catch {
     return null;
   }
@@ -3238,12 +3502,12 @@ var parseOrderBody = (text) => {
     return null;
   return parseOrderArray(value.order, false);
 };
-var parseCreateBody = (text) => {
-  if (text.trim() === "")
+var parseCreateBody = (text2) => {
+  if (text2.trim() === "")
     return [];
   let value;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(text2);
   } catch {
     return null;
   }
@@ -3306,10 +3570,10 @@ var createService = (options) => {
     fetchImpl,
     ...maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }
   });
-  const upstreamError = (failure, endpoint) => ({
-    kind: failure.kind,
-    message: failure.message,
-    ...failure.status === undefined ? {} : { status: failure.status },
+  const upstreamError = (failure2, endpoint) => ({
+    kind: failure2.kind,
+    message: failure2.message,
+    ...failure2.status === undefined ? {} : { status: failure2.status },
     endpoint
   });
   const buildConfigReport = (config, path) => {
@@ -3511,7 +3775,7 @@ var createService = (options) => {
           };
         }
         const resolved = resolveKey(config);
-        const report = {
+        const report2 = {
           configPath,
           present: true,
           validity: config.validity,
@@ -3525,12 +3789,12 @@ var createService = (options) => {
           apiKeyEnvPresent: resolved.envPresent,
           values
         };
-        writeJson(response, 200, report);
+        writeJson(response, 200, report2);
         return;
       }
       const defaults = { ...TEMPLATE_DEFAULTS, cardOrder: [] };
       if (file.kind === "missing") {
-        const report = {
+        const report2 = {
           configPath,
           present: false,
           validity: "missing",
@@ -3544,16 +3808,28 @@ var createService = (options) => {
           apiKeyEnvPresent: false,
           values: defaults
         };
-        writeJson(response, 200, report);
+        writeJson(response, 200, report2);
         return;
       }
-      const message = file.kind === "not-regular" ? "The config path is not a regular file." : `The config file could not be read (${file.code ?? "unknown error"}).`;
+      const isNotRegular = file.kind === "not-regular";
+      const errorCode = isNotRegular ? null : file.code;
+      const issueCode = isNotRegular ? "config.fileNotRegular" : errorCode ? "config.fileUnreadableCode" : "config.fileUnreadable";
+      const issueParams = errorCode ? { errorCode } : undefined;
+      const message = isNotRegular ? "The config path is not a regular file." : `The config file could not be read (${errorCode ?? "unknown error"}).`;
       const report = {
         configPath,
         present: false,
         validity: "unreadable",
-        issue: { kind: "unreadable", message },
-        issues: [{ field: "document", kind: "unreadable", message }],
+        issue: { kind: "unreadable", code: issueCode, ...issueParams ? { params: issueParams } : {}, message },
+        issues: [
+          {
+            field: "document",
+            kind: "unreadable",
+            code: issueCode,
+            ...issueParams ? { params: issueParams } : {},
+            message
+          }
+        ],
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,
@@ -3631,15 +3907,15 @@ var createService = (options) => {
       return;
     }
     if (pathname === "/config/create") {
-      const order = parseCreateBody(body.text);
-      if (order === null) {
+      const order2 = parseCreateBody(body.text);
+      if (order2 === null) {
         fail(response, "bad-request", {
           message: `order, when present, must be an array of 0 to ${MAX_CARD_ORDER} strings, each 1 to ${MAX_CARD_ORDER_KEY} characters.`
         });
         return;
       }
       try {
-        const created = await createConfigFile(configPath, order);
+        const created = await createConfigFile(configPath, order2);
         writeJson(response, 200, { ok: true, created: created.created, present: created.present });
       } catch (error) {
         failWrite(response, error);
@@ -3695,7 +3971,7 @@ var createService = (options) => {
       }
       const resolved = resolveKey({ apiKey, apiKeyEnv });
       if (resolved.envMissing && resolved.apiKey === null) {
-        const report = {
+        const report2 = {
           ok: false,
           status: "env-missing",
           endpoint: baseUrl,
@@ -3704,13 +3980,13 @@ var createService = (options) => {
           envMissing: true,
           message: `Environment variable ${resolved.envName} is not set or is empty.`
         };
-        writeJson(response, 200, report);
+        writeJson(response, 200, report2);
         return;
       }
       const answer = await callUpstream(baseUrl, resolved.apiKey, "/v1/magpie/usage", { period: "today" });
       if (!answer.ok) {
         const status = answer.error.kind === "upstream-unauthorized" || answer.error.kind === "upstream-forbidden" ? "auth-failed" : answer.error.kind === "upstream-timeout" ? "timeout" : answer.error.kind === "upstream-network" ? "unreachable" : "upstream-error";
-        const report = {
+        const report2 = {
           ok: false,
           status,
           endpoint: baseUrl,
@@ -3721,12 +3997,12 @@ var createService = (options) => {
           errorKind: answer.error.kind,
           message: answer.error.message
         };
-        writeJson(response, 200, report);
+        writeJson(response, 200, report2);
         return;
       }
       const decoded = decodeUsage(answer.value);
       if (!decoded.ok) {
-        const report = {
+        const report2 = {
           ok: false,
           status: "upstream-error",
           endpoint: baseUrl,
@@ -3736,7 +4012,7 @@ var createService = (options) => {
           errorKind: "upstream-schema",
           message: decoded.message
         };
-        writeJson(response, 200, report);
+        writeJson(response, 200, report2);
         return;
       }
       const report = {

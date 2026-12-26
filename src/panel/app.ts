@@ -38,6 +38,8 @@ import {
   parseFontScaleValue,
   parseRefreshSecondsValue,
   validateConfigSettingsValues,
+  type ConfigErrorCode,
+  type ConfigErrorParams,
   type ConfigRawReport,
   type ConfigReport,
   type ConfigSettingsValues,
@@ -369,10 +371,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   let activeFontScale = DEFAULT_FONT_SCALE;
 
-  type InitMessage = { key: string; vars?: MessageVars };
+  type InitMessage = { key: string; vars?: MessageVars; messageKey?: string };
   type InitState = 'idle' | 'running' | 'done' | 'failed';
   let initState: InitState = 'idle';
   let initMessage: InitMessage | null = null;
+
+  class StorageUnavailableError extends Error {
+    constructor() {
+      super('Extension storage is unavailable.');
+    }
+  }
 
   /** Version-prefixed, instance-scoped marker; one of the two host-storage keys. */
   const INIT_MARKER_KEY = 'openchamber-magpie-usage:v1:config-initialized';
@@ -565,6 +573,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   /* -------------------------------------------------------------------------- */
 
   const describeHostError = (error: unknown): string => {
+    if (error instanceof StorageUnavailableError) {
+      return t('error.host.storageUnavailable');
+    }
     if (!(error instanceof HostRequestError)) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -583,6 +594,91 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       default:
         return t('error.host.generic', { code: error.code });
     }
+  };
+
+  const JSONC_SYNTAX_REASON_KEYS: Readonly<Record<string, string>> = {
+    InvalidSymbol: 'config.error.syntaxReason.InvalidSymbol',
+    InvalidNumberFormat: 'config.error.syntaxReason.InvalidNumberFormat',
+    PropertyNameExpected: 'config.error.syntaxReason.PropertyNameExpected',
+    ValueExpected: 'config.error.syntaxReason.ValueExpected',
+    ColonExpected: 'config.error.syntaxReason.ColonExpected',
+    CommaExpected: 'config.error.syntaxReason.CommaExpected',
+    CloseBraceExpected: 'config.error.syntaxReason.CloseBraceExpected',
+    CloseBracketExpected: 'config.error.syntaxReason.CloseBracketExpected',
+    EndOfFileExpected: 'config.error.syntaxReason.EndOfFileExpected',
+    InvalidCommentToken: 'config.error.syntaxReason.InvalidCommentToken',
+    UnexpectedEndOfComment: 'config.error.syntaxReason.UnexpectedEndOfComment',
+    UnexpectedEndOfString: 'config.error.syntaxReason.UnexpectedEndOfString',
+    UnexpectedEndOfNumber: 'config.error.syntaxReason.UnexpectedEndOfNumber',
+    InvalidUnicode: 'config.error.syntaxReason.InvalidUnicode',
+    InvalidEscapeCharacter: 'config.error.syntaxReason.InvalidEscapeCharacter',
+    InvalidCharacter: 'config.error.syntaxReason.InvalidCharacter',
+  };
+
+  const CONFIG_ERROR_KEYS: Readonly<Record<Exclude<ConfigErrorCode, 'config.syntax'>, string>> = {
+    'config.duplicateKey': 'config.error.duplicateKey',
+    'config.notObject': 'config.error.notObject',
+    'config.fileNotRegular': 'config.error.fileNotRegular',
+    'config.fileUnreadable': 'config.error.fileUnreadable',
+    'config.fileUnreadableCode': 'config.error.fileUnreadableCode',
+    'config.baseUrl.notString': 'config.error.baseUrl.notString',
+    'config.baseUrl.empty': 'config.error.baseUrl.empty',
+    'config.baseUrl.notAbsolute': 'config.error.baseUrl.notAbsolute',
+    'config.baseUrl.invalidProtocol': 'config.error.baseUrl.invalidProtocol',
+    'config.baseUrl.hasCredentials': 'config.error.baseUrl.hasCredentials',
+    'config.baseUrl.hasQueryOrFragment': 'config.error.baseUrl.hasQueryOrFragment',
+    'config.baseUrl.noHost': 'config.error.baseUrl.noHost',
+    'config.baseUrl.httpsRequired': 'config.error.baseUrl.httpsRequired',
+    'config.apiKey.notString': 'config.error.apiKey.notString',
+    'config.apiKey.empty': 'config.error.apiKey.empty',
+    'config.apiKey.tooLong': 'config.error.apiKey.tooLong',
+    'config.apiKey.invalidChars': 'config.error.apiKey.invalidChars',
+    'config.apiKeyEnv.notString': 'config.error.apiKeyEnv.notString',
+    'config.apiKeyEnv.empty': 'config.error.apiKeyEnv.empty',
+    'config.apiKeyEnv.tooLong': 'config.error.apiKeyEnv.tooLong',
+    'config.apiKeyEnv.invalidName': 'config.error.apiKeyEnv.invalidName',
+    'config.refreshSeconds.notInteger': 'config.error.refreshSeconds.notInteger',
+    'config.refreshSeconds.outOfRange': 'config.error.refreshSeconds.outOfRange',
+    'config.fontScale.outOfRange': 'config.error.fontScale.outOfRange',
+    'config.language.invalid': 'config.error.language.invalid',
+    'config.cardOrder.notArray': 'config.error.cardOrder.notArray',
+    'config.cardOrder.tooMany': 'config.error.cardOrder.tooMany',
+    'config.cardOrder.invalidEntry': 'config.error.cardOrder.invalidEntry',
+    'config.cardOrder.droppedEntries': 'config.error.cardOrder.droppedEntries',
+    'config.providerIcons.notObject': 'config.error.providerIcons.notObject',
+    'config.providerIcons.tooMany': 'config.error.providerIcons.tooMany',
+    'config.providerIcons.keyNotString': 'config.error.providerIcons.keyNotString',
+    'config.providerIcons.invalidKey': 'config.error.providerIcons.invalidKey',
+    'config.providerIcons.invalidValue': 'config.error.providerIcons.invalidValue',
+    'config.lowQuotaThresholds.notObject': 'config.error.lowQuotaThresholds.notObject',
+    'config.lowQuotaThresholds.tooMany': 'config.error.lowQuotaThresholds.tooMany',
+    'config.lowQuotaThresholds.keyNotString': 'config.error.lowQuotaThresholds.keyNotString',
+    'config.lowQuotaThresholds.invalidKey': 'config.error.lowQuotaThresholds.invalidKey',
+    'config.lowQuotaThresholds.invalidValue': 'config.error.lowQuotaThresholds.invalidValue',
+  };
+
+  type LocalizableConfigError = {
+    code?: ConfigErrorCode;
+    params?: ConfigErrorParams;
+    line?: number;
+    column?: number;
+    message: string;
+  };
+
+  const formatConfigError = (issue: LocalizableConfigError): string => {
+    if (!issue.code) return issue.message;
+    if (issue.code === 'config.syntax') {
+      const rawReason = typeof issue.params?.syntaxError === 'string' ? issue.params.syntaxError : '';
+      const reasonKey = JSONC_SYNTAX_REASON_KEYS[rawReason] ?? 'config.error.syntaxReason.unknown';
+      const reason = t(reasonKey);
+      if (typeof issue.line === 'number' && typeof issue.column === 'number') {
+        return t('config.error.syntaxAt', { line: issue.line, column: issue.column, reason });
+      }
+      return t('config.error.syntax', { reason });
+    }
+    const key = CONFIG_ERROR_KEYS[issue.code];
+    if (!key) return issue.message;
+    return t(key, issue.params);
   };
 
   /** The service's error vocabulary, in the panel's active language. */
@@ -893,7 +989,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     };
 
     try {
-      if (!host.storage) throw new Error('Extension storage is unavailable.');
+      if (!host.storage) throw new StorageUnavailableError();
       const marker = await host.storage.get(INIT_MARKER_KEY, STORAGE_OPTIONS);
       if (disposed) return;
       if (!snapshotIsCurrent()) {
@@ -907,17 +1003,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       }
     } catch (error) {
       initState = 'failed';
-      initMessage = {
-        key: 'config.init.markerFailed',
-        vars: { message: describeHostError(error) },
-      };
+      initMessage =
+        error instanceof StorageUnavailableError
+          ? { key: 'config.init.markerFailed', messageKey: 'error.host.storageUnavailable' }
+          : { key: 'config.init.markerFailed', vars: { message: describeHostError(error) } };
       renderConfig();
       return;
     }
 
     if (config.present) {
       try {
-        if (!host.storage) throw new Error('Extension storage is unavailable.');
+        if (!host.storage) throw new StorageUnavailableError();
         await host.storage.set(
           INIT_MARKER_KEY,
           { version: 1, at: new Date().toISOString() },
@@ -927,10 +1023,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       } catch (error) {
         // The marker is bookkeeping; a failure never rolls back an existing file.
         initState = 'done';
-        initMessage = {
-          key: 'config.init.markerFailed',
-          vars: { message: describeHostError(error) },
-        };
+        initMessage =
+          error instanceof StorageUnavailableError
+            ? { key: 'config.init.markerFailed', messageKey: 'error.host.storageUnavailable' }
+            : { key: 'config.init.markerFailed', vars: { message: describeHostError(error) } };
         renderConfig();
       }
       return;
@@ -963,7 +1059,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
 
     try {
-      if (!host.storage) throw new Error('Extension storage is unavailable.');
+      if (!host.storage) throw new StorageUnavailableError();
       await host.storage.set(
         INIT_MARKER_KEY,
         { version: 1, at: new Date().toISOString() },
@@ -971,10 +1067,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       );
     } catch (error) {
       // The file exists now; say the marker was not remembered, do not retry.
-      initMessage = {
-        key: 'config.init.createdMarkerFailed',
-        vars: { message: describeHostError(error) },
-      };
+      initMessage =
+        error instanceof StorageUnavailableError
+          ? { key: 'config.init.createdMarkerFailed', messageKey: 'error.host.storageUnavailable' }
+          : { key: 'config.init.createdMarkerFailed', vars: { message: describeHostError(error) } };
     }
     initState = 'done';
     await loadConfig();
@@ -3228,7 +3324,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     const validated = validateConfigSettingsValues(collectFormValues());
     if (!validated.ok) {
-      setActionStatus(validated.message, 'error');
+      setActionStatus(formatConfigError(validated), 'error');
       return false;
     }
     draft = cloneValues(validated.value);
@@ -3297,13 +3393,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       showRawValidation('success', 'settings.raw.validate.passed', t('settings.raw.validate.passed.body'));
       return;
     }
-    showRawError(checked.message);
+    showRawError(formatConfigError(checked));
   };
 
   const syncRawToForm = (): boolean => {
     const checked = validateRawConfigDocument(draftRaw, PANEL_DEFAULT_BASE_URL);
     if (!checked.ok) {
-      showRawError(checked.message);
+      showRawError(formatConfigError(checked));
       rawEditor.focus();
       setActionStatus(t('settings.raw.invalid'), 'error');
       return false;
@@ -3444,13 +3540,28 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       initState,
       settingsRebuildNotice,
       settingsConflict,
-      initMessage ? [initMessage.key, initMessage.vars ?? null] : null,
+      initMessage ? [initMessage.key, initMessage.vars ?? null, initMessage.messageKey ?? null] : null,
       report
         ? [
             report.configPath,
             report.validity,
-            report.issue?.message ?? null,
-            report.issues.map((issue) => [issue.field, issue.message]),
+            report.issue
+              ? [
+                  report.issue.code ?? null,
+                  report.issue.params ?? null,
+                  report.issue.line ?? null,
+                  report.issue.column ?? null,
+                  report.issue.message,
+                ]
+              : null,
+            report.issues.map((issue) => [
+              issue.field,
+              issue.code ?? null,
+              issue.params ?? null,
+              issue.line ?? null,
+              issue.column ?? null,
+              issue.message,
+            ]),
             report.recovery
               ? [report.recovery.at, report.recovery.restored, report.recovery.defaulted]
               : null,
@@ -3494,16 +3605,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       const path = report.configPath;
       const issues = Array.isArray(report.issues)
         ? report.issues.filter(
-            (issue) => isRecord(issue) && typeof issue.message === 'string' && issue.message !== '',
+            (issue) =>
+              isRecord(issue) &&
+              ((typeof issue.message === 'string' && issue.message !== '') ||
+                typeof issue.code === 'string'),
           )
         : [];
       const messages = issues
         .filter((issue) => issue.field !== 'fontScale' && issue.field !== 'language')
-        .map((issue) => issue.message);
+        .map((issue) => formatConfigError(issue));
       const issueText =
         messages.length > 0
           ? `${messages.join(' ')}${report.issue ? ` ${t('config.fatalNote')}` : ''}`
-          : (report.issue?.message ?? null);
+          : report.issue
+            ? formatConfigError(report.issue)
+            : null;
       if (issueText) settingsNotices.append(createNotice('error', [issueText]));
 
       if (report.recovery) {
@@ -3595,7 +3711,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
 
     if (initMessage) {
-      settingsNotices.append(createNotice('warning', [t(initMessage.key, initMessage.vars)]));
+      const vars = initMessage.messageKey
+        ? { ...initMessage.vars, message: t(initMessage.messageKey) }
+        : initMessage.vars;
+      settingsNotices.append(createNotice('warning', [t(initMessage.key, vars)]));
     }
   };
 
@@ -3882,7 +4001,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (settingsTab === 'raw') {
       const checked = validateRawConfigDocument(draftRaw, PANEL_DEFAULT_BASE_URL);
       if (!checked.ok) {
-        showRawError(checked.message);
+        showRawError(formatConfigError(checked));
         rawEditor.focus();
         setActionStatus(t('settings.raw.invalid'), 'error');
         return;
@@ -3898,7 +4017,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       }
       const validated = validateConfigSettingsValues(collectFormValues());
       if (!validated.ok) {
-        setActionStatus(validated.message, 'error');
+        setActionStatus(formatConfigError(validated), 'error');
         return;
       }
       nextValues = validated.value;

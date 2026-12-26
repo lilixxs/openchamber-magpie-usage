@@ -1121,7 +1121,7 @@ const SERVICE_ERRORS: ServiceErrorCase[] = [
   { kind: 'internal', expected: 'The local service failed to build an answer.' },
   {
     kind: 'upstream-unauthorized',
-    expected: 'The gateway rejected the API key (HTTP 401). Check apiKey in the config file.',
+    expected: 'The gateway rejected the API key (HTTP 401). Check your API key in Settings.',
     upstreamStatus: 401,
   },
   {
@@ -1199,7 +1199,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered /v1/magpie/usage with an unexpected shape.');
+    expect(text(banner())).toBe('The local service returned usage data in an unexpected format.');
   });
 
   test('a quota answer without a cards array is a shape error', async () => {
@@ -1210,7 +1210,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(text(root.querySelector('.quo-error .quota-err'))).toBe(
-      'The local service answered /v1/magpie/quotas with an unexpected shape.',
+      'The local service returned quota data in an unexpected format.',
     );
   });
 
@@ -1228,7 +1228,7 @@ describe('malformed answers', () => {
     await tick();
 
     expect(banner().hidden).toBe(false);
-    expect(text(banner())).toBe('The local service answered /config with an unexpected shape.');
+    expect(text(banner())).toBe('The local service returned configuration data in an unexpected format.');
     releaseUsage();
     await tick();
   });
@@ -1946,7 +1946,7 @@ describe('language selection', () => {
     await tick();
 
     expect(periodButton('today').textContent).toBe('今天');
-    expect(await languageNotice()).toBe(`${config.configPath} 中的 language 值不是字符串；使用宿主语言。`);
+    expect(await languageNotice()).toBe(`${config.configPath} 中的语言设置无效；当前使用宿主语言。`);
   });
 });
 
@@ -2566,7 +2566,7 @@ describe('configuration check failures', () => {
       noticeTexts().some(
         (entry) =>
           entry ===
-          'The configuration could not be checked: The local service answered /config with an unexpected shape.',
+          'The configuration could not be checked: The local service returned configuration data in an unexpected format.',
       ),
     ).toBe(true);
     expect(modalStatus()).not.toBe('Invalid');
@@ -3265,10 +3265,10 @@ describe('settings tabs and raw editor', () => {
     const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
 
     const cases: Array<[string, string]> = [
-      ['{"baseUrl": "https://magpie.test",}', 'not valid JSONC'], // trailing comma
-      ['{"baseUrl": }', 'not valid JSONC'], // syntax error
-      ['{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}', 'repeats top-level keys'],
-      ['{"fontScale": 30}', 'fontScale must be an integer from 50 to 200'],
+      ['{"baseUrl": "https://magpie.test",}', 'JSONC syntax error at line 1'], // trailing comma
+      ['{"baseUrl": }', 'JSONC syntax error at line 1'], // syntax error
+      ['{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}', 'Duplicate top-level keys found: baseUrl.'],
+      ['{"fontScale": 30}', 'Font size must be an integer from 50 to 200.'],
     ];
     for (const [bad, expected] of cases) {
       setAndFire(editor, bad);
@@ -3450,11 +3450,11 @@ describe('settings tabs and raw editor', () => {
     // `exact` cases assert the full message; the syntax case asserts the
     // wording, because parser details may name the offending position.
     const cases: Array<[string, string, boolean]> = [
-      ['{"baseUrl": "https://magpie.test",}', 'The config file is not valid JSONC', false], // trailing comma
-      ['{"baseUrl": "http://example.test"}', 'A non-loopback baseUrl must use https.', true], // bad endpoint
+      ['{"baseUrl": "https://magpie.test",}', 'JSONC syntax error at line 1', false], // trailing comma
+      ['{"baseUrl": "http://example.test"}', 'A remote Gateway URL must use https.', true], // bad endpoint
       [
         '{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}',
-        'The config file repeats top-level keys: baseUrl.',
+        'Duplicate top-level keys found: baseUrl.',
         true, // duplicate key
       ],
     ];
@@ -5061,6 +5061,68 @@ describe('settings modal: apiKeyEnv, active key source, and connection test', ()
       await drain();
       expect(resultCard.hidden).toBe(false);
       expect(resultCard.dataset.tone).toBe(tone);
+    }
+  });
+
+  test('zh-CN localizes unreadable file notices and unavailable host.storage', async () => {
+    const unreadableConfig = configReport({
+      present: false,
+      validity: 'unreadable',
+      issue: {
+        kind: 'unreadable',
+        code: 'config.fileNotRegular',
+        message: 'The config path is not a regular file.',
+      },
+      issues: [
+        {
+          field: 'document',
+          kind: 'unreadable',
+          code: 'config.fileNotRegular',
+          message: 'The config path is not a regular file.',
+        },
+      ],
+    });
+    const hostUnreadable = makeHost((request) => {
+      if (request.path === '/config') return json(unreadableConfig);
+      if (request.path === '/config/raw') return json(rawReport(unreadableConfig));
+      return respondOk(request);
+    });
+    (hostUnreadable.client as { storage?: unknown }).storage = undefined;
+    start(hostUnreadable, { locale: 'zh-CN' });
+    await drain();
+    await openSettings();
+
+    const notices = noticeTexts().join('\n');
+    expect(notices).toContain('配置路径不是普通文件。');
+    expect(notices).not.toContain('The config path is not a regular file.');
+    expect(notices).toContain('扩展存储不可用。');
+    expect(notices).not.toContain('Extension storage is unavailable.');
+  });
+
+  test('zh-CN localizes raw config syntax with line/column, duplicate keys, non-object root, and field errors', async () => {
+    const host = makeHost();
+    start(host, { locale: 'zh-CN' });
+    await drain();
+    await openSettings();
+    (buttonWith('配置代码') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+
+    const zhCases: Array<[string, string[], string[]]> = [
+      ['{\n  "baseUrl": "https://magpie.test"\n  "refreshSeconds": 60\n}', ['第 3 行第 3 列', '缺少逗号'], ['CommaExpected']],
+      ['{"baseUrl": "https://magpie.test",}', ['第 1 行', '缺少属性名'], ['PropertyNameExpected']],
+      ['{"baseUrl": "https://a.test", "baseUrl": "https://b.test"}', ['重复的顶层键', 'baseUrl'], ['repeats top-level']],
+      ['[1, 2]', ['根节点必须为 JSON 对象'], ['JSON object']],
+      ['{"providerIcons": {"claude": ""}}', ['厂商图标映射的值必须为 1 到 80 个字符的非空文本。'], ['providerIcons']],
+      ['{"lowQuotaThresholds": {"claude": 150}}', ['低配额预警阈值必须为 0 到 100 之间的数字。'], ['lowQuotaThresholds']],
+    ];
+    for (const [draft, mustContain, mustNotContain] of zhCases) {
+      setAndFire(editor, draft);
+      (root.querySelector('.raw-validate-btn') as HTMLButtonElement).click();
+      await tick();
+      const body = text(root.querySelector('.raw-validation-body'));
+      for (const expected of mustContain) expect(body).toContain(expected);
+      for (const forbidden of mustNotContain) expect(body).not.toContain(forbidden);
     }
   });
 });

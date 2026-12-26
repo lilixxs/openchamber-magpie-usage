@@ -1038,4 +1038,41 @@ describe('apiKeyEnv parsing, validation, and fallback resolution', () => {
       envMissing: false,
     });
   });
+
+  test('readConfig attaches structured error codes for non-regular and unreadable paths', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'magpie-config-code-'));
+    try {
+      const folderPath = join(dir, 'as-dir');
+      mkdirSync(folderPath);
+      const dirResult = await readConfig(folderPath);
+      expect(dirResult.config.validity).toBe('unreadable');
+      expect(dirResult.config.issue?.code).toBe('config.fileNotRegular');
+      expect(dirResult.config.issues[0]?.code).toBe('config.fileNotRegular');
+
+      const targetPath = join(dir, 'target.jsonc');
+      writeFileSync(targetPath, '{}', 'utf8');
+      const linkPath = join(dir, 'link.jsonc');
+      symlinkSync(targetPath, linkPath);
+      const linkResult = await readConfig(linkPath);
+      expect(linkResult.config.validity).toBe('unreadable');
+      expect(linkResult.config.issue?.code).toBe('config.fileNotRegular');
+      expect(linkResult.config.issues[0]?.code).toBe('config.fileNotRegular');
+
+      if (process.getuid && process.getuid() !== 0) {
+        const lockedPath = join(dir, 'locked.jsonc');
+        writeFileSync(lockedPath, '{}', 'utf8');
+        chmodSync(lockedPath, 0o000);
+        try {
+          const lockedResult = await readConfig(lockedPath);
+          expect(lockedResult.config.validity).toBe('unreadable');
+          expect(lockedResult.config.issue?.code).toBe('config.fileUnreadableCode');
+          expect(lockedResult.config.issue?.params?.errorCode).toBe('EACCES');
+        } finally {
+          chmodSync(lockedPath, 0o600);
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
