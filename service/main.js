@@ -2698,13 +2698,34 @@ var modeOf = async (path) => {
     return 384;
   }
 };
-var unreadable = (present, message, code, params) => ({
-  ...fallbackConfig(),
-  present,
-  validity: "unreadable",
-  issue: { kind: "unreadable", code, ...params ? { params } : {}, message },
-  issues: [{ field: "document", kind: "unreadable", code, ...params ? { params } : {}, message }]
-});
+var describeConfigFileFailure = (failure) => {
+  const isNotRegular = failure.kind === "not-regular";
+  const errorCode = isNotRegular ? null : failure.code;
+  const code = isNotRegular ? "config.fileNotRegular" : errorCode ? "config.fileUnreadableCode" : "config.fileUnreadable";
+  const params = errorCode ? { errorCode } : undefined;
+  const message = isNotRegular ? "The config path is not a regular file." : `The config file could not be read (${errorCode ?? "unknown error"}).`;
+  const issue = {
+    kind: "unreadable",
+    code,
+    ...params ? { params } : {},
+    message
+  };
+  return {
+    message,
+    issue,
+    issues: [{ field: "document", ...issue }]
+  };
+};
+var unreadableConfig = (failure) => {
+  const { issue, issues } = describeConfigFileFailure(failure);
+  return {
+    ...fallbackConfig(),
+    present: false,
+    validity: "unreadable",
+    issue,
+    issues
+  };
+};
 var MAX_CONFIG_CACHE_ENTRIES = 64;
 var configCache = new Map;
 var setCachedConfig = (path, entry) => {
@@ -2727,14 +2748,14 @@ var readConfig = async (path) => {
       return { config: fallbackConfig(), path };
     }
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
+      config: unreadableConfig({ kind: "unreadable", code: code ?? null }),
       path
     };
   }
   if (!info.isFile()) {
     configCache.delete(path);
     return {
-      config: unreadable(false, "The config path is not a regular file.", "config.fileNotRegular"),
+      config: unreadableConfig({ kind: "not-regular" }),
       path
     };
   }
@@ -2751,7 +2772,7 @@ var readConfig = async (path) => {
     configCache.delete(path);
     const code = error.code ?? null;
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
+      config: unreadableConfig({ kind: "unreadable", code }),
       path
     };
   }
@@ -3165,10 +3186,7 @@ var writeAtomic = async (path, text, mode, options) => {
 var assertReadable = (file) => {
   if (file.kind === "ok" || file.kind === "missing")
     return file;
-  if (file.kind === "not-regular") {
-    throw new ConfigWriteError("not-regular", "The config path is not a regular file.");
-  }
-  throw new ConfigWriteError("unreadable", `The config file could not be read (${file.code ?? "unknown error"}).`);
+  throw new ConfigWriteError(file.kind, describeConfigFileFailure(file).message);
 };
 var createOnce = async (path, order) => {
   const existing = assertReadable(await readConfigFile(path));
@@ -3876,25 +3894,13 @@ var createService = (options) => {
         writeJson(response, 200, report);
         return;
       }
-      const isNotRegular = file.kind === "not-regular";
-      const errorCode = isNotRegular ? null : file.code;
-      const issueCode = isNotRegular ? "config.fileNotRegular" : errorCode ? "config.fileUnreadableCode" : "config.fileUnreadable";
-      const issueParams = errorCode ? { errorCode } : undefined;
-      const message = isNotRegular ? "The config path is not a regular file." : `The config file could not be read (${errorCode ?? "unknown error"}).`;
+      const { issue, issues } = describeConfigFileFailure(file);
       const report = {
         configPath,
         present: false,
         validity: "unreadable",
-        issue: { kind: "unreadable", code: issueCode, ...issueParams ? { params: issueParams } : {}, message },
-        issues: [
-          {
-            field: "document",
-            kind: "unreadable",
-            code: issueCode,
-            ...issueParams ? { params: issueParams } : {},
-            message
-          }
-        ],
+        issue,
+        issues,
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,

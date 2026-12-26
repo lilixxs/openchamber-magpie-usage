@@ -16,7 +16,7 @@ import {
   type ConfigRecoveryResult,
 } from '../shared/config-document.ts';
 import type { ConfigRecovery, ConfigSettingsValues } from '../shared/magpie.ts';
-import { modeOf, readConfigFile } from './config.ts';
+import { describeConfigFileFailure, modeOf, readConfigFile } from './config.ts';
 import {
   recoveryReport,
   renderConfigTemplate,
@@ -126,13 +126,7 @@ const assertReadable = (
   file: Awaited<ReturnType<typeof readConfigFile>>,
 ): { kind: 'ok'; text: string } | { kind: 'missing' } => {
   if (file.kind === 'ok' || file.kind === 'missing') return file;
-  if (file.kind === 'not-regular') {
-    throw new ConfigWriteError('not-regular', 'The config path is not a regular file.');
-  }
-  throw new ConfigWriteError(
-    'unreadable',
-    `The config file could not be read (${file.code ?? 'unknown error'}).`,
-  );
+  throw new ConfigWriteError(file.kind, describeConfigFileFailure(file).message);
 };
 
 export type CreateResult = {
