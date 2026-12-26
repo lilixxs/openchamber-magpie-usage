@@ -321,8 +321,17 @@ export const normaliseBaseUrl = (raw: string): BaseUrlResult => {
   return { ok: true, baseUrl: `${url.origin}${path}`, host: url.host, loopback };
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+};
 
 const isControlOrSpace = /[\s\u0000-\u001f\u007f]/;
 
@@ -467,12 +476,7 @@ export const parseProviderIcons = (value: unknown): Record<string, string> => {
     if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
     const raw = value[key];
     if (typeof raw !== 'string' || raw === '' || raw.length > MAX_PROVIDER_ICON_LENGTH) continue;
-    Object.defineProperty(icons, key, {
-      value: raw,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(icons, key, raw);
     count += 1;
   }
 
@@ -522,12 +526,7 @@ export const parseLowQuotaThresholds = (value: unknown): Record<string, number> 
     ) {
       continue;
     }
-    Object.defineProperty(thresholds, key, {
-      value: raw === 0 ? 0 : raw,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(thresholds, key, raw === 0 ? 0 : raw);
     count += 1;
   }
 
@@ -652,12 +651,7 @@ export const validateConfigSettingsValues = (
           message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
         };
       }
-      Object.defineProperty(providerIcons, name, {
-        value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(providerIcons, name, value);
     }
   }
 
@@ -692,12 +686,7 @@ export const validateConfigSettingsValues = (
           message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
         };
       }
-      Object.defineProperty(lowQuotaThresholds, name, {
-        value: value === 0 ? 0 : value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(lowQuotaThresholds, name, value === 0 ? 0 : value);
     }
   }
 

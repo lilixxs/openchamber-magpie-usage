@@ -30,6 +30,7 @@ import {
   cardOrderKeys,
   isLoopbackHostname,
   isPeriod,
+  isRecord,
   isServiceError,
   isServiceErrorBody,
   normaliseBaseUrl,
@@ -37,6 +38,7 @@ import {
   parseApiKeyValue,
   parseFontScaleValue,
   parseRefreshSecondsValue,
+  setOwn,
   validateConfigSettingsValues,
   type ConfigRawReport,
   type ConfigReport,
@@ -731,9 +733,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     return { ok: true, value: parsed };
   };
-
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
 
   /**
    * A failed `/config` read is its own state, never a file state: the last good
@@ -2091,12 +2090,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const cloneIcons = (icons: Record<string, string>): Record<string, string> => {
     const copy: Record<string, string> = {};
     for (const key of Object.keys(icons)) {
-      Object.defineProperty(copy, key, {
-        value: icons[key],
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(copy, key, icons[key]!);
     }
     return copy;
   };
@@ -2104,12 +2098,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const cloneThresholds = (thresholds: Record<string, number>): Record<string, number> => {
     const copy: Record<string, number> = {};
     for (const key of Object.keys(thresholds)) {
-      Object.defineProperty(copy, key, {
-        value: thresholds[key],
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(copy, key, thresholds[key]!);
     }
     return copy;
   };
@@ -3305,12 +3294,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       const key = row.provider.value.trim();
       const icon = row.icon.value.trim();
       if (key === '' && icon === '') continue;
-      Object.defineProperty(providerIcons, key, {
-        value: icon,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(providerIcons, key, icon);
     }
     const lowQuotaThresholds: Record<string, number> = {};
     for (const row of thresholdRows) {
@@ -3318,12 +3302,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       const rawValue = row.threshold.value.trim();
       if (key === '' && rawValue === '') continue;
       const numeric = rawValue === '' ? Number.NaN : Number(rawValue);
-      Object.defineProperty(lowQuotaThresholds, key, {
-        value: numeric === 0 ? 0 : numeric,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(lowQuotaThresholds, key, numeric === 0 ? 0 : numeric);
     }
     const keyText = apiKeyInput.value;
     const keyEnvText = apiKeyEnvInput.value.trim();
@@ -3392,12 +3371,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         iconInvalidControls = [row.provider];
         break;
       }
-      Object.defineProperty(icons, key, {
-        value: icon,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(icons, key, icon);
     }
     if (iconProblem === null && Object.keys(icons).length > MAX_PROVIDER_ICONS) {
       iconProblem = t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS });
@@ -3441,12 +3415,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         thresholdInvalidControls = [row.provider];
         break;
       }
-      Object.defineProperty(thresholds, key, {
-        value: numeric === 0 ? 0 : numeric,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(thresholds, key, numeric === 0 ? 0 : numeric);
     }
     if (thresholdProblem === null && Object.keys(thresholds).length > MAX_LOW_QUOTA_THRESHOLDS) {
       thresholdProblem = t('settings.error.lowQuotaThresholds.count', {
