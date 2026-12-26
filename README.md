@@ -205,12 +205,12 @@ The Settings modal includes:
 
 - **Status header and path**: displays file status (**Checking…**, **Unable to check**, **Not created**, **Valid**, **Invalid**, or **Unreadable** — reflecting file state only), an unsaved dirty indicator, and the full wrappable `configPath` copy button.
 - **Diagnostics, recovery, and creation**: shows validation issues and structural rebuild recovery details; when the file is missing, offers a **Create config file** button with confirm/cancel.
-- **Panel**: edits all nine settings (`baseUrl`, `apiKey`, `apiKeyEnv`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) with pill key badges.
+- **Panel**: organizes all nine settings (`baseUrl`, `apiKey`, `apiKeyEnv`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) into two grouped cards (**Connection & Auth** and **Display & Refresh**) plus a default-collapsed **Advanced customization** disclosure that displays the custom-item count and auto-expands when validation fails inside it.
   - `apiKey` is masked by default with show/hide and clear controls (leave empty when unconfigured).
   - `apiKeyEnv` names an environment variable holding the gateway key; checked first, falling back to `apiKey` when unset or empty.
   - **Key source and connection test**: shows an active key-source status bar (whether the effective key comes from an environment variable, the config file, or is unconfigured), a **Test connection** button, and an accessible result feedback card (`role="status"`, `aria-live="polite"`); testing submits the current saved or unsaved draft values via `POST /config/test` without returning or exposing the plaintext key.
   - `lowQuotaThresholds` sets per-provider remaining-quota warning percentages (`0–100`, defaulting to `10%` when unconfigured).
-  - `cardOrder` provides Up, Down, Remove, fill-from-current-cards, and clear icon buttons.
+  - `cardOrder` provides Up, Down, Remove, fill-from-current-cards, and clear icon buttons, along with a hint noting that you can also drag cards or use arrow keys directly in the main panel to reorder.
 - **Config code**: edits full `config.jsonc` JSONC text with copy/paste guidance for import/export.
   - Includes a **Help** link (opens GitHub docs) and a **Validate** button above the editor.
   - Clicking **Validate** opens a bottom validation card showing pass status or the complete error message.
@@ -229,12 +229,12 @@ The Settings modal includes:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-panel-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab: Valid status pill, redacted config.jsonc path button, pill key badges for baseUrl, masked apiKey with Show and Clear buttons, apiKeyEnv input with Clear button, active key source status line and Test connection button, refreshSeconds, fontScale slider, and language selector" width="420"></td>
-<td width="50%"><img src="docs/images/settings-order-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab scrolled down: providerIcons mapping with icon preview, lowQuotaThresholds Low-quota alerts section with default threshold note and Add threshold button, cardOrder entries with Up, Down, and Remove icon buttons, Fill from current cards, Clear all, and Cancel/Save footer" width="420"></td>
+<td width="50%"><img src="docs/images/settings-panel-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab default state: Valid status pill, redacted config.jsonc path button, Connection &amp; Auth card (baseUrl, masked apiKey with Show and Clear buttons, apiKeyEnv input with Clear button, active key source status line and Test connection button), Display &amp; Refresh card (refreshSeconds, fontScale slider, language selector), and default-collapsed Advanced customization disclosure showing custom-item count" width="420"></td>
+<td width="50%"><img src="docs/images/settings-order-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab with Advanced customization expanded: providerIcons mapping with icon preview, lowQuotaThresholds Low-quota alerts section with default threshold note and Add threshold button, and cardOrder section with main-panel drag/arrow-key reorder hint, entries with Up, Down, and Remove icon buttons, Fill from current cards, Clear all, and Cancel/Save footer" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>Panel (core settings)</b>: status header, path copy button, key badges, masked key, <code>apiKeyEnv</code>, active key source, <b>Test connection</b>, refresh, scale, and language controls.</sub></td>
-<td><sub><b>Panel (icons, alerts &amp; order)</b>: <code>providerIcons</code> previews, <code>lowQuotaThresholds</code> alerts, and icon-driven <code>cardOrder</code> controls.</sub></td>
+<td><sub><b>Panel (core settings)</b>: status header, path copy button, <b>Connection &amp; Auth</b> and <b>Display &amp; Refresh</b> cards (masked key, <code>apiKeyEnv</code>, active key source, <b>Test connection</b>, refresh, scale, language), and default-collapsed <b>Advanced customization</b> with custom-item count.</sub></td>
+<td><sub><b>Panel (Advanced customization expanded)</b>: <code>providerIcons</code> previews, <code>lowQuotaThresholds</code> alerts, and icon-driven <code>cardOrder</code> controls with main-panel drag/keyboard reorder hint.</sub></td>
 </tr>
 </table>
 
