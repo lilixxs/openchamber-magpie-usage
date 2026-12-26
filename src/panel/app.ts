@@ -122,6 +122,7 @@ const RAW_HELP_URL_ZH =
   'https://github.com/lilixxs/openchamber-magpie-usage/blob/main/README.zh-CN.md#%E9%85%8D%E7%BD%AE';
 
 const USAGE_HEADING_ID = 'usage-heading';
+const USAGE_ERROR_HEADING_ID = 'usage-error-heading';
 const USAGE_CHART_TOOLTIP_ID = 'usage-chart-tooltip';
 const USAGE_CHART_BAR_ID_PREFIX = 'usage-chart-bar-';
 const QUOTAS_HEADING_ID = 'quotas-heading';
@@ -279,7 +280,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const bannerRetryButton = el('button', 'small-button banner-retry', t('button.retry'));
   bannerRetryButton.type = 'button';
   bannerRetryButton.addEventListener('click', () => {
-    void cycle('manual');
+    retryFromError();
   });
   const bannerSettingsButton = el('button', 'small-button secondary banner-settings', t('button.openSettings'));
   bannerSettingsButton.type = 'button';
@@ -339,6 +340,18 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const kpiCost = makeKpi('kpi.cost');
   const kpiCredits = makeKpi('kpi.credits');
 
+  const renderKpiSkeletons = (): void => {
+    for (const kpi of [kpiTokens, kpiCache, kpiCalls, kpiCost, kpiCredits]) {
+      clear(kpi.value);
+      kpi.value.append(makeSkeletonLine('skeleton-kpi-value'));
+      clear(kpi.sub);
+      kpi.sub.append(makeSkeletonLine('skeleton-kpi-sub'));
+    }
+  };
+
+  const usageErrorBox = el('div', 'usage-error-slot');
+  usageErrorBox.hidden = true;
+
   const chartShell = el('div', 'chart-shell');
   const chart = el('div', 'chart');
   const renderChartSkeleton = (): void => {
@@ -378,7 +391,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const legendOut = el('span', 'legend-item legend-out', t('usage.legend.out'));
   chartLegend.append(legendIn, legendOut);
   const sinceLine = el('p', 'since', '—');
-  usageCard.append(usageHead, kpis, chartShell, chartLegend, sinceLine);
+  usageCard.append(usageHead, kpis, usageErrorBox, chartShell, chartLegend, sinceLine);
 
   const quotaCard = el('section', 'card');
   quotaCard.setAttribute('aria-labelledby', QUOTAS_HEADING_ID);
@@ -456,8 +469,24 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   /* State                                                                      */
   /* -------------------------------------------------------------------------- */
 
+  type ErrorDescriptor =
+    | { source: 'storage-unavailable' }
+    | { source: 'host'; code: string }
+    | { source: 'http-not-json'; status: number }
+    | { source: 'http-status'; status: number }
+    | {
+        source: 'service';
+        kind: ServiceErrorKind;
+        status?: number;
+        endpoint?: string;
+        retryAfterSeconds?: number;
+      }
+    | { source: 'service-kind'; kind: ServiceErrorKind }
+    | { source: 'key'; key: string; vars?: MessageVars }
+    | { source: 'raw'; text: string };
+
   type PanelError = {
-    message: string;
+    descriptor: ErrorDescriptor;
     kind?: ServiceErrorKind;
     status?: number;
     endpoint?: string;
@@ -465,14 +494,16 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   };
 
   type State = {
-    period: Period;
+    usagePeriod: Period;
+    pendingPeriod: Period | null;
+    failedPeriod: Period | null;
     config: ConfigReport | null;
     /**
      * Why the last `/config` read failed: a host/service error, a non-JSON
      * answer, or a bad shape. Kept apart from `config`, which holds the last
      * good report, so "cannot check" is never mistaken for a file state.
      */
-    configLoadError: string | null;
+    configLoadError: ErrorDescriptor | null;
     configError: PanelError | null;
     usage: UsageReport | null;
     usageError: PanelError | null;
@@ -488,12 +519,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     /** Suppresses quota re-rendering while a card is being dragged. */
     dragging: boolean;
     /** Why the last order write failed, shown next to the Quotas stamp. */
-    orderError: string | null;
+    orderError: ErrorDescriptor | null;
     busy: boolean;
   };
 
   const state: State = {
-    period: 'today',
+    usagePeriod: 'today',
+    pendingPeriod: null,
+    failedPeriod: null,
     config: null,
     configLoadError: null,
     configError: null,
@@ -520,7 +553,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   let pendingUsageRender = false;
   let pendingQuotasRender = false;
 
-  type InitMessage = { key: string; vars?: MessageVars; messageKey?: string };
+  type InitMessage = {
+    key: string;
+    vars?: MessageVars;
+    messageKey?: string;
+    error?: ErrorDescriptor;
+  };
   type InitState = 'idle' | 'running' | 'done' | 'failed';
   let initState: InitState = 'idle';
   let initMessage: InitMessage | null = null;
@@ -729,6 +767,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (state.config || state.configLoadError !== null) renderConfig();
     else renderSettingsSurface();
     if (state.usage) renderUsage();
+    else if (state.usageError) renderUsageError(state.usageError);
     if (state.quotas) {
       if (state.dragging) {
         for (const cardNode of collapsibleCardNodes()) {
@@ -744,6 +783,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     } else {
       updateQuotaToggleAll();
     }
+    updateOrderNote();
     if (!state.config && !state.usage) setText(subtitle, t('panel.subtitle'));
     syncHealthUi();
   };
@@ -792,14 +832,18 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   /* Service access                                                             */
   /* -------------------------------------------------------------------------- */
 
-  const describeHostError = (error: unknown): string => {
+  const errorDescriptorFromHost = (error: unknown): ErrorDescriptor => {
     if (error instanceof StorageUnavailableError) {
-      return t('error.host.storageUnavailable');
+      return { source: 'storage-unavailable' };
     }
-    if (!(error instanceof HostRequestError)) {
-      return error instanceof Error ? error.message : String(error);
+    if (error instanceof HostRequestError) {
+      return { source: 'host', code: error.code };
     }
-    switch (error.code) {
+    return { source: 'raw', text: error instanceof Error ? error.message : String(error) };
+  };
+
+  const describeHostErrorCode = (code: string): string => {
+    switch (code) {
       case 'NO_SERVICE':
       case 'NOT_GRANTED':
         return t('error.host.noService');
@@ -812,9 +856,11 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       case 'RESPONSE_TOO_LARGE':
         return t('error.host.responseTooLarge');
       default:
-        return t('error.host.generic', { code: error.code });
+        return t('error.host.generic', { code });
     }
   };
+
+  const describeHostError = (error: unknown): string => formatErrorDescriptor(errorDescriptorFromHost(error));
 
   const JSONC_SYNTAX_REASON_KEYS: Readonly<Record<string, string>> = {
     InvalidSymbol: 'config.error.syntaxReason.InvalidSymbol',
@@ -939,17 +985,18 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     | { ok: true; value: unknown }
     | {
         ok: false;
-        message: string;
-        kind?: ServiceErrorKind;
-        status?: number;
-        endpoint?: string;
-        retryAfterSeconds?: number;
+        error: PanelError;
       };
 
   const normalizeRetryAfter = (value: unknown): number | undefined =>
     typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
 
-  const formatServiceError = (error: ServiceErrorBody['error']): string => {
+  const formatServiceError = (error: {
+    kind: ServiceErrorKind;
+    status?: number;
+    endpoint?: string;
+    retryAfterSeconds?: number;
+  }): string => {
     const retryAfterSeconds = normalizeRetryAfter(error.retryAfterSeconds);
     const base =
       error.kind === 'upstream-rate-limited' && retryAfterSeconds !== undefined && retryAfterSeconds > 0
@@ -964,26 +1011,53 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     return endpoint !== '' ? t('error.withEndpoint', { message: withStatus, endpoint }) : withStatus;
   };
 
-  const panelErrorFromService = (error: ServiceErrorBody['error']): PanelError => {
+  const formatErrorDescriptor = (descriptor: ErrorDescriptor): string => {
+    switch (descriptor.source) {
+      case 'storage-unavailable':
+        return t('error.host.storageUnavailable');
+      case 'host':
+        return describeHostErrorCode(descriptor.code);
+      case 'http-not-json':
+        return t('error.http.notJson', { status: descriptor.status });
+      case 'http-status':
+        return t('error.http.status', { status: descriptor.status });
+      case 'service':
+        return formatServiceError(descriptor);
+      case 'service-kind':
+        return serviceErrorText(descriptor.kind);
+      case 'key':
+        return t(descriptor.key, descriptor.vars);
+      case 'raw':
+        return descriptor.text;
+    }
+  };
+
+  const formatPanelError = (error: PanelError): string => formatErrorDescriptor(error.descriptor);
+
+  const keyPanelError = (key: string, vars?: MessageVars): PanelError => ({
+    descriptor: vars === undefined ? { source: 'key', key } : { source: 'key', key, vars },
+  });
+
+  const panelErrorFromService = (error: ServiceErrorBody['error'], responseStatus?: number): PanelError => {
     const retryAfterSeconds = normalizeRetryAfter(error.retryAfterSeconds);
     const endpoint =
       typeof error.endpoint === 'string' && error.endpoint.trim() !== '' ? error.endpoint.trim() : undefined;
-    return {
-      message: formatServiceError(error),
+    const descriptor: ErrorDescriptor = {
+      source: 'service',
       kind: error.kind,
       ...(error.status === undefined ? {} : { status: error.status }),
       ...(endpoint === undefined ? {} : { endpoint }),
       ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     };
+    const effectiveStatus = responseStatus ?? error.status;
+    return {
+      descriptor,
+      kind: error.kind,
+      ...(effectiveStatus === undefined ? {} : { status: effectiveStatus }),
+      ...(endpoint === undefined ? {} : { endpoint }),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    };
   };
-
-  const panelErrorFromFetched = (answer: Extract<Fetched, { ok: false }>): PanelError => ({
-    message: answer.message,
-    ...(answer.kind === undefined ? {} : { kind: answer.kind }),
-    ...(answer.status === undefined ? {} : { status: answer.status }),
-    ...(answer.endpoint === undefined ? {} : { endpoint: answer.endpoint }),
-    ...(answer.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: answer.retryAfterSeconds }),
-  });
 
   const requestJson = async (
     request: Parameters<HostClient['serviceRequest']>[0],
@@ -994,7 +1068,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     try {
       result = await host.serviceRequest(request);
     } catch (error) {
-      return { ok: false, message: describeHostError(error) };
+      return { ok: false, error: { descriptor: errorDescriptorFromHost(error) } };
     }
 
     let parsed: unknown;
@@ -1003,8 +1077,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     } catch {
       return {
         ok: false,
-        ...(includeStatus ? { status: result.status } : {}),
-        message: t('error.http.notJson', { status: result.status }),
+        error: {
+          descriptor: { source: 'http-not-json', status: result.status },
+          ...(includeStatus ? { status: result.status } : {}),
+        },
       };
     }
 
@@ -1014,8 +1090,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       }
       return {
         ok: false,
-        ...(includeStatus ? { status: result.status } : {}),
-        message: t('error.http.status', { status: result.status }),
+        error: {
+          descriptor: { source: 'http-status', status: result.status },
+          ...(includeStatus ? { status: result.status } : {}),
+        },
       };
     }
 
@@ -1026,28 +1104,17 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     requestJson(
       { method: 'GET', path, ...(query ? { query } : {}) },
       true,
-      (error, status) => {
-        const retryAfterSeconds = normalizeRetryAfter(error.retryAfterSeconds);
-        const endpoint =
-          typeof error.endpoint === 'string' && error.endpoint.trim() !== ''
-            ? error.endpoint.trim()
-            : undefined;
-        return {
-          ok: false,
-          status,
-          kind: error.kind,
-          ...(endpoint === undefined ? {} : { endpoint }),
-          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-          message: formatServiceError(error),
-        };
-      },
+      (error, status) => ({
+        ok: false,
+        error: panelErrorFromService(error, status),
+      }),
     );
 
   const postJson = (path: string, body: unknown): Promise<Fetched> =>
     requestJson(
       { method: 'POST', path, body: JSON.stringify(body) },
       false,
-      (error) => {
+      (error, status) => {
         // `internal` is this service's own sentence, filled in by us; every other
         // kind is mapped here so upstream text never reaches the panel. The one
         // exception is a save rejected before it touched the file: its message
@@ -1057,8 +1124,13 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
           ((path === '/config/save' || path === '/config/test') && error.kind === 'bad-request');
         return {
           ok: false,
-          kind: error.kind,
-          message: surface ? error.message : serviceErrorText(error.kind),
+          error: {
+            descriptor: surface
+              ? { source: 'raw', text: error.message }
+              : { source: 'service-kind', kind: error.kind },
+            kind: error.kind,
+            status,
+          },
         };
       },
     );
@@ -1118,7 +1190,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       banner.setAttribute('aria-live', 'assertive');
       const messages: string[] = [];
       for (const err of errors) {
-        if (!messages.includes(err.message)) messages.push(err.message);
+        const message = formatPanelError(err);
+        if (!messages.includes(message)) messages.push(message);
       }
       setText(bannerText, messages.join(' · '));
       const showSettings =
@@ -1160,7 +1233,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
    * and nothing that writes may treat the stale answer as current.
    */
   const noteConfigLoadFailure = (error: PanelError): void => {
-    state.configLoadError = error.message;
+    state.configLoadError = error.descriptor;
     state.configError = error;
     recordRateLimit(error);
     renderConfig();
@@ -1173,7 +1246,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     options: { refreshQuotaDom?: boolean } = {},
   ): boolean => {
     if (!isRecord(value) || typeof value.configPath !== 'string' || typeof value.baseUrl !== 'string') {
-      noteConfigLoadFailure({ message: t('error.shape.config') });
+      noteConfigLoadFailure(keyPanelError('error.shape.config'));
       return false;
     }
     state.configLoadError = null;
@@ -1210,14 +1283,15 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     const answer = await fetchJson('/config');
     if (disposed) return false;
     if (!answer.ok) {
-      noteConfigLoadFailure(panelErrorFromFetched(answer));
+      noteConfigLoadFailure(answer.error);
       return false;
     }
     return applyConfigReport(answer.value);
   };
 
-  const applyUsageFailure = (error: PanelError): void => {
+  const applyUsageFailure = (error: PanelError, failedPeriod?: Period): void => {
     state.usageError = error;
+    if (failedPeriod !== undefined) state.failedPeriod = failedPeriod;
     recordRateLimit(error);
     if (document.hidden) {
       pendingUsageRender = true;
@@ -1227,33 +1301,39 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (state.usage !== null) {
       renderUsage();
     } else {
-      renderUsageError();
+      renderUsageError(error);
     }
     syncHealthUi();
   };
 
-  const applyUsageReport = (value: unknown): void => {
+  const applyUsageReport = (value: unknown, requestedPeriod: Period = state.usagePeriod): void => {
     if (!isRecord(value) || !isRecord(value.totals) || !Array.isArray(value.series)) {
-      applyUsageFailure({ message: t('error.shape.usage') });
+      applyUsageFailure(keyPanelError('error.shape.usage'), requestedPeriod);
       return;
     }
-    state.usage = value as unknown as UsageReport;
+    const report = value as unknown as UsageReport;
+    state.usagePeriod = isPeriod(report.period) ? report.period : requestedPeriod;
+    state.pendingPeriod = null;
+    state.failedPeriod = null;
+    state.usage = report;
     lastRefreshAt = Date.now();
     state.usageError = null;
     state.usageUpdatedAt = lastRefreshAt;
     clearRateLimitIfRecovered();
+    syncPeriodButtons();
     renderUsage();
     syncHealthUi();
   };
 
-  const loadUsage = async (): Promise<boolean> => {
-    const answer = await fetchJson('/v1/magpie/usage', { period: state.period });
+  const loadUsage = async (period: Period = state.usagePeriod): Promise<boolean> => {
+    const answer = await fetchJson('/v1/magpie/usage', { period });
     if (disposed) return false;
     if (!answer.ok) {
-      applyUsageFailure(panelErrorFromFetched(answer));
+      applyUsageFailure(answer.error, period);
+      syncPeriodButtons();
       return false;
     }
-    applyUsageReport(answer.value);
+    applyUsageReport(answer.value, period);
     return state.usageError === null;
   };
 
@@ -1275,7 +1355,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
   const applyQuotaReport = (value: unknown): void => {
     if (!isRecord(value) || !Array.isArray(value.cards)) {
-      applyQuotaFailure({ message: t('error.shape.quotas') });
+      applyQuotaFailure(keyPanelError('error.shape.quotas'));
       return;
     }
     state.quotas = value as unknown as QuotaReport;
@@ -1291,7 +1371,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     const answer = await fetchJson('/v1/magpie/quotas', query);
     if (disposed) return false;
     if (!answer.ok) {
-      applyQuotaFailure(panelErrorFromFetched(answer));
+      applyQuotaFailure(answer.error);
       return false;
     }
     applyQuotaReport(answer.value);
@@ -1302,10 +1382,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     section: unknown,
     applyValue: (value: unknown) => void,
     applyFailure: (error: PanelError) => void,
-    shapeError: string,
+    shapeErrorKey: string,
   ): void => {
     if (!isRecord(section) || typeof section.ok !== 'boolean') {
-      applyFailure({ message: shapeError });
+      applyFailure(keyPanelError(shapeErrorKey));
       return;
     }
     if (section.ok) {
@@ -1316,13 +1396,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       applyFailure(panelErrorFromService(section.error));
       return;
     }
-    applyFailure({ message: shapeError });
+    applyFailure(keyPanelError(shapeErrorKey));
   };
 
   const loadSnapshot = async (options: { manual: boolean; runInit: boolean }): Promise<boolean> => {
     const { manual, runInit } = options;
+    const requestedPeriod = state.usagePeriod;
     const query: Record<string, string> = {
-      period: state.period,
+      period: requestedPeriod,
       ...(manual ? { refresh: '1' } : { kept: '1' }),
     };
     const answer = await fetchJson('/v1/magpie/snapshot', query);
@@ -1331,19 +1412,19 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (!answer.ok) {
       // Older service builds do not serve `/v1/magpie/snapshot`; fall back
       // cleanly to the three individual routes.
-      if (answer.status === 404) {
+      if (answer.error.status === 404) {
         const configOk = await loadConfig();
         if (disposed) return false;
         if (runInit && initState === 'idle') {
           await initializeConfig();
           if (disposed) return false;
         }
-        const usageOk = await loadUsage();
+        const usageOk = await loadUsage(requestedPeriod);
         if (disposed) return false;
         const quotasOk = await loadQuotas(manual);
         return configOk && usageOk && quotasOk;
       }
-      const err = panelErrorFromFetched(answer);
+      const err = answer.error;
       noteConfigLoadFailure(err);
       applyUsageFailure(err);
       applyQuotaFailure(err);
@@ -1352,9 +1433,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
     const value = answer.value;
     if (!isRecord(value)) {
-      noteConfigLoadFailure({ message: t('error.shape.config') });
-      applyUsageFailure({ message: t('error.shape.usage') });
-      applyQuotaFailure({ message: t('error.shape.quotas') });
+      noteConfigLoadFailure(keyPanelError('error.shape.config'));
+      applyUsageFailure(keyPanelError('error.shape.usage'));
+      applyQuotaFailure(keyPanelError('error.shape.quotas'));
       return false;
     }
 
@@ -1363,8 +1444,13 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       await initializeConfig();
       if (disposed) return false;
     }
-    applySnapshotSection(value.usage, applyUsageReport, applyUsageFailure, t('error.shape.usage'));
-    applySnapshotSection(value.quotas, applyQuotaReport, applyQuotaFailure, t('error.shape.quotas'));
+    applySnapshotSection(
+      value.usage,
+      (usageValue) => applyUsageReport(usageValue, requestedPeriod),
+      (usageErr) => applyUsageFailure(usageErr),
+      'error.shape.usage',
+    );
+    applySnapshotSection(value.quotas, applyQuotaReport, applyQuotaFailure, 'error.shape.quotas');
     return state.configLoadError === null && state.usageError === null && state.quotasError === null;
   };
 
@@ -1414,10 +1500,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       }
     } catch (error) {
       initState = 'failed';
-      initMessage =
-        error instanceof StorageUnavailableError
-          ? { key: 'config.init.markerFailed', messageKey: 'error.host.storageUnavailable' }
-          : { key: 'config.init.markerFailed', vars: { message: describeHostError(error) } };
+      initMessage = {
+        key: 'config.init.markerFailed',
+        error: errorDescriptorFromHost(error),
+      };
       renderConfig();
       return;
     }
@@ -1434,10 +1520,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       } catch (error) {
         // The marker is bookkeeping; a failure never rolls back an existing file.
         initState = 'done';
-        initMessage =
-          error instanceof StorageUnavailableError
-            ? { key: 'config.init.markerFailed', messageKey: 'error.host.storageUnavailable' }
-            : { key: 'config.init.markerFailed', vars: { message: describeHostError(error) } };
+        initMessage = {
+          key: 'config.init.markerFailed',
+          error: errorDescriptorFromHost(error),
+        };
         renderConfig();
       }
       return;
@@ -1455,7 +1541,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       initState = 'failed';
       initMessage = {
         key: 'config.init.createFailed',
-        vars: { message: answer.message },
+        error: answer.error.descriptor,
       };
       renderConfig();
       return;
@@ -1478,10 +1564,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       );
     } catch (error) {
       // The file exists now; say the marker was not remembered, do not retry.
-      initMessage =
-        error instanceof StorageUnavailableError
-          ? { key: 'config.init.createdMarkerFailed', messageKey: 'error.host.storageUnavailable' }
-          : { key: 'config.init.createdMarkerFailed', vars: { message: describeHostError(error) } };
+      initMessage = {
+        key: 'config.init.createdMarkerFailed',
+        error: errorDescriptorFromHost(error),
+      };
     }
     initState = 'done';
     await loadConfig();
@@ -1549,13 +1635,55 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     renderSettingsSurface();
   };
 
-  const renderUsageError = (): void => {
+  const renderUsageSkeleton = (): void => {
+    clear(usageErrorBox);
+    usageErrorBox.hidden = true;
+    chartShell.hidden = false;
+    chartLegend.hidden = false;
+    sinceLine.hidden = false;
+    renderKpiSkeletons();
+    resetChartState();
+    renderChartSkeleton();
+    setText(sinceLine, '—');
+    setText(usageStamp, '—');
+  };
+
+  const renderUsageError = (error: PanelError): void => {
     for (const kpi of [kpiTokens, kpiCache, kpiCalls, kpiCost, kpiCredits]) {
       setText(kpi.value, '—');
       setText(kpi.sub, '');
     }
     resetChartState();
-    setText(sinceLine, t('usage.empty'));
+    chartShell.hidden = true;
+    chartLegend.hidden = true;
+    sinceLine.hidden = true;
+    setText(sinceLine, '');
+    clear(usageErrorBox);
+    const node = el('section', 'usage-error');
+    node.setAttribute('aria-labelledby', USAGE_ERROR_HEADING_ID);
+    const head = el('div', 'quo-head');
+    const heading = el('h3', 'quo-name', t('usage.unavailable'));
+    heading.id = USAGE_ERROR_HEADING_ID;
+    head.append(heading);
+    const actions = el('div', 'quo-error-actions');
+    const retry = el('button', 'small-button usage-retry', t('button.retry'));
+    retry.type = 'button';
+    retry.disabled = state.busy;
+    retry.addEventListener('click', () => {
+      retryFromError();
+    });
+    actions.append(retry);
+    if (shouldOfferSettings(error)) {
+      const open = el('button', 'small-button secondary usage-open-settings', t('button.openSettings'));
+      open.type = 'button';
+      open.addEventListener('click', () => {
+        openSettings();
+      });
+      actions.append(open);
+    }
+    node.append(head, el('p', 'usage-err', formatPanelError(error)), actions);
+    usageErrorBox.append(node);
+    usageErrorBox.hidden = false;
     setText(usageStamp, '—');
   };
 
@@ -1567,6 +1695,11 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       return;
     }
     pendingUsageRender = false;
+    clear(usageErrorBox);
+    usageErrorBox.hidden = true;
+    chartShell.hidden = false;
+    chartLegend.hidden = false;
+    sinceLine.hidden = false;
 
     const totals = usage.totals;
 
@@ -1616,7 +1749,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       sinceLine,
       usage.since ? t('usage.since', { when: formatWhen(usage.since) }) : t('usage.sinceUnknown'),
     );
-    const stampPeriod = isPeriod(usage.period) ? usage.period : state.period;
+    const stampPeriod = isPeriod(usage.period) ? usage.period : state.usagePeriod;
     setText(usageStamp, `${t(`period.${stampPeriod}`)} · ${localStamp(state.usageUpdatedAt ?? undefined)}`);
 
     if (!state.config) {
@@ -1626,7 +1759,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       );
     }
 
-    renderChart(usage.series, isPeriod(usage.period) ? usage.period : state.period);
+    renderChart(usage.series, isPeriod(usage.period) ? usage.period : state.usagePeriod);
 
     setText(
       footer,
@@ -1992,7 +2125,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       });
       actions.append(open);
     }
-    node.append(head, el('p', 'quota-err', error.message), actions);
+    node.append(head, el('p', 'quota-err', formatPanelError(error)), actions);
     quotaList.append(node);
     setText(quotaStamp, '—');
     updateQuotaToggleAll();
@@ -2447,11 +2580,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       quotaOrderNote.removeAttribute('aria-label');
       return;
     }
+    const message = formatErrorDescriptor(state.orderError);
     setMessage(quotaOrderNote, t('quota.orderNotSaved'));
-    quotaOrderNote.title = state.orderError;
+    quotaOrderNote.title = message;
     quotaOrderNote.setAttribute(
       'aria-label',
-      t('quota.orderNotSavedDetail', { message: state.orderError }),
+      t('quota.orderNotSavedDetail', { message }),
     );
   };
 
@@ -2520,9 +2654,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     const answer = await postJson('/config/order', { order });
     if (disposed) return;
     if (!answer.ok) {
-      state.orderError = answer.message;
+      state.orderError = answer.error.descriptor;
       updateOrderNote();
-      announce(t('quota.orderNotSavedDetail', { message: answer.message }));
+      announce(t('quota.orderNotSavedDetail', { message: formatErrorDescriptor(state.orderError) }));
       return;
     }
     const value = answer.value;
@@ -2810,7 +2944,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       if (state.usage !== null) {
         renderUsage();
       } else if (state.usageError !== null) {
-        renderUsageError();
+        renderUsageError(state.usageError);
       }
     }
     if (pendingQuotasRender) {
@@ -2829,6 +2963,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     state.busy = busy;
     refreshButton.update({ loading: busy });
     bannerRetryButton.disabled = busy;
+    for (const button of usageErrorBox.querySelectorAll<HTMLButtonElement>('.usage-retry')) {
+      button.disabled = busy;
+    }
     for (const button of quotaList.querySelectorAll<HTMLButtonElement>('.quo-retry')) {
       button.disabled = busy;
     }
@@ -2845,12 +2982,46 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     }
   };
 
+  const setQuotasLoading = (loading: boolean): void => {
+    if (loading) {
+      quotaCard.dataset.loading = 'true';
+      quotaCard.setAttribute('aria-busy', 'true');
+    } else {
+      delete quotaCard.dataset.loading;
+      quotaCard.setAttribute('aria-busy', 'false');
+    }
+  };
+
+  const syncPeriodButtons = (): void => {
+    for (const [value, button] of periodButtons) {
+      button.setAttribute('aria-pressed', value === state.usagePeriod ? 'true' : 'false');
+      if (state.pendingPeriod === value) {
+        button.dataset.pending = 'true';
+      } else {
+        delete button.dataset.pending;
+      }
+    }
+  };
+
+  const retryFromError = (): void => {
+    if (
+      state.failedPeriod !== null &&
+      state.usageError !== null &&
+      state.configError === null &&
+      state.quotasError === null
+    ) {
+      void cycle('period', { period: state.failedPeriod });
+      return;
+    }
+    void cycle('manual');
+  };
+
   type CycleMode = 'auto' | 'manual' | 'period' | 'save-config' | 'save-snapshot';
   let activeCycle: Promise<boolean> | null = null;
 
   const cycle = async (
     mode: CycleMode,
-    options?: { rerenderQuotas?: boolean },
+    options?: { rerenderQuotas?: boolean; period?: Period },
   ): Promise<boolean> => {
     if (disposed) return false;
     if (mode === 'auto' && rateLimitUntil !== null && Date.now() < rateLimitUntil) {
@@ -2866,11 +3037,22 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     }
 
     const run = (async (): Promise<boolean> => {
+      const targetPeriod =
+        mode === 'period'
+          ? (options?.period ?? state.pendingPeriod ?? state.failedPeriod ?? state.usagePeriod)
+          : state.usagePeriod;
       setBusy(true);
-      if (mode === 'period') setUsageLoading(true);
+      if (mode === 'period') {
+        state.pendingPeriod = targetPeriod;
+        syncPeriodButtons();
+        setUsageLoading(true);
+      } else if (mode === 'save-snapshot') {
+        setUsageLoading(true);
+        setQuotasLoading(true);
+      }
       try {
         if (mode === 'period') {
-          return await loadUsage();
+          return await loadUsage(targetPeriod);
         }
         if (mode === 'save-config') {
           const ok = await loadConfig();
@@ -2882,7 +3064,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
         }
         return await loadSnapshot({ manual: mode === 'manual', runInit: true });
       } finally {
-        if (mode === 'period') setUsageLoading(false);
+        if (mode === 'period') {
+          state.pendingPeriod = null;
+          syncPeriodButtons();
+          setUsageLoading(false);
+        } else if (mode === 'save-snapshot') {
+          setUsageLoading(false);
+          setQuotasLoading(false);
+        }
         activeCycle = null;
         setBusy(false);
       }
@@ -2893,12 +3082,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   };
 
   const selectPeriod = (period: Period): void => {
-    const changed = period !== state.period;
-    state.period = period;
-    for (const [value, button] of periodButtons) {
-      button.setAttribute('aria-pressed', value === period ? 'true' : 'false');
-    }
-    if (changed) void cycle('period');
+    if (state.busy || period === state.usagePeriod) return;
+    void cycle('period', { period });
   };
 
   for (const [period, button] of periodButtons) {
@@ -3474,11 +3659,11 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   let settingsTesting = false;
   let settingsTestSeq = 0;
   let lastTestReport: ConnectionTestReport | null = null;
-  let lastTestRequestError: string | null = null;
+  let lastTestRequestError: ErrorDescriptor | null = null;
   /** Observed presence of env var names in the service environment (never their values). */
   const knownEnvPresence = new Map<string, boolean>();
   let settingsCreateConfirm = false;
-  let settingsLoadError: string | null = null;
+  let settingsLoadError: ErrorDescriptor | null = null;
   let settingsConflict = false;
   let settingsRebuildNotice = false;
   let settingsRaw: ConfigRawReport | null = null;
@@ -3534,12 +3719,39 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const isDirty = (): boolean => rawEdited || formEdited;
   const currentPath = (): string => settingsRaw?.configPath ?? state.config?.configPath ?? '';
 
-  const setActionStatus = (message = '', tone: 'neutral' | 'success' | 'error' = 'neutral'): void => {
+  type ActionStatusState = {
+    tone: 'neutral' | 'success' | 'error';
+    text?: string;
+    error?: ErrorDescriptor;
+    wrapperKey?: string;
+  };
+  let actionStatusState: ActionStatusState | null = null;
+
+  const renderActionStatus = (): void => {
+    const tone = actionStatusState?.tone ?? 'neutral';
+    const message = actionStatusState
+      ? actionStatusState.error
+        ? actionStatusState.wrapperKey
+          ? t(actionStatusState.wrapperKey, { message: formatErrorDescriptor(actionStatusState.error) })
+          : formatErrorDescriptor(actionStatusState.error)
+        : (actionStatusState.text ?? '')
+      : '';
     const isError = tone === 'error' && message !== '';
     actionStatus.setAttribute('role', isError ? 'alert' : 'status');
     actionStatus.setAttribute('aria-live', isError ? 'assertive' : 'polite');
     setText(actionStatus, message);
     actionStatus.dataset.tone = tone;
+  };
+
+  const setActionStatus = (message = '', tone: 'neutral' | 'success' | 'error' = 'neutral'): void => {
+    actionStatusState = message === '' ? null : { tone, text: message };
+    renderActionStatus();
+  };
+
+  const setActionErrorStatus = (error: ErrorDescriptor, wrapperKey?: string): void => {
+    actionStatusState =
+      wrapperKey === undefined ? { tone: 'error', error } : { tone: 'error', error, wrapperKey };
+    renderActionStatus();
   };
 
   const showToast = (message: string): void => {
@@ -3697,7 +3909,11 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       testResultCard.hidden = false;
       testResultCard.dataset.tone = 'error';
       testResultCard.append(
-        el('p', 'connection-test-title', t('settings.test.requestFailed', { message: lastTestRequestError })),
+        el(
+          'p',
+          'connection-test-title',
+          t('settings.test.requestFailed', { message: formatErrorDescriptor(lastTestRequestError) }),
+        ),
       );
       return;
     }
@@ -4599,7 +4815,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       initState,
       settingsRebuildNotice,
       settingsConflict,
-      initMessage ? [initMessage.key, initMessage.vars ?? null, initMessage.messageKey ?? null] : null,
+      initMessage
+        ? [initMessage.key, initMessage.vars ?? null, initMessage.messageKey ?? null, initMessage.error ?? null]
+        : null,
       report
         ? [
             report.configPath,
@@ -4636,6 +4854,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     settingsNoticesSignature = signature;
     clear(settingsNotices);
 
+    const settingsLoadErrorText =
+      settingsLoadError !== null ? formatErrorDescriptor(settingsLoadError) : null;
+    const configLoadErrorText =
+      state.configLoadError !== null ? formatErrorDescriptor(state.configLoadError) : null;
     if (settingsLoading) {
       const notice = createNotice('neutral', []);
       const line = el('div', 'loading-line');
@@ -4644,18 +4866,18 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       line.append(spinner, el('span', '', t('settings.loading')));
       notice.append(line);
       settingsNotices.append(notice);
-    } else if (settingsLoadError !== null) {
+    } else if (settingsLoadErrorText !== null) {
       settingsNotices.append(
         createNotice(
           'error',
-          [t('config.loadFailed', { message: settingsLoadError })],
+          [t('config.loadFailed', { message: settingsLoadErrorText })],
           [{ label: t('settings.retry'), onClick: () => void loadSettingsRaw() }],
         ),
       );
     }
-    if (state.configLoadError !== null && state.configLoadError !== settingsLoadError) {
+    if (configLoadErrorText !== null && configLoadErrorText !== settingsLoadErrorText) {
       settingsNotices.append(
-        createNotice('warning', [t('config.loadFailed', { message: state.configLoadError })]),
+        createNotice('warning', [t('config.loadFailed', { message: configLoadErrorText })]),
       );
     }
 
@@ -4770,9 +4992,11 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     }
 
     if (initMessage) {
-      const vars = initMessage.messageKey
-        ? { ...initMessage.vars, message: t(initMessage.messageKey) }
-        : initMessage.vars;
+      const vars = initMessage.error
+        ? { ...initMessage.vars, message: formatErrorDescriptor(initMessage.error) }
+        : initMessage.messageKey
+          ? { ...initMessage.vars, message: t(initMessage.messageKey) }
+          : initMessage.vars;
       settingsNotices.append(createNotice('warning', [t(initMessage.key, vars)]));
     }
   };
@@ -4892,6 +5116,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     updateApiKeyIndicator();
     renderConnectionTestResult();
     renderOrderList();
+    renderActionStatus();
     if (settingsOpen) {
       renderSettingsHeader();
       renderSettingsNotices();
@@ -4968,7 +5193,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     settingsLoading = false;
     if (!answer.ok) {
       settingsRaw = null;
-      settingsLoadError = answer.message;
+      settingsLoadError = answer.error.descriptor;
       renderSettingsSurface();
       return false;
     }
@@ -4981,7 +5206,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       !isSettingsValues(value.values)
     ) {
       settingsRaw = null;
-      settingsLoadError = t('error.shape.configRaw');
+      settingsLoadError = { source: 'key', key: 'error.shape.configRaw' };
       renderSettingsSurface();
       return false;
     }
@@ -5034,7 +5259,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     settingsCreating = false;
     if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
     if (!answer.ok) {
-      setActionStatus(t('config.create.failed', { message: answer.message }), 'error');
+      setActionErrorStatus(answer.error.descriptor, 'config.create.failed');
       renderSettingsSurface();
       return;
     }
@@ -5122,14 +5347,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq) return;
 
     if (!answer.ok) {
-      if (answer.kind === 'config-conflict') {
+      if (answer.error.kind === 'config-conflict') {
         settingsConflict = true;
-        setActionStatus(answer.message, 'error');
+        setActionErrorStatus(answer.error.descriptor);
         renderSettingsSurface();
         const lastNotice = settingsNotices.lastElementChild;
         lastNotice?.querySelector<HTMLButtonElement>('button')?.focus();
       } else {
-        setActionStatus(answer.message, 'error');
+        setActionErrorStatus(answer.error.descriptor);
         renderSettingsSurface();
       }
       return;
@@ -5158,7 +5383,17 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       state.usageUpdatedAt = null;
       state.usageError = null;
       state.quotasError = null;
+      state.failedPeriod = null;
+      state.pendingPeriod = null;
       rateLimitUntil = null;
+      quotaListSignature = null;
+      pendingUsageRender = false;
+      pendingQuotasRender = false;
+      renderUsageSkeleton();
+      renderQuotaSkeleton();
+      setText(quotaStamp, '');
+      updateQuotaToggleAll();
+      syncHealthUi();
     }
     const refreshOk = await cycle(
       needsDataRefresh ? 'save-snapshot' : 'save-config',
@@ -5246,13 +5481,13 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     }
     settingsTesting = false;
     if (!answer.ok) {
-      lastTestRequestError = answer.message;
+      lastTestRequestError = answer.error.descriptor;
       renderConnectionTestResult();
       renderSettingsControls();
       return;
     }
     if (!isConnectionTestReport(answer.value)) {
-      lastTestRequestError = t('settings.test.upstreamError');
+      lastTestRequestError = { source: 'key', key: 'settings.test.upstreamError' };
       renderConnectionTestResult();
       renderSettingsControls();
       return;

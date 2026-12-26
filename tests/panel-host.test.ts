@@ -7588,6 +7588,320 @@ describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direct
   });
 });
 
+describe('panel period state machine, endpoint skeletons, usage error card, and live error re-translation', () => {
+  test('period switch failure keeps committed today selection, retains data with stale marker, and retries only 7d usage', async () => {
+    let release7d!: () => void;
+    let fail7d = true;
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/usage' && request.query?.period === '7d') {
+        await new Promise<void>((resolve) => {
+          release7d = resolve;
+        });
+        if (fail7d) {
+          return {
+            status: 504,
+            body: JSON.stringify({
+              error: { kind: 'upstream-timeout', status: 504, message: 'timed out' },
+            }),
+          };
+        }
+        return json(usageReport('7d'));
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    expect(periodButton('today').getAttribute('aria-pressed')).toBe('true');
+    expect(periodButton('7d').getAttribute('aria-pressed')).toBe('false');
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+
+    host.requests.length = 0;
+    periodButton('7d').click();
+    await tick();
+
+    // While 7d request is in flight: committed selection stays on today, 7d shows pending feedback.
+    const usageCard = root.querySelectorAll<HTMLElement>('section.card')[0]!;
+    expect(periodButton('today').getAttribute('aria-pressed')).toBe('true');
+    expect(periodButton('7d').getAttribute('aria-pressed')).toBe('false');
+    expect(periodButton('7d').dataset.pending).toBe('true');
+    expect(usageCard.dataset.loading).toBe('true');
+    expect(usageCard.getAttribute('aria-busy')).toBe('true');
+
+    // Request fails: selection stays on today, data & stale badge & error banner are shown.
+    release7d();
+    await drain();
+
+    expect(periodButton('today').getAttribute('aria-pressed')).toBe('true');
+    expect(periodButton('7d').getAttribute('aria-pressed')).toBe('false');
+    expect(periodButton('7d').dataset.pending).toBeUndefined();
+    expect(usageCard.dataset.loading).toBeUndefined();
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+    expect((root.querySelector('.usage-stamp-slot .stamp-stale') as HTMLElement).hidden).toBe(false);
+    expect(banner().hidden).toBe(false);
+    expect(text(bannerText())).toContain('did not answer in time');
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['GET', '/v1/magpie/usage', { period: '7d' }],
+    ]);
+
+    // Clicking banner Retry only retries 7d usage — never /v1/magpie/quotas or /v1/magpie/snapshot.
+    host.requests.length = 0;
+    fail7d = false;
+    (root.querySelector('.banner-retry') as HTMLButtonElement).click();
+    await tick();
+    expect(periodButton('7d').dataset.pending).toBe('true');
+    expect(periodButton('today').getAttribute('aria-pressed')).toBe('true');
+
+    release7d();
+    await drain();
+
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['GET', '/v1/magpie/usage', { period: '7d' }],
+    ]);
+    expect(periodButton('7d').getAttribute('aria-pressed')).toBe('true');
+    expect(periodButton('today').getAttribute('aria-pressed')).toBe('false');
+    expect(periodButton('7d').dataset.pending).toBeUndefined();
+    expect(banner().hidden).toBe(true);
+    expect((root.querySelector('.usage-stamp-slot .stamp-stale') as HTMLElement).hidden).toBe(true);
+  });
+
+  test('saving changed endpoint immediately renders KPI, chart, and quota skeletons with loading state before snapshot returns', async () => {
+    let holdNextSnapshot = false;
+    let releaseSnapshot!: () => void;
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        if (holdNextSnapshot) {
+          await new Promise<void>((resolve) => {
+            releaseSnapshot = resolve;
+          });
+          return json(
+            snapshotReport({
+              config: configReport({ baseUrl: 'https://next-gw.example', host: 'next-gw.example', loopback: false }),
+            }),
+          );
+        }
+        return json(snapshotReport());
+      }
+      if (request.method === 'POST' && request.path === '/config/save') {
+        holdNextSnapshot = true;
+        return json({ ok: true, revision: 'rev-next' });
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+    expect(root.querySelectorAll('.quo-card .quo-name').length).toBe(3);
+
+    await openSettings();
+    setAndFire(formInput('#settings-base-url'), 'https://next-gw.example');
+    await tick();
+    (root.querySelector('.settings-action-primary') as HTMLButtonElement).click();
+    await tick();
+    await tick();
+
+    // Before the new snapshot resolves: skeletons & loading flags are active, old numbers/stamps cleared.
+    const [usageCard, quotaCard] = [...root.querySelectorAll<HTMLElement>('section.card')];
+    expect(usageCard!.dataset.loading).toBe('true');
+    expect(usageCard!.getAttribute('aria-busy')).toBe('true');
+    expect(quotaCard!.dataset.loading).toBe('true');
+    expect(quotaCard!.getAttribute('aria-busy')).toBe('true');
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(5);
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-sub')).toHaveLength(5);
+    expect(root.querySelector('.chart .skeleton-bars')).not.toBeNull();
+    expect(root.querySelectorAll('.quotas .quo-skeleton')).toHaveLength(2);
+    expect(text(root.querySelector('.usage-stamp-slot .stamp:not(.stamp-stale)'))).toBe('—');
+    expect(text(root.querySelector('.quota-head-actions .stamp-slot .stamp:last-child'))).toBe('');
+    expect(root.textContent).not.toContain('3.5k');
+
+    releaseSnapshot();
+    await drain();
+
+    expect(usageCard!.dataset.loading).toBeUndefined();
+    expect(usageCard!.getAttribute('aria-busy')).toBe('false');
+    expect(quotaCard!.dataset.loading).toBeUndefined();
+    expect(quotaCard!.getAttribute('aria-busy')).toBe('false');
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(0);
+    expect(root.querySelectorAll('.quotas .quo-skeleton')).toHaveLength(0);
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+  });
+
+  test('first-load usage failure renders inline usage error card with heading, reason, retry, and conditional settings button', async () => {
+    let failUsage = true;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            usage: failUsage
+              ? {
+                  ok: false,
+                  error: {
+                    kind: 'upstream-unauthorized',
+                    status: 401,
+                    message: 'bad token',
+                    endpoint: 'https://gw.example',
+                  },
+                }
+              : { ok: true, value: usageReport('today') },
+            quotas: { ok: true, value: quotaReport({ kept: true }) },
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const usageError = root.querySelector<HTMLElement>('.usage-error');
+    expect(usageError).not.toBeNull();
+    expect(usageError!.getAttribute('aria-labelledby')).toBe('usage-error-heading');
+    expect(text(root.querySelector('#usage-error-heading'))).toBe('Usage unavailable');
+    expect(text(root.querySelector('.usage-error .usage-err'))).toContain('HTTP 401');
+    expect(text(root.querySelector('.usage-error .usage-err'))).toContain('https://gw.example');
+    expect(root.querySelector('.usage-error .usage-retry')).not.toBeNull();
+    expect(root.querySelector('.usage-error .usage-open-settings')).not.toBeNull();
+    expect(root.textContent).not.toContain('No usage data.');
+    expect((root.querySelector('.since') as HTMLElement).hidden).toBe(true);
+
+    // Clicking Open settings inside usage error card opens Settings modal.
+    (root.querySelector('.usage-error .usage-open-settings') as HTMLButtonElement).click();
+    await drain();
+    expect((root.querySelector('#settings-layer') as HTMLElement).hidden).toBe(false);
+    (root.querySelector('.settings-close') as HTMLButtonElement).click();
+    await tick();
+
+    // Clicking inline Retry recovers usage and hides the usage error card.
+    failUsage = false;
+    (root.querySelector('.usage-error .usage-retry') as HTMLButtonElement).click();
+    await drain();
+
+    expect(root.querySelector('.usage-error')).toBeNull();
+    expect((root.querySelector('.usage-error-slot') as HTMLElement).hidden).toBe(true);
+    expect((root.querySelector('.since') as HTMLElement).hidden).toBe(false);
+    expect([...root.querySelectorAll('.kpi .kpi-value')][0]?.textContent).toBe('3.5k');
+  });
+
+  test('switching locale dynamically re-translates banner, usage error card, quota error card, order error, and settings errors', async () => {
+    // Part 1: Banner, usage error card, and quota error card re-translate on host locale change.
+    const hostA = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            usage: {
+              ok: false,
+              error: { kind: 'upstream-timeout', status: 504, message: 'timeout' },
+            },
+            quotas: {
+              ok: false,
+              error: { kind: 'upstream-network', message: 'conn refused' },
+            },
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(hostA, { locale: 'en' });
+    await drain();
+
+    expect(text(root.querySelector('#usage-error-heading'))).toBe('Usage unavailable');
+    expect(text(root.querySelector('.usage-error .usage-err'))).toContain('did not answer in time');
+    expect(text(root.querySelector('#quotas-error-heading'))).toBe('Quotas unavailable');
+    expect(text(root.querySelector('.quo-error .quota-err'))).toContain('could not be reached');
+    expect(text(bannerText())).toContain('did not answer in time');
+    expect(text(bannerText())).toContain('could not be reached');
+
+    // Switch host locale to zh-CN while errors are active.
+    hostA.emitReady({ locale: 'zh-CN' });
+    await drain();
+
+    expect(text(root.querySelector('#usage-error-heading'))).toBe('用量不可用');
+    expect(text(root.querySelector('.usage-error .usage-err'))).toContain('网关未及时响应');
+    expect(text(root.querySelector('#quotas-error-heading'))).toBe('配额不可用');
+    expect(text(root.querySelector('.quo-error .quota-err'))).toContain('无法连接网关');
+    expect(text(bannerText())).toContain('网关未及时响应');
+    expect(text(bannerText())).toContain('无法连接网关');
+
+    // Switch back to en.
+    hostA.emitReady({ locale: 'en' });
+    await drain();
+
+    expect(text(root.querySelector('#usage-error-heading'))).toBe('Usage unavailable');
+    expect(text(root.querySelector('.usage-error .usage-err'))).toContain('did not answer in time');
+    expect(text(root.querySelector('.quo-error .quota-err'))).toContain('could not be reached');
+
+    handle?.dispose();
+    handle = null;
+    root.innerHTML = '';
+
+    // Part 2: Quota order-not-saved error, settings load error, and connection-test error re-translate.
+    let failRaw = false;
+    const hostB = makeHost((request) => {
+      if (request.method === 'POST' && request.path === '/config/order') {
+        return {
+          status: 502,
+          body: JSON.stringify({ error: { kind: 'upstream-timeout', message: 'order timeout' } }),
+        };
+      }
+      if (request.path === '/config/raw' && failRaw) {
+        return {
+          status: 503,
+          body: JSON.stringify({ error: { kind: 'upstream-network', message: 'raw down' } }),
+        };
+      }
+      if (request.method === 'POST' && request.path === '/config/test') {
+        return {
+          status: 502,
+          body: JSON.stringify({ error: { kind: 'upstream-timeout', message: 'test timeout' } }),
+        };
+      }
+      return respondOk(request);
+    });
+
+    start(hostB, { locale: 'en' });
+    await drain();
+
+    // Trigger quota card reorder failure.
+    pressKey(0, 'ArrowDown');
+    await drain();
+    const orderNote = root.querySelector<HTMLElement>('.stamp-error')!;
+    expect(orderNote.hidden).toBe(false);
+    expect(orderNote.textContent).toBe('order not saved');
+    expect(orderNote.title).toContain('did not answer in time');
+
+    // Open settings and trigger connection test request failure.
+    await openSettings();
+    (root.querySelector('#settings-test-connection') as HTMLButtonElement).click();
+    await drain();
+    expect(text(root.querySelector('.connection-test-title'))).toContain('did not answer in time');
+
+    // Switch host locale to zh-CN while order error & test request error are visible.
+    hostB.emitReady({ locale: 'zh-CN' });
+    await drain();
+    expect(orderNote.textContent).toBe('顺序未保存');
+    expect(orderNote.title).toContain('网关未及时响应');
+    expect(orderNote.getAttribute('aria-label')).toContain('网关未及时响应');
+    expect(text(root.querySelector('.connection-test-title'))).toContain('网关未及时响应');
+
+    // Now trigger settings raw load error in zh-CN, then switch back to en.
+    (root.querySelector('.settings-close') as HTMLButtonElement).click();
+    await tick();
+    failRaw = true;
+    await openSettings();
+    expect(text(root.querySelector('.settings-notices'))).toContain('无法连接网关');
+
+    hostB.emitReady({ locale: 'en' });
+    await drain();
+    expect(text(root.querySelector('.settings-notices'))).toContain('could not be reached');
+    expect(orderNote.textContent).toBe('order not saved');
+    expect(orderNote.title).toContain('did not answer in time');
+  });
+});
+
 describe('shared requestJson GET and POST error handling', () => {
   test('GET reports non-200 unstructured JSON by HTTP status without leaking body text', async () => {
     const host = makeHost(usageOnly(json({ detail: 'UPSTREAM_TEXT_SECRET' }, 503)));

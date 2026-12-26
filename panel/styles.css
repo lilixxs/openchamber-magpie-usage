@@ -192,6 +192,11 @@ body .oc-sdk-badge[data-tone] {
   font-weight: 600;
 }
 
+.segment[data-pending='true'] {
+  background: color-mix(in srgb, var(--oc-primary) 14%, transparent);
+  color: var(--oc-fg);
+}
+
 .segment:disabled {
   cursor: default;
   opacity: 0.6;
@@ -268,7 +273,8 @@ body .oc-sdk-badge[data-tone] {
 
 .card[data-loading='true'] .kpis,
 .card[data-loading='true'] .chart,
-.card[data-loading='true'] .since {
+.card[data-loading='true'] .since,
+.card[data-loading='true'] .quotas {
   opacity: 0.55;
   transition: opacity 150ms ease;
 }
@@ -1027,12 +1033,27 @@ body .oc-sdk-badge[data-tone] {
   font: inherit;
 }
 
+.usage-error-slot[hidden] {
+  display: none;
+}
+
+.usage-error {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px 9px;
+  border: 1px solid color-mix(in srgb, var(--oc-error) 45%, transparent);
+  border-radius: calc(var(--oc-radius) - 1px);
+  background: color-mix(in srgb, var(--oc-error) 4%, transparent);
+}
+
 .quo-error {
   border-color: color-mix(in srgb, var(--oc-error) 45%, transparent);
   background: color-mix(in srgb, var(--oc-error) 4%, transparent);
 }
 
-.quota-err {
+.quota-err,
+.usage-err {
   margin: 0;
   color: color-mix(in srgb, var(--oc-error-text) 88%, var(--oc-fg));
   font-size: 0.875rem;
