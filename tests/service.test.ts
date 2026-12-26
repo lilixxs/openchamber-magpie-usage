@@ -2231,6 +2231,45 @@ describe('GET /v1/magpie/snapshot', () => {
     expect(snapshot.quotas.value.cards).toHaveLength(1);
   });
 
+  test('propagates upstream-rate-limited, retryAfterSeconds, and endpoint through snapshot', async () => {
+    const fixedNow = Date.parse('2026-12-26T12:00:00.000Z');
+    const httpDate = new Date(fixedNow + 120_000).toUTCString();
+    const gateway = await startGateway((req) => {
+      if (req.path === '/v1/magpie/usage') {
+        return {
+          status: 429,
+          headers: { 'retry-after': '30' },
+          body: JSON.stringify({ error: 'too many requests' }),
+        };
+      }
+      return {
+        status: 429,
+        headers: { 'retry-after': httpDate },
+        body: JSON.stringify({ error: 'quota rate limit' }),
+      };
+    });
+    const configPath = writeConfig(tempDir(), { baseUrl: gateway.url });
+    const service = await startService({ configPath, now: () => fixedNow });
+
+    const answer = await call(service.url, '/v1/magpie/snapshot?period=today&kept=1');
+    expect(answer.status).toBe(200);
+    const snapshot = JSON.parse(answer.body);
+    expect(snapshot.usage.ok).toBe(false);
+    expect(snapshot.usage.error).toMatchObject({
+      kind: 'upstream-rate-limited',
+      status: 429,
+      retryAfterSeconds: 30,
+      endpoint: gateway.url,
+    });
+    expect(snapshot.quotas.ok).toBe(false);
+    expect(snapshot.quotas.error).toMatchObject({
+      kind: 'upstream-rate-limited',
+      status: 429,
+      retryAfterSeconds: 120,
+      endpoint: gateway.url,
+    });
+  });
+
   test('reads the config file from disk only once per snapshot request', async () => {
     const gateway = await startGateway((req) => {
       if (req.path === '/v1/magpie/usage') return { status: 200, body: JSON.stringify(sampleUsage) };

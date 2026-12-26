@@ -5,6 +5,8 @@ import { describe, expect, test } from 'bun:test';
 import {
   DEFAULT_LOW_QUOTA_THRESHOLD,
   decodeQuotas,
+  describeServiceError,
+  isServiceError,
   type QuotaCard,
   type QuotaWindow,
 } from '../src/shared/magpie.ts';
@@ -396,5 +398,19 @@ describe('low-quota thresholds', () => {
     expect(isLowQuota(100, 'r-magpie/gemini', thresholds)).toBe(true);
     expect(isLowQuota(0.5, 'r-magpie/other', thresholds)).toBe(true);
     expect(isLowQuota(0.6, 'r-magpie/other', thresholds)).toBe(false);
+  });
+});
+
+describe('quota error contract', () => {
+  test('recognises upstream-rate-limited with retryAfterSeconds and endpoint', () => {
+    const err = {
+      kind: 'upstream-rate-limited' as const,
+      message: describeServiceError('upstream-rate-limited'),
+      status: 429,
+      retryAfterSeconds: 45,
+      endpoint: 'https://gateway.example',
+    };
+    expect(isServiceError(err)).toBe(true);
+    expect(err.message).toContain('HTTP 429');
   });
 });

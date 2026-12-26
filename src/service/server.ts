@@ -112,7 +112,7 @@ const statusFor = (kind: ServiceErrorKind): number => {
 const fail = (
   response: ServerResponse,
   kind: ServiceErrorKind,
-  extra: { status?: number; endpoint?: string; message?: string } = {},
+  extra: { status?: number; endpoint?: string; message?: string; retryAfterSeconds?: number } = {},
 ): void => {
   const body: ServiceErrorBody = {
     error: {
@@ -120,6 +120,7 @@ const fail = (
       message: extra.message ?? 'The local service answered with an unknown error.',
       ...(extra.status === undefined ? {} : { status: extra.status }),
       ...(extra.endpoint === undefined ? {} : { endpoint: extra.endpoint }),
+      ...(extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }),
     },
   };
   writeJson(response, statusFor(kind), body);
@@ -267,6 +268,7 @@ export const createService = (options: ServiceOptions): LocalService => {
       query,
       timeoutMs: upstreamTimeoutMs,
       fetchImpl,
+      now,
       ...(maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }),
     });
 
@@ -274,6 +276,7 @@ export const createService = (options: ServiceOptions): LocalService => {
     kind: failure.kind,
     message: failure.message,
     ...(failure.status === undefined ? {} : { status: failure.status }),
+    ...(failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds }),
     endpoint,
   });
 

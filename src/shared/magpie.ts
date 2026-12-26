@@ -1127,6 +1127,7 @@ export type ServiceErrorKind =
   | 'internal'
   | 'upstream-unauthorized'
   | 'upstream-forbidden'
+  | 'upstream-rate-limited'
   | 'upstream-status'
   | 'upstream-timeout'
   | 'upstream-network'
@@ -1141,6 +1142,7 @@ export type ServiceErrorBody = {
     message: string;
     status?: number;
     endpoint?: string;
+    retryAfterSeconds?: number;
   };
 };
 
@@ -1169,6 +1171,8 @@ export const describeServiceError = (kind: ServiceErrorKind | undefined): string
       return 'The gateway rejected the API key (HTTP 401). Check apiKey in the config file.';
     case 'upstream-forbidden':
       return 'The gateway refused this key (HTTP 403). It is limited to other models or accounts.';
+    case 'upstream-rate-limited':
+      return 'The gateway is rate limiting requests (HTTP 429).';
     case 'upstream-status':
       return 'The gateway answered with an unexpected status.';
     case 'upstream-timeout':

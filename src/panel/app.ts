@@ -242,15 +242,34 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const refreshSlot = el('div', 'refresh-slot');
   toolbar.append(segmented, refreshSlot);
 
-  const banner = el('p', 'banner');
+  const banner = el('div', 'banner');
   banner.hidden = true;
   banner.setAttribute('role', 'status');
+  const bannerText = el('p', 'banner-text');
+  const bannerActions = el('div', 'banner-actions');
+  const bannerRetryButton = el('button', 'small-button banner-retry', t('button.retry'));
+  bannerRetryButton.type = 'button';
+  bannerRetryButton.addEventListener('click', () => {
+    void cycle('manual');
+  });
+  const bannerSettingsButton = el('button', 'small-button secondary banner-settings', t('button.openSettings'));
+  bannerSettingsButton.type = 'button';
+  bannerSettingsButton.hidden = true;
+  bannerSettingsButton.addEventListener('click', () => {
+    openSettings();
+  });
+  bannerActions.append(bannerRetryButton, bannerSettingsButton);
+  banner.append(bannerText, bannerActions);
 
   const usageCard = el('section', 'card');
   const usageHead = el('div', 'card-head');
   const usageStamp = el('span', 'stamp', '—');
+  const usageStaleNote = el('span', 'stamp stamp-stale', t('stamp.stale'));
+  usageStaleNote.hidden = true;
+  const usageStampSlot = el('span', 'usage-stamp-slot');
+  usageStampSlot.append(usageStaleNote, usageStamp);
   const usageLabel = el('span', 'label', t('usage.title'));
-  usageHead.append(usageLabel, usageStamp);
+  usageHead.append(usageLabel, usageStampSlot);
   const kpis = el('div', 'kpis');
 
   type Kpi = { label: HTMLElement; value: HTMLElement; sub: HTMLElement };
@@ -287,10 +306,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const quotaCard = el('section', 'card');
   const quotaHead = el('div', 'card-head');
   const quotaStamp = el('span', 'stamp', '');
+  const quotaStaleNote = el('span', 'stamp stamp-stale', t('stamp.stale'));
+  quotaStaleNote.hidden = true;
   const quotaOrderNote = el('span', 'stamp stamp-error', '');
   quotaOrderNote.hidden = true;
   const quotaStampSlot = el('span', 'stamp-slot');
-  quotaStampSlot.append(quotaOrderNote, quotaStamp);
+  quotaStampSlot.append(quotaOrderNote, quotaStaleNote, quotaStamp);
   const quotaLabel = el('span', 'label', t('quotas.title'));
   quotaHead.append(quotaLabel, quotaStampSlot);
   const quotaList = el('div', 'quotas');
@@ -329,6 +350,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   /* State                                                                      */
   /* -------------------------------------------------------------------------- */
 
+  type PanelError = {
+    message: string;
+    kind?: ServiceErrorKind;
+    status?: number;
+    endpoint?: string;
+    retryAfterSeconds?: number;
+  };
+
   type State = {
     period: Period;
     config: ConfigReport | null;
@@ -338,8 +367,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
      * good report, so "cannot check" is never mistaken for a file state.
      */
     configLoadError: string | null;
+    configError: PanelError | null;
     usage: UsageReport | null;
+    usageError: PanelError | null;
+    usageUpdatedAt: number | null;
     quotas: QuotaReport | null;
+    quotasError: PanelError | null;
+    quotasUpdatedAt: number | null;
     /** Card order as last read from or written to the config file. */
     order: string[];
     /** Keys of the cards whose body is open. */
@@ -357,8 +391,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     period: 'today',
     config: null,
     configLoadError: null,
+    configError: null,
     usage: null,
+    usageError: null,
+    usageUpdatedAt: null,
     quotas: null,
+    quotasError: null,
+    quotasUpdatedAt: null,
     order: [],
     openCards: new Set<string>(),
     openDefaulted: false,
@@ -366,6 +405,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     orderError: null,
     busy: false,
   };
+
+  let hostServiceStatus: ServiceStatus | 'outside' | 'unknown' | null = null;
+  let rateLimitUntil: number | null = null;
+  const DEFAULT_RATE_LIMIT_BACKOFF_SECONDS = 60;
 
   let activeFontScale = DEFAULT_FONT_SCALE;
 
@@ -508,6 +551,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
     setText(quotaLabel, t('quotas.title'));
     setText(footer, t('footer.data'));
+    setText(bannerRetryButton, t('button.retry'));
+    setText(bannerSettingsButton, t('button.openSettings'));
+    setText(usageStaleNote, t('stamp.stale'));
+    setText(quotaStaleNote, t('stamp.stale'));
     applySettingsLabels();
 
     refreshButton.update({ label: t('button.refresh') });
@@ -517,7 +564,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     else renderSettingsSurface();
     if (state.usage) renderUsage();
     if (state.quotas) renderQuotas();
+    else if (state.quotasError) renderQuotaError(state.quotasError);
     if (!state.config && !state.usage) setText(subtitle, t('panel.subtitle'));
+    syncHealthUi();
   };
 
   let localeToken = 0;
@@ -598,6 +647,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         return t('error.service.unauthorized');
       case 'upstream-forbidden':
         return t('error.service.forbidden');
+      case 'upstream-rate-limited':
+        return t('error.service.rateLimited');
       case 'upstream-status':
         return t('error.service.status');
       case 'upstream-timeout':
@@ -619,12 +670,53 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   type Fetched =
     | { ok: true; value: unknown }
-    | { ok: false; message: string; kind?: ServiceErrorKind; status?: number };
+    | {
+        ok: false;
+        message: string;
+        kind?: ServiceErrorKind;
+        status?: number;
+        endpoint?: string;
+        retryAfterSeconds?: number;
+      };
+
+  const normalizeRetryAfter = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
 
   const formatServiceError = (error: ServiceErrorBody['error']): string => {
-    const suffix = error.status === undefined ? '' : ` (HTTP ${error.status})`;
-    return `${serviceErrorText(error.kind)}${suffix}`;
+    const retryAfterSeconds = normalizeRetryAfter(error.retryAfterSeconds);
+    const base =
+      error.kind === 'upstream-rate-limited' && retryAfterSeconds !== undefined && retryAfterSeconds > 0
+        ? t('error.service.rateLimitedRetryAfter', {
+            duration: localizedDuration(retryAfterSeconds * 1000),
+          })
+        : serviceErrorText(error.kind);
+    const statusIncluded = error.status !== undefined && base.includes(`HTTP ${error.status}`);
+    const suffix = error.status === undefined || statusIncluded ? '' : ` (HTTP ${error.status})`;
+    const withStatus = `${base}${suffix}`;
+    const endpoint = typeof error.endpoint === 'string' ? error.endpoint.trim() : '';
+    return endpoint !== '' ? t('error.withEndpoint', { message: withStatus, endpoint }) : withStatus;
   };
+
+  const panelErrorFromService = (error: ServiceErrorBody['error']): PanelError => {
+    const retryAfterSeconds = normalizeRetryAfter(error.retryAfterSeconds);
+    const endpoint =
+      typeof error.endpoint === 'string' && error.endpoint.trim() !== '' ? error.endpoint.trim() : undefined;
+    return {
+      message: formatServiceError(error),
+      kind: error.kind,
+      ...(error.status === undefined ? {} : { status: error.status }),
+      ...(endpoint === undefined ? {} : { endpoint }),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    };
+  };
+
+  const panelErrorFromFetched = (answer: Extract<Fetched, { ok: false }>): PanelError => ({
+    message: answer.message,
+    ...(answer.kind === undefined ? {} : { kind: answer.kind }),
+    ...(answer.status === undefined ? {} : { status: answer.status }),
+    ...(answer.endpoint === undefined ? {} : { endpoint: answer.endpoint }),
+    ...(answer.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: answer.retryAfterSeconds }),
+  });
 
   const fetchJson = async (path: string, query?: Record<string, string>): Promise<Fetched> => {
     let result: { status: number; body: string };
@@ -643,10 +735,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
     if (result.status !== 200) {
       if (isServiceErrorBody(parsed)) {
+        const retryAfterSeconds = normalizeRetryAfter(parsed.error.retryAfterSeconds);
+        const endpoint =
+          typeof parsed.error.endpoint === 'string' && parsed.error.endpoint.trim() !== ''
+            ? parsed.error.endpoint.trim()
+            : undefined;
         return {
           ok: false,
           status: result.status,
           kind: parsed.error.kind,
+          ...(endpoint === undefined ? {} : { endpoint }),
+          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
           message: formatServiceError(parsed.error),
         };
       }
@@ -694,24 +793,115 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
 
+  const recordRateLimit = (error: PanelError): void => {
+    if (error.kind !== 'upstream-rate-limited') return;
+    const waitSeconds =
+      error.retryAfterSeconds !== undefined
+        ? error.retryAfterSeconds
+        : Math.max(refreshSeconds, DEFAULT_RATE_LIMIT_BACKOFF_SECONDS);
+    if (waitSeconds <= 0) return;
+    const until = Date.now() + waitSeconds * 1000;
+    rateLimitUntil = rateLimitUntil === null ? until : Math.max(rateLimitUntil, until);
+  };
+
+  const clearRateLimitIfRecovered = (): void => {
+    if (
+      state.configError?.kind !== 'upstream-rate-limited' &&
+      state.usageError?.kind !== 'upstream-rate-limited' &&
+      state.quotasError?.kind !== 'upstream-rate-limited'
+    ) {
+      rateLimitUntil = null;
+    }
+  };
+
+  const shouldOfferSettings = (error: PanelError | null, isConfigError = false): boolean => {
+    if (!error) return false;
+    if (isConfigError) return true;
+    return (
+      error.kind === 'upstream-unauthorized' ||
+      error.kind === 'upstream-forbidden' ||
+      error.kind === 'upstream-network' ||
+      error.kind === 'upstream-redirect' ||
+      error.kind === 'upstream-timeout' ||
+      error.kind === 'config-conflict'
+    );
+  };
+
+  const syncHealthUi = (): void => {
+    const errors: PanelError[] = [];
+    if (state.configError) errors.push(state.configError);
+    if (state.usageError) errors.push(state.usageError);
+    if (state.quotasError) errors.push(state.quotasError);
+
+    const hasAnyError = errors.length > 0;
+    const hasAnyData = state.usage !== null || state.quotas !== null;
+
+    if (!hasAnyError) {
+      banner.hidden = true;
+      delete banner.dataset.tone;
+      setText(bannerText, '');
+      bannerSettingsButton.hidden = true;
+    } else {
+      const messages: string[] = [];
+      for (const err of errors) {
+        if (!messages.includes(err.message)) messages.push(err.message);
+      }
+      setText(bannerText, messages.join(' · '));
+      const showSettings =
+        shouldOfferSettings(state.configError, true) ||
+        shouldOfferSettings(state.usageError) ||
+        shouldOfferSettings(state.quotasError);
+      bannerSettingsButton.hidden = !showSettings;
+      bannerRetryButton.disabled = state.busy;
+      const isRateLimited = errors.some((err) => err.kind === 'upstream-rate-limited');
+      if (hasAnyData || isRateLimited) {
+        banner.dataset.tone = 'warning';
+      } else {
+        delete banner.dataset.tone;
+      }
+      banner.hidden = false;
+    }
+
+    usageStaleNote.hidden = !(state.usage !== null && state.usageError !== null);
+    quotaStaleNote.hidden = !(state.quotas !== null && state.quotasError !== null);
+
+    if (!hasAnyError) {
+      if (hasAnyData) {
+        setBadge('badge.ready', 'success');
+      } else if (hostServiceStatus !== null && hostServiceStatus !== 'ready') {
+        if (hostServiceStatus === 'outside') setBadge('badge.outside', 'neutral');
+        else if (hostServiceStatus === 'unknown') setBadge('badge.unknown', 'neutral');
+        else setBadge(`badge.${hostServiceStatus}`, toneForStatus(hostServiceStatus));
+      }
+    } else if (hasAnyData) {
+      setBadge('badge.degraded', 'warning');
+    } else {
+      setBadge('badge.error', 'error');
+    }
+  };
+
   /**
    * A failed `/config` read is its own state, never a file state: the last good
    * report is kept for the path, but the card says the file could not be checked
    * and nothing that writes may treat the stale answer as current.
    */
-  const noteConfigLoadFailure = (message: string): void => {
-    state.configLoadError = message;
-    setMessage(banner, message);
+  const noteConfigLoadFailure = (error: PanelError): void => {
+    state.configLoadError = error.message;
+    state.configError = error;
+    recordRateLimit(error);
     renderConfig();
+    syncHealthUi();
     void syncLocale();
   };
 
   const applyConfigReport = (value: unknown): boolean => {
     if (!isRecord(value) || typeof value.configPath !== 'string' || typeof value.baseUrl !== 'string') {
-      noteConfigLoadFailure(t('error.shape.config'));
+      noteConfigLoadFailure({ message: t('error.shape.config') });
       return false;
     }
     state.configLoadError = null;
+    state.configError = null;
+    clearRateLimitIfRecovered();
     state.config = value as unknown as ConfigReport;
     // `providerIcons` and `lowQuotaThresholds` may have changed while the cards
     // were already on screen; update marks and low-quota indicators in place
@@ -726,6 +916,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         : [];
     }
     renderConfig();
+    syncHealthUi();
     void syncLocale();
     return true;
   };
@@ -738,69 +929,91 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const answer = await fetchJson('/config');
     if (disposed) return false;
     if (!answer.ok) {
-      noteConfigLoadFailure(answer.message);
+      noteConfigLoadFailure(panelErrorFromFetched(answer));
       return false;
     }
     return applyConfigReport(answer.value);
   };
 
-  const applyUsageFailure = (message: string): void => {
-    state.usage = null;
-    renderUsageError(message);
+  const applyUsageFailure = (error: PanelError): void => {
+    state.usageError = error;
+    recordRateLimit(error);
+    if (state.usage !== null) {
+      renderUsage();
+    } else {
+      renderUsageError();
+    }
+    syncHealthUi();
   };
 
   const applyUsageReport = (value: unknown): void => {
     if (!isRecord(value) || !isRecord(value.totals) || !Array.isArray(value.series)) {
-      applyUsageFailure(t('error.shape.usage'));
+      applyUsageFailure({ message: t('error.shape.usage') });
       return;
     }
     state.usage = value as unknown as UsageReport;
+    state.usageError = null;
+    state.usageUpdatedAt = Date.now();
+    clearRateLimitIfRecovered();
     renderUsage();
+    syncHealthUi();
   };
 
-  const loadUsage = async (): Promise<void> => {
+  const loadUsage = async (): Promise<boolean> => {
     const answer = await fetchJson('/v1/magpie/usage', { period: state.period });
-    if (disposed) return;
+    if (disposed) return false;
     if (!answer.ok) {
-      applyUsageFailure(answer.message);
-      return;
+      applyUsageFailure(panelErrorFromFetched(answer));
+      return false;
     }
     applyUsageReport(answer.value);
+    return state.usageError === null;
   };
 
-  const applyQuotaFailure = (message: string): void => {
-    state.quotas = null;
-    renderQuotaError(message);
+  const applyQuotaFailure = (error: PanelError): void => {
+    state.quotasError = error;
+    recordRateLimit(error);
+    if (state.quotas !== null) {
+      renderQuotaStamp(state.quotas);
+    } else {
+      renderQuotaError(error);
+    }
+    syncHealthUi();
   };
 
   const applyQuotaReport = (value: unknown): void => {
     if (!isRecord(value) || !Array.isArray(value.cards)) {
-      applyQuotaFailure(t('error.shape.quotas'));
+      applyQuotaFailure({ message: t('error.shape.quotas') });
       return;
     }
     state.quotas = value as unknown as QuotaReport;
+    state.quotasError = null;
+    state.quotasUpdatedAt = Date.now();
+    clearRateLimitIfRecovered();
     renderQuotas();
+    syncHealthUi();
   };
 
-  const loadQuotas = async (manual: boolean): Promise<void> => {
+  const loadQuotas = async (manual: boolean): Promise<boolean> => {
     const query: Record<string, string> = manual ? { refresh: '1' } : { kept: '1' };
     const answer = await fetchJson('/v1/magpie/quotas', query);
-    if (disposed) return;
+    if (disposed) return false;
     if (!answer.ok) {
-      applyQuotaFailure(answer.message);
-      return;
+      applyQuotaFailure(panelErrorFromFetched(answer));
+      return false;
     }
     applyQuotaReport(answer.value);
+    return state.quotasError === null;
   };
 
   const applySnapshotSection = (
     section: unknown,
     applyValue: (value: unknown) => void,
-    applyFailure: (message: string) => void,
+    applyFailure: (error: PanelError) => void,
     shapeError: string,
   ): void => {
     if (!isRecord(section) || typeof section.ok !== 'boolean') {
-      applyFailure(shapeError);
+      applyFailure({ message: shapeError });
       return;
     }
     if (section.ok) {
@@ -808,57 +1021,59 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       return;
     }
     if (isServiceError(section.error)) {
-      applyFailure(formatServiceError(section.error));
+      applyFailure(panelErrorFromService(section.error));
       return;
     }
-    applyFailure(shapeError);
+    applyFailure({ message: shapeError });
   };
 
-  const loadSnapshot = async (options: { manual: boolean; runInit: boolean }): Promise<void> => {
+  const loadSnapshot = async (options: { manual: boolean; runInit: boolean }): Promise<boolean> => {
     const { manual, runInit } = options;
     const query: Record<string, string> = {
       period: state.period,
       ...(manual ? { refresh: '1' } : { kept: '1' }),
     };
     const answer = await fetchJson('/v1/magpie/snapshot', query);
-    if (disposed) return;
+    if (disposed) return false;
 
     if (!answer.ok) {
       // Older service builds do not serve `/v1/magpie/snapshot`; fall back
       // cleanly to the three individual routes.
       if (answer.status === 404) {
-        await loadConfig();
-        if (disposed) return;
+        const configOk = await loadConfig();
+        if (disposed) return false;
         if (runInit && initState === 'idle') {
           await initializeConfig();
-          if (disposed) return;
+          if (disposed) return false;
         }
-        await loadUsage();
-        if (disposed) return;
-        await loadQuotas(manual);
-        return;
+        const usageOk = await loadUsage();
+        if (disposed) return false;
+        const quotasOk = await loadQuotas(manual);
+        return configOk && usageOk && quotasOk;
       }
-      noteConfigLoadFailure(answer.message);
-      applyUsageFailure(answer.message);
-      applyQuotaFailure(answer.message);
-      return;
+      const err = panelErrorFromFetched(answer);
+      noteConfigLoadFailure(err);
+      applyUsageFailure(err);
+      applyQuotaFailure(err);
+      return false;
     }
 
     const value = answer.value;
     if (!isRecord(value)) {
-      noteConfigLoadFailure(t('error.shape.config'));
-      applyUsageFailure(t('error.shape.usage'));
-      applyQuotaFailure(t('error.shape.quotas'));
-      return;
+      noteConfigLoadFailure({ message: t('error.shape.config') });
+      applyUsageFailure({ message: t('error.shape.usage') });
+      applyQuotaFailure({ message: t('error.shape.quotas') });
+      return false;
     }
 
     applyConfigReport(value.config);
     if (runInit && initState === 'idle') {
       await initializeConfig();
-      if (disposed) return;
+      if (disposed) return false;
     }
     applySnapshotSection(value.usage, applyUsageReport, applyUsageFailure, t('error.shape.usage'));
     applySnapshotSection(value.quotas, applyQuotaReport, applyQuotaFailure, t('error.shape.quotas'));
+    return state.configLoadError === null && state.usageError === null && state.quotasError === null;
   };
 
   /**
@@ -987,8 +1202,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const pad = (value: number): string => (value < 10 ? `0${value}` : String(value));
 
-  const localStamp = (): string => {
-    const now = new Date();
+  const localStamp = (at?: number): string => {
+    const now = at === undefined ? new Date() : new Date(at);
     return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
   };
 
@@ -1035,8 +1250,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     renderSettingsSurface();
   };
 
-  const renderUsageError = (message: string): void => {
-    setMessage(banner, message);
+  const renderUsageError = (): void => {
     for (const kpi of [kpiTokens, kpiCache, kpiCalls, kpiCost, kpiCredits]) {
       setText(kpi.value, '—');
       setText(kpi.sub, '');
@@ -1044,14 +1258,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     clear(chart);
     setText(sinceLine, t('usage.empty'));
     setText(usageStamp, '—');
-    setBadge('badge.error', 'error');
   };
 
   const renderUsage = (): void => {
     const usage = state.usage;
     if (!usage) return;
 
-    setMessage(banner, null);
     const totals = usage.totals;
 
     // Cache read and written live outside `input`; the pick adds both, as
@@ -1101,7 +1313,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       usage.since ? t('usage.since', { when: formatWhen(usage.since) }) : t('usage.sinceUnknown'),
     );
     const stampPeriod = isPeriod(usage.period) ? usage.period : state.period;
-    setText(usageStamp, `${t(`period.${stampPeriod}`)} · ${localStamp()}`);
+    setText(usageStamp, `${t(`period.${stampPeriod}`)} · ${localStamp(state.usageUpdatedAt ?? undefined)}`);
 
     if (!state.config) {
       setText(
@@ -1116,8 +1328,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       footer,
       t('usage.footer', { target: usage.loopback ? t('usage.target.this') : usage.host }),
     );
-
-    setBadge('badge.ready', 'success');
   };
 
   /** How many labels the chart row shows for a period: 7 for 30 days, 6 for 24 hours. */
@@ -1202,13 +1412,28 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     chart.append(row);
   };
 
-  const renderQuotaError = (message: string): void => {
-    state.quotas = null;
+  const renderQuotaError = (error: PanelError): void => {
     clear(quotaList);
     const node = el('section', 'quo-card quo-error');
     const head = el('div', 'quo-head');
     head.append(el('span', 'quo-name', t('quotas.unavailable')));
-    node.append(head, el('p', 'quota-err', message));
+    const actions = el('div', 'quo-error-actions');
+    const retry = el('button', 'small-button quo-retry', t('button.retry'));
+    retry.type = 'button';
+    retry.disabled = state.busy;
+    retry.addEventListener('click', () => {
+      void cycle('manual');
+    });
+    actions.append(retry);
+    if (shouldOfferSettings(error)) {
+      const open = el('button', 'small-button secondary quo-open-settings', t('button.openSettings'));
+      open.type = 'button';
+      open.addEventListener('click', () => {
+        openSettings();
+      });
+      actions.append(open);
+    }
+    node.append(head, el('p', 'quota-err', error.message), actions);
     quotaList.append(node);
     setText(quotaStamp, '—');
   };
@@ -1830,23 +2055,53 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const setBusy = (busy: boolean): void => {
     state.busy = busy;
     refreshButton.update({ loading: busy });
+    bannerRetryButton.disabled = busy;
+    for (const button of quotaList.querySelectorAll<HTMLButtonElement>('.quo-retry')) {
+      button.disabled = busy;
+    }
     for (const button of periodButtons.values()) button.disabled = busy;
   };
 
-  type CycleMode = 'auto' | 'manual' | 'period';
+  type CycleMode = 'auto' | 'manual' | 'period' | 'save-config' | 'save-snapshot';
+  let activeCycle: Promise<boolean> | null = null;
 
-  const cycle = async (mode: CycleMode): Promise<void> => {
-    if (state.busy || disposed) return;
-    setBusy(true);
-    try {
-      if (mode === 'period') {
-        await loadUsage();
-      } else {
-        await loadSnapshot({ manual: mode === 'manual', runInit: true });
-      }
-    } finally {
-      setBusy(false);
+  const cycle = async (mode: CycleMode): Promise<boolean> => {
+    if (disposed) return false;
+    if (mode === 'auto' && rateLimitUntil !== null && Date.now() < rateLimitUntil) {
+      return false;
     }
+    if (mode === 'save-config' || mode === 'save-snapshot') {
+      while (activeCycle !== null && !disposed) {
+        await activeCycle;
+      }
+      if (disposed) return false;
+    } else if (state.busy) {
+      return false;
+    }
+
+    const run = (async (): Promise<boolean> => {
+      setBusy(true);
+      try {
+        if (mode === 'period') {
+          return await loadUsage();
+        }
+        if (mode === 'save-config') {
+          const ok = await loadConfig();
+          if (!disposed && state.quotas) renderQuotas();
+          return ok;
+        }
+        if (mode === 'save-snapshot') {
+          return await loadSnapshot({ manual: true, runInit: false });
+        }
+        return await loadSnapshot({ manual: mode === 'manual', runInit: true });
+      } finally {
+        activeCycle = null;
+        setBusy(false);
+      }
+    })();
+
+    activeCycle = run;
+    return run;
   };
 
   const selectPeriod = (period: Period): void => {
@@ -1877,14 +2132,17 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     try {
       const { status } = await host.serviceStatus();
       if (disposed) return;
-      if (status !== 'ready') setBadge(`badge.${status}`, toneForStatus(status));
+      hostServiceStatus = status;
+      syncHealthUi();
     } catch (error) {
       if (disposed) return;
       if (error instanceof HostRequestError && error.code === 'HOST_UNAVAILABLE') {
-        setBadge('badge.outside', 'neutral');
+        hostServiceStatus = 'outside';
+        syncHealthUi();
         return;
       }
-      setBadge('badge.unknown', 'neutral');
+      hostServiceStatus = 'unknown';
+      syncHealthUi();
     }
   };
 
@@ -3964,16 +4222,18 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     state.orderError = null;
     updateOrderNote();
     const needsDataRefresh = endpointChanged || state.usage === null || state.quotas === null;
-    if (!needsDataRefresh) {
-      await loadConfig();
-      if (disposed) return;
-      if (state.quotas) renderQuotas();
-      showToast(t('settings.saved', { scale, seconds }));
-      return;
+    if (endpointChanged) {
+      state.usage = null;
+      state.quotas = null;
+      state.usageUpdatedAt = null;
+      state.quotasUpdatedAt = null;
+      state.usageError = null;
+      state.quotasError = null;
+      rateLimitUntil = null;
     }
-    await loadSnapshot({ manual: true, runInit: false });
+    const refreshOk = await cycle(needsDataRefresh ? 'save-snapshot' : 'save-config');
     if (disposed) return;
-    showToast(t('settings.saved', { scale, seconds }));
+    showToast(t(refreshOk ? 'settings.saved' : 'settings.savedRefreshFailed', { scale, seconds }));
   };
 
   const openSettings = (): void => {
