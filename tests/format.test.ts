@@ -115,8 +115,101 @@ describe('formatting', () => {
     expect(formatWhen('2026-11-01T00:00:00+08:00', { timeZone: 'UTC' })).toBe('2026-10-31 16:00');
     expect(formatWhen('2026-11-16T04:00:14Z', { timeZone: 'UTC' })).toBe('2026-11-16 04:00');
     expect(formatWhen('2026-11-16T04:00:14Z', { timeZone: 'UTC', seconds: true })).toBe('2026-11-16 04:00:14');
+    expect(formatWhen('2026-11-16T04:00:14Z', { timeZone: 'Asia/Shanghai' })).toBe('2026-11-16 12:00');
+    expect(formatWhen('2026-11-16T04:00:14Z', { timeZone: 'Asia/Shanghai', seconds: true })).toBe(
+      '2026-11-16 12:00:14',
+    );
     expect(formatWhen(null)).toBe('—');
+    expect(formatWhen('')).toBe('—');
     expect(formatWhen('not a date')).toBe('—');
+    expect(formatWhen('not a date', { timeZone: 'Invalid/TimeZone' })).toBe('—');
+  });
+
+  test('formatWhen supports local timezone and rejects invalid timeZone without polluting cache', () => {
+    const iso = '2026-11-16T04:00:14Z';
+    const localParts: Record<string, string> = {};
+    const expectedFormatter = new Intl.DateTimeFormat('en-US', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    for (const part of expectedFormatter.formatToParts(new Date(Date.parse(iso)))) {
+      if (part.type !== 'literal') localParts[part.type] = part.value;
+    }
+    const expectedLocal = `${localParts.year}-${localParts.month}-${localParts.day} ${localParts.hour}:${localParts.minute}`;
+    expect(formatWhen(iso)).toBe(expectedLocal);
+    expect(formatWhen(iso, { timeZone: undefined })).toBe(expectedLocal);
+    expect(formatWhen(iso, { timeZone: 'UTC' })).toBe('2026-11-16 04:00');
+
+    expect(() => formatWhen(iso, { timeZone: 'Invalid/TimeZone' })).toThrow(RangeError);
+    expect(() => formatWhen(iso, { timeZone: 'Invalid/TimeZone' })).toThrow(RangeError);
+  });
+
+  test('formatWhen reuses cached Intl.DateTimeFormat instances and evicts oldest beyond limit', () => {
+    const OriginalDateTimeFormat = Intl.DateTimeFormat;
+    let constructions = 0;
+    const TrackedDateTimeFormat = new Proxy(OriginalDateTimeFormat, {
+      construct(target, args, newTarget) {
+        constructions += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    Intl.DateTimeFormat = TrackedDateTimeFormat;
+
+    try {
+      const iso = '2026-11-16T04:00:14Z';
+
+      // Invalid dates must not construct formatters.
+      expect(formatWhen(null, { timeZone: 'Pacific/Auckland' })).toBe('—');
+      expect(formatWhen('not a date', { timeZone: 'Pacific/Auckland' })).toBe('—');
+      expect(constructions).toBe(0);
+
+      // Same (timeZone, seconds) reuses a single formatter instance.
+      const first = formatWhen(iso, { timeZone: 'Pacific/Auckland' });
+      const second = formatWhen('2026-11-17T05:10:20Z', { timeZone: 'Pacific/Auckland' });
+      expect(first).toBe('2026-11-16 17:00');
+      expect(second).toBe('2026-11-17 18:10');
+      expect(constructions).toBe(1);
+
+      // Toggling seconds creates a distinct cached formatter.
+      expect(formatWhen(iso, { timeZone: 'Pacific/Auckland', seconds: true })).toBe('2026-11-16 17:00:14');
+      expect(formatWhen('2026-11-17T05:10:20Z', { timeZone: 'Pacific/Auckland', seconds: true })).toBe(
+        '2026-11-17 18:10:20',
+      );
+      expect(constructions).toBe(2);
+
+      // Local timezone (undefined) is cached separately from explicit zones.
+      const localWithoutSeconds = formatWhen(iso, { seconds: true });
+      const localRepeat = formatWhen('2026-11-17T05:10:20Z', { timeZone: undefined, seconds: true });
+      expect(localWithoutSeconds).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      expect(localRepeat).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      expect(constructions).toBe(3);
+
+      // Filling beyond the 32-entry cache limit evicts the oldest entries while keeping recent ones.
+      const zones = Intl.supportedValuesOf('timeZone').filter((z) => z !== 'UTC' && z !== 'Asia/Shanghai' && z !== 'Pacific/Auckland').slice(0, 35);
+      expect(zones.length).toBe(35);
+
+      constructions = 0;
+      for (const zone of zones) {
+        formatWhen(iso, { timeZone: zone });
+      }
+      expect(constructions).toBe(35);
+
+      // Most recently inserted zone is still cached.
+      const lastZone = zones[zones.length - 1];
+      formatWhen(iso, { timeZone: lastZone });
+      expect(constructions).toBe(35);
+
+      // Earliest inserted zone was evicted and must be reconstructed.
+      const firstZone = zones[0];
+      formatWhen(iso, { timeZone: firstZone });
+      expect(constructions).toBe(36);
+    } finally {
+      Intl.DateTimeFormat = OriginalDateTimeFormat;
+    }
   });
 
   test('durations and relative stamps', () => {
