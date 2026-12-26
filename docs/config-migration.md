@@ -60,7 +60,7 @@ On the first open after install, the panel creates `config.jsonc` with a full bi
 1. Open the generated `config.jsonc`.
 2. Open the old `config.json` next to it.
 3. Paste your valid values over the defaults — `baseUrl` and `apiKey` first, then `refreshSeconds`, `fontScale`, `cardOrder`, and `language`.
-4. Save. The service re-reads the file on every request, so the change takes effect without restarting anything.
+4. Save. The service checks the file's metadata on every request and reloads it when a change is detected, so the change takes effect without restarting anything.
 
 Nothing is lost by this order: the old file is untouched, and the generated file keeps its comments around the values you replace.
 
@@ -140,7 +140,7 @@ $XDG_CONFIG_HOME/openchamber-magpie-usage/config.jsonc
 1. 打开生成的 `config.jsonc`。
 2. 打开旁边的旧 `config.json`。
 3. 把有效值逐项粘贴覆盖默认值——先 `baseUrl` 与 `apiKey`，再 `refreshSeconds`、`fontScale`、`cardOrder`、`language`。
-4. 保存。服务每个请求都会重读文件，不用重启任何东西。
+4. 保存。服务端在每次请求时检查文件元数据，检测到变化即重新加载，无需重启。
 
 这个顺序不会丢数据：旧文件原封不动，生成的文件会保留你替换值之外的注释。
 
