@@ -91,6 +91,60 @@ export const CACHE_FILE = `${CACHE_DIR}/commit.json`;
 /** One lock for the test preload and the manual `icons:sync` CLI. */
 export const SYNC_LOCK = `${CACHE_DIR}/sync.lock`;
 
+export type LockFileData = {
+  pid?: number;
+  token?: string;
+};
+
+export type LockStaleOptions = {
+  staleMs: number;
+  now: number;
+  pidAlive?: (pid: number) => boolean;
+};
+
+/** True when a pid is still alive (EPERM means it exists but is not ours). */
+export const isProcessAlive = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+/** Tolerant lock-file parser: empty, invalid, or non-object JSON yields `{}`. */
+export const parseLockFile = (text: string | null): LockFileData => {
+  if (!text) return {};
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return {};
+  const record = data as Record<string, unknown>;
+  const lock: LockFileData = {};
+  if (typeof record.pid === 'number') lock.pid = record.pid;
+  if (typeof record.token === 'string') lock.token = record.token;
+  return lock;
+};
+
+/**
+ * Determine whether a lock file is stale.
+ * A missing mtime means the lock vanished and can be retried immediately.
+ * A live pid owns the lock regardless of age; mtime only applies when no pid is present.
+ */
+export const isLockEntryStale = (
+  lock: LockFileData,
+  mtimeMs: number | null | undefined,
+  options: LockStaleOptions,
+): boolean => {
+  if (mtimeMs === null || mtimeMs === undefined) return true;
+  if (lock.pid !== undefined) return !(options.pidAlive ?? isProcessAlive)(lock.pid);
+  return options.now - mtimeMs > options.staleMs;
+};
+
 const asString = (value: unknown): string | undefined =>
   typeof value === 'string' && value !== '' ? value : undefined;
 
@@ -475,15 +529,7 @@ export const createRuntime = (): Runtime => {
         await handle?.close().catch(() => undefined);
       }
     },
-    pidAlive(pid) {
-      if (!Number.isInteger(pid) || pid <= 0) return false;
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'EPERM';
-      }
-    },
+    pidAlive: isProcessAlive,
     async spawn(command, args, cwd, timeoutMs) {
       const { spawn } = await import('node:child_process');
       const isWindows = process.platform === 'win32';

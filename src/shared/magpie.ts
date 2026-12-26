@@ -568,7 +568,7 @@ const parseConfigMap = <T>(value: unknown, spec: ConfigMapSpec<T>): Record<strin
   for (const key of Object.keys(value)) {
     if (count >= spec.maxEntries) break;
     if (key === '' || key.length > spec.maxKeyLength) continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    if (!Object.hasOwn(value, key)) continue;
     const parsed = spec.parseValue(value[key]);
     if (parsed === undefined) continue;
     setOwn(result, key, parsed);
