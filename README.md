@@ -107,7 +107,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 - **Window layout**: grouped by upstream `pool` in a two-column grid per row (switching to one column below `260px` card width); within a pool, layered model names ending in `(High)`, `(Low)`, or `(Medium)` fold away (keeping the most-used layer if no duration window exists).
 - **Window cell details**:
   - Window name and `N% left`
-  - 4px remaining progress bar (`role="progressbar"` with `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` and low-quota `aria-valuetext`; at or below the provider's `lowQuotaThresholds` percentage — defaulting to `0.5%` — the bar uses the warning colour and a visible text badge `.q-win-low` is also rendered)
+  - 4px remaining progress bar (`role="progressbar"` with `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` and low-quota `aria-valuetext`; at or below the provider's `lowQuotaThresholds` percentage — defaulting to `10%` — the bar uses the warning colour and a visible text badge `.q-win-low` is also rendered)
   - `remaining / limit unit` (`limit − amount`, or upstream `display` as-is)
   - `resets …`, `runs out …`, and `pool …`
 
@@ -205,7 +205,7 @@ The Settings modal includes:
 - **Diagnostics, recovery, and creation**: shows validation issues and structural rebuild recovery details; when the file is missing, offers a **Create config file** button with confirm/cancel.
 - **Panel**: edits all eight settings (`baseUrl`, `apiKey`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) with pill key badges.
   - `apiKey` is masked by default with show/hide and clear controls (leave empty when unconfigured).
-  - `lowQuotaThresholds` sets per-provider remaining-quota warning percentages (`0–100`, defaulting to `0.5%` when unconfigured).
+  - `lowQuotaThresholds` sets per-provider remaining-quota warning percentages (`0–100`, defaulting to `10%` when unconfigured).
   - `cardOrder` provides Up, Down, Remove, fill-from-current-cards, and clear icon buttons.
 - **Config code**: edits full `config.jsonc` JSONC text with copy/paste guidance for import/export.
   - Includes a **Help** link (opens GitHub docs) and a **Validate** button above the editor.
@@ -293,7 +293,7 @@ Language support and apply timing:
 | `cardOrder` | No | String array up to `500` items (`1–200` chars each); parsed leniently with invalid entries dropped silently. |
 | `language` | No | `auto` (default), `en`, or `zh-CN` (case-sensitive); invalid or non-runtime values fall back to `auto` with a notice without degrading endpoint or key. |
 | `providerIcons` | No | Maps the provider suffix after the last `/` to a bundled icon name, up to `200` entries (`≤ 80` chars per key/value); invalid entries and unknown icon names are ignored silently without making config `invalid`. New templates default to `{ "~keys": "magpie" }`. |
-| `lowQuotaThresholds` | No | Maps the provider suffix after the last `/` to a remaining-quota warning percentage (`0–100`, decimals allowed), up to `200` entries (`≤ 80` chars per key); unconfigured providers default to `0.5%`. Invalid entries are ignored silently on lenient read and rejected in strict validation. New templates default to `{}`. |
+| `lowQuotaThresholds` | No | Maps the provider suffix after the last `/` to a remaining-quota warning percentage (`0–100`, decimals allowed), up to `200` entries (`≤ 80` chars per key); unconfigured providers default to `10%`. Invalid entries are ignored silently on lenient read and rejected in strict validation. New templates default to `{}`. |
 
 ### Behaviour and first open
 

@@ -3166,7 +3166,7 @@ describe('settings modal form', () => {
     const metas = [...root.querySelectorAll('.group-meta')].map((node) => text(node));
     expect(metas).toEqual([
       'At most 200 entries',
-      'Default 0.5% · at most 200 entries',
+      'Default 10% · at most 200 entries',
       '0 entries',
     ]);
     for (const node of root.querySelectorAll('.group-meta')) {
@@ -4469,7 +4469,7 @@ describe('per-provider low-quota thresholds', () => {
     },
   ];
 
-  test('applies per-provider thresholds to data-low and falls back to 0.5% for unconfigured providers', async () => {
+  test('applies per-provider thresholds to data-low and falls back to 10% for unconfigured providers', async () => {
     const cfg = configReport({ lowQuotaThresholds: { claude: 20 } });
     const host = makeHost((request) => {
       if (request.path === '/config') return json(cfg);
@@ -4491,7 +4491,7 @@ describe('per-provider low-quota thresholds', () => {
 
     const codexFills = [...(cards[1]?.querySelectorAll('.q-fill') ?? [])] as HTMLElement[];
     expect(codexFills.length).toBe(2);
-    // 15% remaining > 0.5% default -> not low; 0.4% remaining <= 0.5% default -> low
+    // 15% remaining > 10% default -> not low; 0.4% remaining <= 10% default -> low
     expect(codexFills[0]?.dataset.low).toBeUndefined();
     expect(codexFills[1]?.dataset.low).toBe('true');
   });
@@ -4578,11 +4578,265 @@ describe('per-provider low-quota thresholds', () => {
     await drain();
 
     const claudeWin = cards[0]?.querySelector<HTMLElement>('.q-win');
-    // claude reverted to 0.5% default, so 15% remaining is no longer low
+    // claude reverted to 10% default, so 15% remaining is no longer low
     expect(claudeWin?.querySelector<HTMLElement>('.q-fill')?.dataset.low).toBeUndefined();
     expect(claudeWin?.querySelector<HTMLElement>('.q-win-fig')?.dataset.low).toBeUndefined();
     expect(claudeWin?.querySelector('.q-win-low')).toBeNull();
     expect(claudeWin?.querySelector('.q-track')?.getAttribute('aria-valuetext')).toBeNull();
+  });
+
+  test('collapsed 3rd+ cards surface low-quota summary styling, badge, ARIA hint, and header low count with live config sync', async () => {
+    const multiCards = (): QuotaCard[] => [
+      {
+        provider: 'r-magpie/healthy-1',
+        name: 'Healthy One',
+        kind: 'plan',
+        plan: 'Pro',
+        user: null,
+        balance: null,
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [quotaWindow({ name: '5 hours', used: 20, remaining: 80 })],
+      },
+      {
+        provider: 'r-magpie/balance-2',
+        name: 'Balance Two',
+        kind: 'balance',
+        plan: null,
+        user: null,
+        balance: '$12.50',
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [],
+      },
+      {
+        provider: 'r-magpie/claude',
+        name: 'Claude',
+        kind: 'plan',
+        plan: 'Max',
+        user: null,
+        balance: null,
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [
+          quotaWindow({ name: '5 hours', used: 90, remaining: 10 }),
+          quotaWindow({ name: '7 days', used: 40, remaining: 60 }),
+        ],
+      },
+      {
+        provider: 'r-magpie/codex',
+        name: 'Codex',
+        kind: 'plan',
+        plan: 'Plus',
+        user: null,
+        balance: null,
+        error: null,
+        readAt: null,
+        from: null,
+        windows: [quotaWindow({ name: '5 hours', used: 85, remaining: 15 })],
+      },
+      {
+        provider: 'r-magpie/broken',
+        name: 'Broken',
+        kind: 'plan',
+        plan: null,
+        user: null,
+        balance: null,
+        error: 'upstream timeout',
+        readAt: null,
+        from: null,
+        windows: [quotaWindow({ name: '5 hours', used: 100, remaining: 0 })],
+      },
+    ];
+
+    let current = configReport({ lowQuotaThresholds: {} });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(current);
+      if (request.path === '/config/raw') return json(rawReport(current));
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: multiCards() }));
+      if (request.path === '/config/save') {
+        const body = JSON.parse(request.body ?? '{}') as { mode?: string; values?: ConfigSettingsValues };
+        if (body.mode === 'form' && body.values) {
+          current = configReport({ ...current, lowQuotaThresholds: body.values.lowQuotaThresholds });
+        }
+        return json({ ok: true, recovery: null });
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const cards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(cards.length).toBe(5);
+
+    // First two open, 3rd and 4th collapsed by default.
+    expect(cards[0]?.dataset.open).toBe('true');
+    expect(cards[1]?.dataset.open).toBe('true');
+    expect(cards[2]?.dataset.open).toBe('false');
+    expect(cards[3]?.dataset.open).toBe('false');
+
+    // 3rd card (Claude, 10% left <= 10% default) shows low-quota summary warning while collapsed.
+    const claudeCard = cards[2]!;
+    const claudeSummary = claudeCard.querySelector<HTMLButtonElement>('.quo-summary')!;
+    const claudeFig = claudeSummary.querySelector<HTMLElement>('.quo-fig')!;
+    expect(claudeFig.dataset.left).toBe('10');
+    expect(claudeFig.dataset.low).toBe('true');
+    expect(text(claudeSummary.querySelector('.quo-low'))).toBe('Low');
+    expect(claudeSummary.getAttribute('aria-description')).toBe('10% left, low');
+
+    // 4th card (Codex, 15% left > 10% default) is not low yet.
+    const codexCard = cards[3]!;
+    const codexSummary = codexCard.querySelector<HTMLButtonElement>('.quo-summary')!;
+    const codexFig = codexSummary.querySelector<HTMLElement>('.quo-fig')!;
+    expect(codexFig.dataset.left).toBe('15');
+    expect(codexFig.dataset.low).toBeUndefined();
+    expect(codexSummary.querySelector('.quo-low')).toBeNull();
+    expect(codexSummary.getAttribute('aria-description')).toBeNull();
+
+    // Balance card and error card do not show low-quota indicators.
+    expect(cards[1]?.querySelector('.quo-low')).toBeNull();
+    expect(cards[4]?.querySelector('.quo-low')).toBeNull();
+
+    // Quota header stamp reports 1 low card and 1 with error.
+    const stampText = (): string => text(root.querySelector('.stamp-slot .stamp:last-child'));
+    expect(stampText()).toContain('1 low');
+    expect(stampText()).toContain('1 with error');
+
+    // Update threshold for codex to 20 via settings modal -> live update without rebuilding card DOM.
+    await openSettings();
+    (buttonWith('Add threshold') as HTMLButtonElement).click();
+    await tick();
+    const rowInputs = root.querySelector('.threshold-row')?.querySelectorAll('input') ?? [];
+    (rowInputs[0] as HTMLInputElement).value = 'codex';
+    (rowInputs[0] as HTMLInputElement).dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
+    (rowInputs[1] as HTMLInputElement).value = '20';
+    (rowInputs[1] as HTMLInputElement).dispatchEvent(new dom.Event('input', { bubbles: true }) as unknown as Event);
+    await tick();
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    // Same DOM node, now marked low while still collapsed.
+    expect(root.querySelectorAll<HTMLElement>('.quo-card')[3] === codexCard).toBe(true);
+    expect(codexCard.dataset.open).toBe('false');
+    expect(codexFig.dataset.low).toBe('true');
+    expect(text(codexSummary.querySelector('.quo-low'))).toBe('Low');
+    expect(codexSummary.getAttribute('aria-description')).toBe('15% left, low');
+    expect(stampText()).toContain('2 low');
+  });
+
+  test('global expand/collapse all toggles collapsible cards in place, skips error cards, and persists openCards in host.storage', async () => {
+    const OPEN_CARDS_KEY = 'openchamber-magpie-usage:v1:open-cards';
+    const cardsWithError = (): QuotaCard[] => [
+      ...quotaCards(),
+      {
+        provider: 'r-magpie/err',
+        name: 'Broken',
+        kind: 'plan',
+        plan: null,
+        user: null,
+        balance: null,
+        error: 'upstream error',
+        readAt: null,
+        from: null,
+        windows: [],
+      },
+    ];
+
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards: cardsWithError() })) : respondOk(request),
+    );
+    let mounted = start(host);
+    await drain();
+
+    const toggleBtn = root.querySelector<HTMLButtonElement>('.quota-toggle')!;
+    expect(toggleBtn.hidden).toBe(false);
+    // 2 of 3 collapsible cards open -> button offers "Expand all".
+    expect(text(toggleBtn)).toBe('Expand all');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    const initialCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(initialCards.length).toBe(4);
+
+    // Click "Expand all": expands all 3 collapsible cards in place without rebuilding DOM.
+    toggleBtn.click();
+    await tick();
+    const afterExpand = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(afterExpand.length).toBe(initialCards.length);
+    for (let i = 0; i < initialCards.length; i += 1) {
+      expect(afterExpand[i] === initialCards[i]).toBe(true);
+    }
+    expect(initialCards[0]?.dataset.open).toBe('true');
+    expect(initialCards[1]?.dataset.open).toBe('true');
+    expect(initialCards[2]?.dataset.open).toBe('true');
+    expect(initialCards[3]?.dataset.open).toBeUndefined();
+    expect(text(toggleBtn)).toBe('Collapse all');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    const savedExpanded = host.state.storage.values.get(OPEN_CARDS_KEY) as { version: number; keys: string[] };
+    expect(savedExpanded.version).toBe(1);
+    expect(savedExpanded.keys.sort()).toEqual([DEEPSEEK_KEY, OPENCODE_KEY, OPENROUTER_KEY].sort());
+
+    // Click "Collapse all": collapses all 3 collapsible cards and persists empty keys array.
+    toggleBtn.click();
+    await tick();
+    expect(initialCards[0]?.dataset.open).toBe('false');
+    expect(initialCards[1]?.dataset.open).toBe('false');
+    expect(initialCards[2]?.dataset.open).toBe('false');
+    expect(text(toggleBtn)).toBe('Expand all');
+    expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [] });
+
+    // Reload panel with the saved empty array -> all cards stay collapsed (not reset to first 2).
+    mounted.dispose();
+    root.innerHTML = '';
+    mounted = start(host);
+    await drain();
+
+    const reloadedCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(reloadedCards[0]?.dataset.open).toBe('false');
+    expect(reloadedCards[1]?.dataset.open).toBe('false');
+    expect(reloadedCards[2]?.dataset.open).toBe('false');
+
+    // Expand just the 3rd card, reload, and verify only the 3rd card is open.
+    summary(2).click();
+    await tick();
+    expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [OPENCODE_KEY] });
+
+    mounted.dispose();
+    root.innerHTML = '';
+    mounted = start(host);
+    await drain();
+
+    const secondReload = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(secondReload[0]?.dataset.open).toBe('false');
+    expect(secondReload[1]?.dataset.open).toBe('false');
+    expect(secondReload[2]?.dataset.open).toBe('true');
+  });
+
+  test('hides global expand/collapse button when there are no collapsible cards and falls back safely when storage fails', async () => {
+    const OPEN_CARDS_KEY = 'openchamber-magpie-usage:v1:open-cards';
+
+    // 1. Corrupt/throwing storage falls back to default first 2 cards open.
+    const host = makeHost();
+    host.state.storage.values.set(OPEN_CARDS_KEY, 'corrupt-value');
+    const first = start(host);
+    await drain();
+    const cards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+    expect(cards[0]?.dataset.open).toBe('true');
+    expect(cards[1]?.dataset.open).toBe('true');
+    expect(cards[2]?.dataset.open).toBe('false');
+
+    // 2. Empty quota list hides the toggle button.
+    first.dispose();
+    root.innerHTML = '';
+    const emptyHost = makeHost((request) =>
+      request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards: [] })) : respondOk(request),
+    );
+    start(emptyHost);
+    await drain();
+    expect((root.querySelector('.quota-toggle') as HTMLElement).hidden).toBe(true);
   });
 });
 

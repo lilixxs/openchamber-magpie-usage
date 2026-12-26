@@ -482,15 +482,15 @@ export const parseProviderIcons = (value: unknown): Record<string, string> => {
 /**
  * Per-provider low-quota warning thresholds: remaining quota percentage at or
  * below which a window bar is marked low (`data-low="true"`). Providers without
- * an explicit override fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` (0.5%).
+ * an explicit override fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` (10%).
  */
-export const DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+export const DEFAULT_LOW_QUOTA_THRESHOLD = 10;
 export const MIN_LOW_QUOTA_THRESHOLD = 0;
 export const MAX_LOW_QUOTA_THRESHOLD = 100;
 export const MAX_LOW_QUOTA_THRESHOLDS = 200;
 export const MAX_LOW_QUOTA_PROVIDER_LENGTH = 80;
 
-/** The template's own default: no per-provider overrides (all providers use 0.5%). */
+/** The template's own default: no per-provider overrides (all providers use 10%). */
 export const DEFAULT_LOW_QUOTA_THRESHOLDS: Readonly<Record<string, number>> = Object.freeze({});
 
 /**

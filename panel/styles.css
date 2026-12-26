@@ -414,6 +414,15 @@ body .oc-sdk-badge[data-tone] {
   gap: 6px;
 }
 
+.quota-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
 .stamp-slot {
   display: flex;
   flex-wrap: wrap;
@@ -424,6 +433,35 @@ body .oc-sdk-badge[data-tone] {
 
 .stamp-error {
   color: var(--oc-error-text);
+}
+
+.quota-toggle {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--oc-border);
+  border-radius: calc(var(--oc-radius) - 2px);
+  background: transparent;
+  color: var(--oc-muted);
+  font-family: inherit;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.quota-toggle:hover {
+  background: color-mix(in srgb, var(--oc-fg) 7%, transparent);
+  color: var(--oc-fg);
+}
+
+.quota-toggle:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 1px;
+}
+
+.quota-toggle[hidden] {
+  display: none;
 }
 
 /* A quota card is its own container: the pool grid below switches to one
@@ -539,6 +577,11 @@ body .oc-sdk-badge[data-tone] {
   font-variant-numeric: tabular-nums;
 }
 
+.quo-fig[data-low='true'] {
+  color: var(--oc-warning-text);
+  font-weight: 600;
+}
+
 .quo-chev {
   flex: none;
   width: 8px;
@@ -616,7 +659,8 @@ body .oc-sdk-badge[data-tone] {
   font-weight: 600;
 }
 
-.q-win-low {
+.q-win-low,
+.quo-low {
   flex: none;
   padding: 0 5px;
   border: 1px solid color-mix(in srgb, var(--oc-warning) 45%, transparent);
