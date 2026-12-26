@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { readConfig, readConfigFile } from '../src/service/config.ts';
+import { describeConfigFileFailure, readConfig, readConfigFile } from '../src/service/config.ts';
 
 import {
   DEFAULT_BASE_URL,
@@ -1082,5 +1082,67 @@ describe('apiKeyEnv parsing, validation, and fallback resolution', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('describeConfigFileFailure maps not-regular and unreadable failures consistently', () => {
+    const notRegular = describeConfigFileFailure({ kind: 'not-regular' });
+    expect(notRegular).toEqual({
+      message: 'The config path is not a regular file.',
+      issue: {
+        kind: 'unreadable',
+        code: 'config.fileNotRegular',
+        message: 'The config path is not a regular file.',
+      },
+      issues: [
+        {
+          field: 'document',
+          kind: 'unreadable',
+          code: 'config.fileNotRegular',
+          message: 'The config path is not a regular file.',
+        },
+      ],
+    });
+    expect('params' in notRegular.issue).toBe(false);
+    expect('params' in notRegular.issues[0]!).toBe(false);
+
+    const withCode = describeConfigFileFailure({ kind: 'unreadable', code: 'EACCES' });
+    expect(withCode).toEqual({
+      message: 'The config file could not be read (EACCES).',
+      issue: {
+        kind: 'unreadable',
+        code: 'config.fileUnreadableCode',
+        params: { errorCode: 'EACCES' },
+        message: 'The config file could not be read (EACCES).',
+      },
+      issues: [
+        {
+          field: 'document',
+          kind: 'unreadable',
+          code: 'config.fileUnreadableCode',
+          params: { errorCode: 'EACCES' },
+          message: 'The config file could not be read (EACCES).',
+        },
+      ],
+    });
+
+    const withoutCode = describeConfigFileFailure({ kind: 'unreadable', code: null });
+    expect(withoutCode).toEqual({
+      message: 'The config file could not be read (unknown error).',
+      issue: {
+        kind: 'unreadable',
+        code: 'config.fileUnreadable',
+        message: 'The config file could not be read (unknown error).',
+      },
+      issues: [
+        {
+          field: 'document',
+          kind: 'unreadable',
+          code: 'config.fileUnreadable',
+          message: 'The config file could not be read (unknown error).',
+        },
+      ],
+    });
+    expect('params' in withoutCode.issue).toBe(false);
+    expect('params' in withoutCode.issues[0]!).toBe(false);
   });
 });
