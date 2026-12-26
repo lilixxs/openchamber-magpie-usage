@@ -203,14 +203,15 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 - **头部状态与路径**：显示文件状态（**正在检查…** / **无法检查** / **未创建** / **有效** / **无效** / **无法读取**，仅反映配置文件状态）、未保存标记，以及可换行并点击复制的完整 `configPath` 按钮。
 - **诊断、恢复与创建**：展示校验问题与损坏重建后的恢复详情；文件缺失时提供带确认/取消步骤的 **创建配置文件** 按钮。
-- **面板配置**：用键名气泡标注全部 8 项设置（`baseUrl`、`apiKey`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`lowQuotaThresholds`、`cardOrder`）。
+- **面板配置**：用键名气泡标注全部 9 项设置（`baseUrl`、`apiKey`、`apiKeyEnv`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`lowQuotaThresholds`、`cardOrder`）。
   - `apiKey` 默认掩码输入，支持显示/隐藏与清除，不配置时留空。
+  - `apiKeyEnv` 用于指定存放网关密钥的环境变量名；优先读取，当环境变量未设置或为空时自动回退使用 `apiKey`。
   - `lowQuotaThresholds` 支持按供应商配置低额度警告百分比（`0–100`，未配置时默认 `0.5%`）。
   - `cardOrder` 支持通过上移、下移、移除、填入当前配额卡及清空顺序图标按钮维护。
 - **配置代码**：直接编辑完整 `config.jsonc` 文本，支持通过复制与粘贴导入或导出配置。
   - 编辑器上方提供 **帮助** 链接（跳转 GitHub 文档）与 **校验** 按钮。
   - 点击 **校验** 后在底部弹出结果卡片，显示校验通过或完整错误信息。
-- **保存与取消**：底部提供 **保存** 与 **取消**。保存通过 `expectedRevision` 防止并发覆盖（冲突时返回 `409` 并保留草稿）；保存成功后立即应用全部配置，若 `baseUrl` 或 `apiKey` 变更会立即清空额度缓存并重拉数据。
+- **保存与取消**：底部提供 **保存** 与 **取消**。保存通过 `expectedRevision` 防止并发覆盖（冲突时返回 `409` 并保留草稿）；保存成功后立即应用全部配置，若 `baseUrl`、`apiKey` 或 `apiKeyEnv` 变更会立即清空额度缓存并重拉数据。
 
 <table>
 <tr>
@@ -270,6 +271,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
   // 允许注释；不允许尾随逗号。
   "baseUrl": "http://127.0.0.1:3425",
   "apiKey": null,
+  "apiKeyEnv": null,
   "refreshSeconds": 60,
   "fontScale": 100,
   "cardOrder": [],
@@ -287,6 +289,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | --- | --- | --- |
 | `baseUrl` | 否 | 绝对 http(s) URL，不得带凭据、查询串或片段；非环回主机必须用 `https`，允许路径前缀（默认 `http://127.0.0.1:3425`）。 |
 | `apiKey` | 否 | 非空字符串（不含空白与控制字符）或 `null`；仅经 `Authorization: Bearer` 发送，绝不拼入 URL。 |
+| `apiKeyEnv` | 否 | 合法环境变量名（匹配 `/^[A-Za-z_][A-Za-z0-9_]*$/`，最长 `128` 字符）或 `null`（默认 `null`）；优先读取 `env[apiKeyEnv]`，未设置或为空时自动回退使用 `apiKey`。 |
 | `refreshSeconds` | 否 | 整数 `5–3600`，默认 `60`；面板处于隐藏态（`document.hidden`）时自动节流为 `Math.max(refreshSeconds * 5, 300)` 秒。 |
 | `fontScale` | 否 | 整数 `50–200`，默认 `100`（根字号 `87.5% × fontScale / 100`，`100` 在 `16px` 浏览器默认字号下等效于 `14px` 并随浏览器字号设置缩放）；非法时回退 `100` 并提示，不影响端点与密钥。 |
 | `cardOrder` | 否 | 字符串数组，最多 `500` 项、每项 `1–200` 字符；宽松解析，异常项静默丢弃。 |
@@ -299,7 +302,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **缺省回退**：文件缺失、损坏或不可读时使用 `http://127.0.0.1:3425` 且不带密钥，面板保持可用；权限异常或非常规文件报为 `unreadable`，绝不覆盖。
 - **热读取**：服务在读盘前先经 `lstat` 检查配置文件元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），并维护容量上限为 `64` 条的内存 LRU 缓存；四项元数据均未变化时直接复用已解析结果而不重复读盘解析，文件变动后仍无需重启即可在下一次请求热生效。
 - **排序键格式**：`cardOrder` 条目为 `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)`（同三元组多张卡追加 `#2`、`#3`）；失效键忽略，新卡排在末尾。
-- **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。字段值错误不触发重建。
+- **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。追加前会通过 `redactApiKeysInText` 将旧原文中的明文 `apiKey` 字符串替换为 `"[REDACTED]"`，同时保留 `null` 与 `apiKeyEnv`。字段值错误不触发重建。
 - **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录两个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
 - **密钥驻留边界**：`apiKey` 仅在设置弹窗打开期间存于弹窗内存，关闭、取消、保存或销毁时立即清除；在「配置代码」视图复制原文时会包含已配置的密钥。
 - **后台轮询节流与延迟重绘**：当 `document.hidden` 为 `true` 时，面板将自动轮询间隔节流为 `Math.max(refreshSeconds * 5, 300)` 秒（原周期的 5 倍且至少 `300` 秒），后台轮询仍继续更新内存快照（`config`、`usage` 与 `quotas`），但跳过并延迟 DOM 重绘；当 `visibilitychange` 恢复可见时，立即从内存缓存补刷待渲染视图、恢复原 `refreshSeconds` 轮询周期，并仅在尚未完成首刷或距上次刷新已超过 `refreshSeconds` 时补发一次自动刷新（`kept=1`）。
@@ -311,11 +314,11 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | 路径 | 作用 |
 | --- | --- |
 | `GET /health` | 返回 `{ ok, name, apiVersion }`。 |
-| `GET /config` | 返回当前生效配置、路径、`validity`、`issues`、`recovery` 与布尔值 `apiKeyConfigured`（绝不返回密钥）。 |
-| `GET /config/raw` | 授权设置读取接口：返回 `rawText`、`revision`（UTF-8 SHA-256 十六进制摘要）与含 `apiKey` 的当前 8 项 `values`。 |
+| `GET /config` | 返回当前生效配置、路径、`validity`、`issues`、`recovery`、布尔值 `apiKeyConfigured` 以及 `apiKeyEnv`、`apiKeySource`、`apiKeyEnvPresent`（绝不返回密钥）。 |
+| `GET /config/raw` | 授权设置读取接口：返回 `rawText`、`revision`（UTF-8 SHA-256 十六进制摘要）、`apiKeySource`、`apiKeyEnvPresent` 与含 `apiKey`、`apiKeyEnv` 的当前 9 项 `values`。 |
 | `POST /config/create` | 请求体 `{}` 或 `{ "order"?: string[] }`（上限 `64 KiB`）；幂等创建模板，文件已存在时原样保留并返回 `created: false`。 |
 | `POST /config/order` | 请求体 `{ "order": string[] }`（上限 `64 KiB`）；只就地更新 `cardOrder`（结构损坏时原地重建）。 |
-| `POST /config/save` | 请求体 `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }`（上限 `256 KiB`）；校验基线防并发冲突（不一致返回 `409 config-conflict`），变更端点或密钥后立即清空额度缓存。 |
+| `POST /config/save` | 请求体 `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }`（上限 `256 KiB`）；校验基线防并发冲突（不一致返回 `409 config-conflict`），变更 `baseUrl`、`apiKey` 或 `apiKeyEnv` 后立即清空额度缓存。 |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | 获取规范化后的用量汇总。 |
 | `GET /v1/magpie/quotas?kept=1` | 优先读取上游缓存。 |
 | `GET /v1/magpie/quotas?refresh=1` | 拉取最新额度读数（30 秒内重复请求返回节流结果 `throttled`）。 |
