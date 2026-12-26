@@ -11,7 +11,7 @@
 //   GET    /v1/magpie/usage?period=    normalised usage summary
 //   GET    /v1/magpie/quotas[?kept=1]  normalised quota cards
 //   GET    /v1/magpie/quotas?refresh=1 a fresh read, throttled
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 import {
@@ -182,6 +182,8 @@ const parseCreateBody = (text: string): string[] | null => {
   return parseOrderArray(value.order, true);
 };
 
+const digestAuthHeader = (value: string): Buffer => createHash('sha256').update(value, 'utf8').digest();
+
 export const createService = (options: ServiceOptions): LocalService => {
   const {
     port,
@@ -194,6 +196,12 @@ export const createService = (options: ServiceOptions): LocalService => {
     now = Date.now,
     fetchImpl = fetch,
   } = options;
+
+  const expectedAuthDigest = digestAuthHeader(`Bearer ${token}`);
+  const isAuthorized = (header: string | string[] | undefined): boolean => {
+    if (typeof header !== 'string' || header.length === 0) return false;
+    return timingSafeEqual(digestAuthHeader(header), expectedAuthDigest);
+  };
 
   let server: Server | undefined;
   let boundPort = port;
@@ -631,7 +639,7 @@ export const createService = (options: ServiceOptions): LocalService => {
     async start(): Promise<void> {
       if (server) return;
       const next = createServer((request, response) => {
-        if (request.headers.authorization !== `Bearer ${token}`) {
+        if (!isAuthorized(request.headers.authorization)) {
           writeJson(response, 401, { error: 'unauthorized' });
           return;
         }
