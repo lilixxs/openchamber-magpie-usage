@@ -52,6 +52,7 @@ import {
 } from '../tools/icons/preload.ts';
 import {
   runIconSync,
+  parseTar,
   bundleFromArchive,
   PROVIDER_ICONS_JS,
   normalizeSvgViewBox,
@@ -1918,6 +1919,64 @@ describe('sync engine: codeload snapshot fallback', () => {
     const archive = new Uint8Array(gzipSync(new Uint8Array(1024).fill(0)));
     expect(() => bundleFromArchive('yetone/magpie', archive))
       .toThrow('codeload archive is empty');
+  });
+
+  test('malformed tar octal sizes and truncated entry bounds are rejected immediately', () => {
+    const makeHeader = (name: string, sizeField: string, type = '0'): Uint8Array => {
+      const header = new Uint8Array(512);
+      header.set(bytesOf(name), 0);
+      header.set(bytesOf(sizeField), 124);
+      header[156] = type.charCodeAt(0);
+      return header;
+    };
+
+    // Negative octal size (-1000 = -512 bytes) would previously loop forever and OOM.
+    const negativeSizeTar = makeHeader(
+      'magpie-0000000000000000000000000000000000000000/test.txt',
+      '-1000\0',
+    );
+    expect(() => parseTar(negativeSizeTar)).toThrow('invalid octal');
+    expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(negativeSizeTar))))
+      .toThrow('invalid octal');
+
+    // Non-octal digits and signed values must be rejected.
+    for (const badSize of ['1289\0', '+10\0', 'abc\0']) {
+      const badOctalTar = makeHeader(
+        'magpie-0000000000000000000000000000000000000000/test.txt',
+        badSize,
+      );
+      expect(() => parseTar(badOctalTar)).toThrow('invalid octal');
+      expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(badOctalTar))))
+        .toThrow('invalid octal');
+    }
+
+    // Entry size exceeding the remaining archive buffer must throw instead of silently slicing.
+    const truncatedTar = makeHeader(
+      'magpie-0000000000000000000000000000000000000000/test.txt',
+      '100\0',
+    );
+    expect(() => parseTar(truncatedTar)).toThrow('exceeds archive bounds');
+    expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(truncatedTar))))
+      .toThrow('exceeds archive bounds');
+
+    // Empty/blank size fields (e.g. directory headers) continue to parse as 0 and advance by 512.
+    const dirHeader = makeHeader(
+      'magpie-0000000000000000000000000000000000000000/',
+      '   \0',
+      '5',
+    );
+    const fileHeader = makeHeader(
+      'magpie-0000000000000000000000000000000000000000/empty.txt',
+      '\0',
+      '0',
+    );
+    const validZeroSizeTar = new Uint8Array(1024);
+    validZeroSizeTar.set(dirHeader, 0);
+    validZeroSizeTar.set(fileHeader, 512);
+    const parsed = parseTar(validZeroSizeTar);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.path).toBe('magpie-0000000000000000000000000000000000000000/empty.txt');
+    expect(parsed[0]!.data.length).toBe(0);
   });
 
   test('a branch archive carries the commit only in the pax global comment', () => {
