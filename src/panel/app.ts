@@ -2946,18 +2946,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   };
   type NoticeAction = { label: string; onClick: () => void; secondary?: boolean; disabled?: boolean };
 
-  const cloneIcons = (icons: Record<string, string>): Record<string, string> => {
-    const copy: Record<string, string> = {};
-    for (const key of Object.keys(icons)) {
-      setOwn(copy, key, icons[key]!);
-    }
-    return copy;
-  };
-
-  const cloneThresholds = (thresholds: Record<string, number>): Record<string, number> => {
-    const copy: Record<string, number> = {};
-    for (const key of Object.keys(thresholds)) {
-      setOwn(copy, key, thresholds[key]!);
+  const cloneOwnRecord = <T>(source: Record<string, T>): Record<string, T> => {
+    const copy: Record<string, T> = {};
+    for (const key of Object.keys(source)) {
+      setOwn(copy, key, source[key]!);
     }
     return copy;
   };
@@ -2970,8 +2962,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     fontScale: values.fontScale,
     cardOrder: [...values.cardOrder],
     language: values.language,
-    providerIcons: cloneIcons(values.providerIcons),
-    lowQuotaThresholds: cloneThresholds(values.lowQuotaThresholds ?? {}),
+    providerIcons: cloneOwnRecord(values.providerIcons),
+    lowQuotaThresholds: cloneOwnRecord(values.lowQuotaThresholds ?? {}),
   });
 
   const isSettingsValues = (value: unknown): value is ConfigSettingsValues => {
@@ -3792,22 +3784,35 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     mappingEmpty.hidden = mappingRows.length > 0;
   };
 
-  const setMappingRowRemoveLabel = (entry: MappingRow, index: number): void => {
+  type ProviderRowLabelPrefix = 'settings.providerIcons' | 'settings.lowQuotaThresholds';
+
+  const setProviderRowRemoveLabel = (
+    entry: { provider: HTMLInputElement; remove: HTMLButtonElement },
+    index: number,
+    prefix: ProviderRowLabelPrefix,
+  ): void => {
     const provider = entry.provider.value.trim();
     entry.remove.setAttribute(
       'aria-label',
       provider !== ''
-        ? t('settings.providerIcons.removeFor', { provider })
-        : t('settings.providerIcons.removeRow', { row: index + 1 }),
+        ? t(`${prefix}.removeFor`, { provider })
+        : t(`${prefix}.removeRow`, { row: index + 1 }),
     );
   };
 
-  const updateMappingRowLabels = (): void => {
-    mappingRows.forEach((entry, index) => {
-      setText(entry.providerLabel, t('settings.providerIcons.provider'));
-      setText(entry.iconLabel, t('settings.providerIcons.icon'));
-      setText(entry.remove, t('settings.providerIcons.remove'));
-      setMappingRowRemoveLabel(entry, index);
+  const updateProviderRowLabels = <
+    Row extends { provider: HTMLInputElement; providerLabel: HTMLElement; remove: HTMLButtonElement },
+  >(
+    rows: readonly Row[],
+    prefix: ProviderRowLabelPrefix,
+    valueKey: 'icon' | 'threshold',
+    getValueLabel: (entry: Row) => HTMLElement,
+  ): void => {
+    rows.forEach((entry, index) => {
+      setText(entry.providerLabel, t(`${prefix}.provider`));
+      setText(getValueLabel(entry), t(`${prefix}.${valueKey}`));
+      setText(entry.remove, t(`${prefix}.remove`));
+      setProviderRowRemoveLabel(entry, index, prefix);
     });
   };
 
@@ -3864,7 +3869,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       formEdited = true;
       updateDirtyLabel();
       const index = mappingRows.indexOf(entry);
-      if (index !== -1) setMappingRowRemoveLabel(entry, index);
+      if (index !== -1) setProviderRowRemoveLabel(entry, index, 'settings.providerIcons');
     });
     iconInput.addEventListener('input', () => {
       formEdited = true;
@@ -3878,12 +3883,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       formEdited = true;
       updateDirtyLabel();
       updateMappingEmpty();
-      updateMappingRowLabels();
+      updateProviderRowLabels(mappingRows, 'settings.providerIcons', 'icon', (item) => item.iconLabel);
       addMappingButton.focus();
     });
 
     mappingRows.push(entry);
-    setMappingRowRemoveLabel(entry, mappingRows.length - 1);
+    setProviderRowRemoveLabel(entry, mappingRows.length - 1, 'settings.providerIcons');
     mappingList.append(row);
     updateMappingEmpty();
     if (focus) providerInput.focus();
@@ -3912,25 +3917,6 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
   const updateThresholdEmpty = (): void => {
     thresholdEmpty.hidden = thresholdRows.length > 0;
-  };
-
-  const setThresholdRowRemoveLabel = (entry: ThresholdRow, index: number): void => {
-    const provider = entry.provider.value.trim();
-    entry.remove.setAttribute(
-      'aria-label',
-      provider !== ''
-        ? t('settings.lowQuotaThresholds.removeFor', { provider })
-        : t('settings.lowQuotaThresholds.removeRow', { row: index + 1 }),
-    );
-  };
-
-  const updateThresholdRowLabels = (): void => {
-    thresholdRows.forEach((entry, index) => {
-      setText(entry.providerLabel, t('settings.lowQuotaThresholds.provider'));
-      setText(entry.thresholdLabel, t('settings.lowQuotaThresholds.threshold'));
-      setText(entry.remove, t('settings.lowQuotaThresholds.remove'));
-      setThresholdRowRemoveLabel(entry, index);
-    });
   };
 
   const addThresholdRow = (
@@ -3995,7 +3981,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       formEdited = true;
       updateDirtyLabel();
       const index = thresholdRows.indexOf(entry);
-      if (index !== -1) setThresholdRowRemoveLabel(entry, index);
+      if (index !== -1) setProviderRowRemoveLabel(entry, index, 'settings.lowQuotaThresholds');
     });
     thresholdInput.addEventListener('input', () => {
       formEdited = true;
@@ -4008,12 +3994,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       formEdited = true;
       updateDirtyLabel();
       updateThresholdEmpty();
-      updateThresholdRowLabels();
+      updateProviderRowLabels(thresholdRows, 'settings.lowQuotaThresholds', 'threshold', (r) => r.thresholdLabel);
       addThresholdButton.focus();
     });
 
     thresholdRows.push(entry);
-    setThresholdRowRemoveLabel(entry, thresholdRows.length - 1);
+    setProviderRowRemoveLabel(entry, thresholdRows.length - 1, 'settings.lowQuotaThresholds');
     thresholdList.append(row);
     updateThresholdEmpty();
     if (focus) providerInput.focus();
@@ -4195,10 +4181,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     };
   };
 
-  const validateFormFields = (): FormIssue[] => {
+  const validateConnectionFields = (): FormIssue[] => {
     const issues: FormIssue[] = [];
-    const endpoint = normaliseBaseUrl(baseUrlInput.value);
-    if (!endpoint.ok) {
+    if (!normaliseBaseUrl(baseUrlInput.value).ok) {
       issues.push({ field: 'baseUrl', message: t('settings.error.baseUrl'), focus: baseUrlInput });
     }
     const keyValue = apiKeyInput.value.trim() === '' ? null : apiKeyInput.value;
@@ -4209,6 +4194,60 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (!parseApiKeyEnvValue(keyEnvValue).ok) {
       issues.push({ field: 'apiKeyEnv', message: t('settings.error.apiKeyEnv'), focus: apiKeyEnvInput });
     }
+    return issues;
+  };
+
+  const validateRecordRows = <Row extends { provider: HTMLInputElement }, Value>(options: {
+    field: FormField;
+    rows: readonly Row[];
+    maxEntries: number;
+    maxKeyLength: number;
+    fallbackControl: HTMLElement;
+    getValueInput: (row: Row) => HTMLInputElement;
+    parseValue: (rawValue: string) => Value | null;
+    entryError: string;
+    duplicateError: string;
+    countError: string;
+  }): FormIssue | null => {
+    const entries: Record<string, Value> = {};
+    let problem: string | null = null;
+    let invalidControls: HTMLElement[] = [];
+    for (const row of options.rows) {
+      const valueInput = options.getValueInput(row);
+      const key = row.provider.value.trim();
+      const rawValue = valueInput.value.trim();
+      if (key === '' && rawValue === '') continue;
+      const badKey = key === '' || key.length > options.maxKeyLength;
+      const parsed = options.parseValue(rawValue);
+      if (badKey || parsed === null) {
+        problem = options.entryError;
+        if (badKey) invalidControls.push(row.provider);
+        if (parsed === null) invalidControls.push(valueInput);
+        break;
+      }
+      if (Object.hasOwn(entries, key)) {
+        problem = options.duplicateError;
+        invalidControls = [row.provider];
+        break;
+      }
+      setOwn(entries, key, parsed);
+    }
+    if (problem === null && Object.keys(entries).length > options.maxEntries) {
+      problem = options.countError;
+      invalidControls = [options.fallbackControl];
+    }
+    if (problem === null) return null;
+    const controls = invalidControls.length > 0 ? invalidControls : [options.fallbackControl];
+    return {
+      field: options.field,
+      message: problem,
+      focus: controls[0] ?? options.fallbackControl,
+      invalidControls: controls,
+    };
+  };
+
+  const validateFormFields = (): FormIssue[] => {
+    const issues: FormIssue[] = validateConnectionFields();
     if (!parseRefreshSecondsValue(refreshInput.valueAsNumber).ok) {
       issues.push({
         field: 'refreshSeconds',
@@ -4227,88 +4266,42 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       issues.push({ field: 'language', message: t('settings.error.language'), focus: languageSelect });
     }
 
-    const icons: Record<string, string> = {};
-    let iconProblem: string | null = null;
-    let iconInvalidControls: HTMLElement[] = [];
-    for (const row of mappingRows) {
-      const key = row.provider.value.trim();
-      const icon = row.icon.value.trim();
-      if (key === '' && icon === '') continue;
-      const badKey = key === '' || key.length > MAX_PROVIDER_ICON_LENGTH;
-      const badIcon = icon === '' || icon.length > MAX_PROVIDER_ICON_LENGTH;
-      if (badKey || badIcon) {
-        iconProblem = t('settings.error.providerIcons.entry', { max: MAX_PROVIDER_ICON_LENGTH });
-        if (badKey) iconInvalidControls.push(row.provider);
-        if (badIcon) iconInvalidControls.push(row.icon);
-        break;
-      }
-      if (Object.hasOwn(icons, key)) {
-        iconProblem = t('settings.error.providerIcons.duplicate');
-        iconInvalidControls = [row.provider];
-        break;
-      }
-      setOwn(icons, key, icon);
-    }
-    if (iconProblem === null && Object.keys(icons).length > MAX_PROVIDER_ICONS) {
-      iconProblem = t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS });
-      iconInvalidControls = [addMappingButton];
-    }
-    if (iconProblem !== null) {
-      const invalidControls = iconInvalidControls.length > 0 ? iconInvalidControls : [addMappingButton];
-      issues.push({
-        field: 'providerIcons',
-        message: iconProblem,
-        focus: invalidControls[0] ?? addMappingButton,
-        invalidControls,
-      });
-    }
+    const iconIssue = validateRecordRows({
+      field: 'providerIcons',
+      rows: mappingRows,
+      maxEntries: MAX_PROVIDER_ICONS,
+      maxKeyLength: MAX_PROVIDER_ICON_LENGTH,
+      fallbackControl: addMappingButton,
+      getValueInput: (row) => row.icon,
+      parseValue: (v) => (v === '' || v.length > MAX_PROVIDER_ICON_LENGTH ? null : v),
+      entryError: t('settings.error.providerIcons.entry', { max: MAX_PROVIDER_ICON_LENGTH }),
+      duplicateError: t('settings.error.providerIcons.duplicate'),
+      countError: t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS }),
+    });
+    if (iconIssue) issues.push(iconIssue);
 
-    const thresholds: Record<string, number> = {};
-    let thresholdProblem: string | null = null;
-    let thresholdInvalidControls: HTMLElement[] = [];
-    for (const row of thresholdRows) {
-      const key = row.provider.value.trim();
-      const rawValue = row.threshold.value.trim();
-      if (key === '' && rawValue === '') continue;
-      const numeric = rawValue === '' ? Number.NaN : Number(rawValue);
-      const badKey = key === '' || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH;
-      const badThreshold =
-        !Number.isFinite(numeric) ||
-        numeric < MIN_LOW_QUOTA_THRESHOLD ||
-        numeric > MAX_LOW_QUOTA_THRESHOLD;
-      if (badKey || badThreshold) {
-        thresholdProblem = t('settings.error.lowQuotaThresholds.entry', {
-          maxKey: MAX_LOW_QUOTA_PROVIDER_LENGTH,
-          min: MIN_LOW_QUOTA_THRESHOLD,
-          max: MAX_LOW_QUOTA_THRESHOLD,
-        });
-        if (badKey) thresholdInvalidControls.push(row.provider);
-        if (badThreshold) thresholdInvalidControls.push(row.threshold);
-        break;
-      }
-      if (Object.hasOwn(thresholds, key)) {
-        thresholdProblem = t('settings.error.lowQuotaThresholds.duplicate');
-        thresholdInvalidControls = [row.provider];
-        break;
-      }
-      setOwn(thresholds, key, numeric === 0 ? 0 : numeric);
-    }
-    if (thresholdProblem === null && Object.keys(thresholds).length > MAX_LOW_QUOTA_THRESHOLDS) {
-      thresholdProblem = t('settings.error.lowQuotaThresholds.count', {
-        max: MAX_LOW_QUOTA_THRESHOLDS,
-      });
-      thresholdInvalidControls = [addThresholdButton];
-    }
-    if (thresholdProblem !== null) {
-      const invalidControls =
-        thresholdInvalidControls.length > 0 ? thresholdInvalidControls : [addThresholdButton];
-      issues.push({
-        field: 'lowQuotaThresholds',
-        message: thresholdProblem,
-        focus: invalidControls[0] ?? addThresholdButton,
-        invalidControls,
-      });
-    }
+    const thresholdIssue = validateRecordRows({
+      field: 'lowQuotaThresholds',
+      rows: thresholdRows,
+      maxEntries: MAX_LOW_QUOTA_THRESHOLDS,
+      maxKeyLength: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+      fallbackControl: addThresholdButton,
+      getValueInput: (row) => row.threshold,
+      parseValue: (v) => {
+        const n = v === '' ? Number.NaN : Number(v);
+        return Number.isFinite(n) && n >= MIN_LOW_QUOTA_THRESHOLD && n <= MAX_LOW_QUOTA_THRESHOLD
+          ? n === 0 ? 0 : n
+          : null;
+      },
+      entryError: t('settings.error.lowQuotaThresholds.entry', {
+        maxKey: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+        min: MIN_LOW_QUOTA_THRESHOLD,
+        max: MAX_LOW_QUOTA_THRESHOLD,
+      }),
+      duplicateError: t('settings.error.lowQuotaThresholds.duplicate'),
+      countError: t('settings.error.lowQuotaThresholds.count', { max: MAX_LOW_QUOTA_THRESHOLDS }),
+    });
+    if (thresholdIssue) issues.push(thresholdIssue);
 
     const order = draft.cardOrder;
     if (order.length > MAX_CARD_ORDER) {
@@ -4869,7 +4862,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     setText(providerCountNote, t('settings.providerIcons.limit', { max: MAX_PROVIDER_ICONS }));
     setText(mappingEmpty, t('settings.providerIcons.empty'));
     setText(addMappingButton, t('settings.providerIcons.add'));
-    updateMappingRowLabels();
+    updateProviderRowLabels(mappingRows, 'settings.providerIcons', 'icon', (item) => item.iconLabel);
     setText(thresholdLabelText, t('settings.lowQuotaThresholds'));
     setText(
       thresholdMetaNote,
@@ -4883,7 +4876,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       t('settings.lowQuotaThresholds.empty', { default: DEFAULT_LOW_QUOTA_THRESHOLD }),
     );
     setText(addThresholdButton, t('settings.lowQuotaThresholds.add'));
-    updateThresholdRowLabels();
+    updateProviderRowLabels(thresholdRows, 'settings.lowQuotaThresholds', 'threshold', (r) => r.thresholdLabel);
     setText(orderLabelText, t('settings.cardOrder'));
     setText(orderEmpty, t('settings.cardOrder.empty'));
     setText(populateOrderLabel, t('settings.cardOrder.fill'));
@@ -5226,24 +5219,15 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
   const runConnectionTest = async (): Promise<void> => {
     if (settingsBusy() || settingsTesting || settingsRaw === null || settingsLoadError !== null) return;
-    const issues: FormIssue[] = [];
-    const endpoint = normaliseBaseUrl(baseUrlInput.value);
-    if (!endpoint.ok) {
-      issues.push({ field: 'baseUrl', message: t('settings.error.baseUrl'), focus: baseUrlInput });
-    }
-    const keyValue = apiKeyInput.value.trim() === '' ? null : apiKeyInput.value;
-    if (!parseApiKeyValue(keyValue).ok) {
-      issues.push({ field: 'apiKey', message: t('settings.error.apiKey'), focus: apiKeyInput });
-    }
-    const keyEnvValue = apiKeyEnvInput.value.trim() === '' ? null : apiKeyEnvInput.value.trim();
-    if (!parseApiKeyEnvValue(keyEnvValue).ok) {
-      issues.push({ field: 'apiKeyEnv', message: t('settings.error.apiKeyEnv'), focus: apiKeyEnvInput });
-    }
+    const issues = validateConnectionFields();
     if (issues.length > 0) {
       showFormIssues(issues);
       return;
     }
     clearFormErrors();
+    const endpoint = normaliseBaseUrl(baseUrlInput.value);
+    const keyValue = apiKeyInput.value.trim() === '' ? null : apiKeyInput.value;
+    const keyEnvValue = apiKeyEnvInput.value.trim() === '' ? null : apiKeyEnvInput.value.trim();
 
     const sessionSeq = settingsSessionSeq;
     const testSeq = ++settingsTestSeq;
