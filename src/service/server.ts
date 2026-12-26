@@ -644,7 +644,14 @@ export const createService = (options: ServiceOptions): LocalService => {
           return;
         }
         const method = request.method ?? 'GET';
-        const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        let url: URL;
+        try {
+          url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        } catch {
+          request.resume();
+          fail(response, 'bad-request', { message: 'Invalid request URL.' });
+          return;
+        }
         if (method === 'GET') {
           void handle(url, response).catch(() => {
             if (!response.headersSent) fail(response, 'internal');
