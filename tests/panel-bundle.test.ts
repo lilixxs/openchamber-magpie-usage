@@ -115,6 +115,24 @@ describe('panel bundle', () => {
       expect([name, carriers.filter(Boolean).length]).toEqual([name, 1]);
       // A mark labelled `-color` carries its brand colours; never a mask.
       if (name.endsWith('-color')) expect({ name, color: entry.color }).toEqual({ name, color: true });
+      // Every bundled SVG must carry a viewBox so it scales cleanly inside .quo-mark.
+      if (entry.svg !== undefined) {
+        const openTag = /<svg\b[^>]*>/i.exec(entry.svg)?.[0] ?? '';
+        expect({ name, hasViewBox: /(?:^|\s)viewBox\s*=/i.test(openTag) }).toEqual({
+          name,
+          hasViewBox: true,
+        });
+      }
+    }
+
+    // Regression checks for normalized viewBox and brand color classification.
+    expect(generated['workbuddy-color']?.svg).toContain('viewBox="0 0 64 64"');
+    expect(generated['qwenpaw']?.color).toBe(true);
+    expect(generated['astrbot']?.color).toBe(true);
+    for (const neutral of ['air', 'openchamber', 't3code']) {
+      if (generated[neutral]) {
+        expect({ neutral, color: generated[neutral]!.color }).toEqual({ neutral, color: false });
+      }
     }
 
     // Raster marks arrive as inline PNG data URLs; both carrier kinds exist.
@@ -162,6 +180,35 @@ describe('panel bundle', () => {
     expect(css.includes('repeat(2, minmax(0, 1fr))')).toBe(true);
     expect(css.includes('container-type: inline-size')).toBe(true);
     expect(css.includes('@container (max-width: 260px)')).toBe(true);
+  });
+
+  test('panel icons use object-fit: contain and rem sizing anchored to 14px root', () => {
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+      expect(match).not.toBeNull();
+      return match![1]!;
+    };
+    const quoLogo = rule('.quo-logo');
+    expect(quoLogo).toContain('width: 1.5rem;');
+    expect(quoLogo).toContain('height: 1.5rem;');
+
+    const quoMark = rule('.quo-mark');
+    expect(quoMark).toContain('width: 1.2143rem;');
+    expect(quoMark).toContain('height: 1.2143rem;');
+    expect(quoMark).toContain('object-fit: contain;');
+
+    const quoMask = rule('.quo-mask');
+    expect(quoMask).toContain('width: 1.2143rem;');
+    expect(quoMask).toContain('height: 1.2143rem;');
+
+    const iconPreview = rule('.icon-preview');
+    expect(iconPreview).toContain('width: 2.1429rem;');
+    expect(iconPreview).toContain('height: 2.2857rem;');
+
+    const previewMark = rule('.icon-preview .quo-mark,\n.icon-preview .quo-mask');
+    expect(previewMark).toContain('width: 1.2857rem;');
+    expect(previewMark).toContain('height: 1.2857rem;');
   });
 
   test('styles use host colour tokens only', () => {

@@ -416,8 +416,8 @@ body .oc-sdk-badge {
   display: grid;
   flex: none;
   place-items: center;
-  width: 21px;
-  height: 21px;
+  width: 1.5rem;
+  height: 1.5rem;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -445,14 +445,15 @@ body .oc-sdk-badge {
 
 .quo-mark {
   display: block;
-  width: 17px;
-  height: 17px;
+  width: 1.2143rem;
+  height: 1.2143rem;
+  object-fit: contain;
 }
 
 .quo-mask {
   display: block;
-  width: 17px;
-  height: 17px;
+  width: 1.2143rem;
+  height: 1.2143rem;
   background: currentColor;
 }
 
@@ -1141,8 +1142,8 @@ body .oc-sdk-badge {
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 32px;
+  width: 2.1429rem;
+  height: 2.2857rem;
   border: 1px solid var(--oc-border);
   border-radius: calc(var(--oc-radius) - 1px);
   color: var(--oc-muted);
@@ -1150,8 +1151,8 @@ body .oc-sdk-badge {
 
 .icon-preview .quo-mark,
 .icon-preview .quo-mask {
-  width: 18px;
-  height: 18px;
+  width: 1.2857rem;
+  height: 1.2857rem;
 }
 
 .delete-row {
