@@ -2939,9 +2939,134 @@ var createService = (options) => {
     fetchImpl,
     ...maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }
   });
-  const answerUpstreamFailure = (response, failure, endpoint) => {
-    const kind = failure.kind;
-    fail(response, kind, { status: failure.status, endpoint, message: failure.message });
+  const upstreamError = (failure, endpoint) => ({
+    kind: failure.kind,
+    message: failure.message,
+    ...failure.status === undefined ? {} : { status: failure.status },
+    endpoint
+  });
+  const buildConfigReport = (config, path) => ({
+    configPath: path,
+    baseUrl: config.baseUrl,
+    host: config.host,
+    loopback: config.loopback,
+    apiKeyConfigured: config.apiKey !== null,
+    refreshSeconds: config.refreshSeconds,
+    fontScale: config.fontScale,
+    fontScaleInvalid: config.fontScaleInvalid,
+    cardOrder: config.cardOrder,
+    cardOrderInvalid: config.cardOrderInvalid,
+    language: config.language,
+    languageInvalid: config.languageInvalid,
+    providerIcons: config.providerIcons,
+    recovery: recoveryNotice,
+    source: config.source,
+    present: config.present,
+    validity: config.validity,
+    issue: config.issue,
+    issues: config.issues
+  });
+  const fetchUsage = async (config, period) => {
+    const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/usage", { period });
+    if (!answer.ok) {
+      return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
+    }
+    const decoded = decodeUsage(answer.value);
+    if (!decoded.ok) {
+      return {
+        ok: false,
+        error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
+      };
+    }
+    return {
+      ok: true,
+      value: {
+        endpoint: config.baseUrl,
+        host: config.host,
+        loopback: config.loopback,
+        fetchedAt: new Date(now()).toISOString(),
+        period: decoded.value.period,
+        since: decoded.value.since,
+        totals: decoded.value.totals,
+        series: decoded.value.series
+      }
+    };
+  };
+  const fetchQuotas = async (config, opts) => {
+    const { kept, refresh } = opts;
+    const current = now();
+    if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      return {
+        ok: true,
+        value: {
+          endpoint: config.baseUrl,
+          host: config.host,
+          loopback: config.loopback,
+          fetchedAt: new Date(current).toISOString(),
+          kept: false,
+          throttled: true,
+          stale: true,
+          asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
+          cards: lastGoodCards
+        }
+      };
+    }
+    const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", kept && !refresh ? { kept: "1" } : {});
+    if (!answer.ok) {
+      return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
+    }
+    const decoded = decodeQuotas(answer.value);
+    if (!decoded.ok) {
+      return {
+        ok: false,
+        error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
+      };
+    }
+    let cards = decoded.value;
+    let stale = false;
+    let asOf = current;
+    let fromCache = kept && !refresh;
+    if (kept && !refresh && cards.length === 0) {
+      fromCache = false;
+      if (lastGoodCards !== null) {
+        cards = lastGoodCards;
+        stale = true;
+        asOf = lastGoodAt ?? current;
+      } else {
+        const full = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", {});
+        if (!full.ok) {
+          return { ok: false, error: upstreamError(full.error, config.baseUrl) };
+        }
+        const fullDecoded = decodeQuotas(full.value);
+        if (!fullDecoded.ok) {
+          return {
+            ok: false,
+            error: { kind: "upstream-schema", endpoint: config.baseUrl, message: fullDecoded.message }
+          };
+        }
+        cards = fullDecoded.value;
+      }
+    }
+    if (refresh)
+      lastFreshAt = current;
+    if (cards.length > 0 && !stale) {
+      lastGoodCards = cards;
+      lastGoodAt = current;
+    }
+    return {
+      ok: true,
+      value: {
+        endpoint: config.baseUrl,
+        host: config.host,
+        loopback: config.loopback,
+        fetchedAt: new Date(current).toISOString(),
+        kept: fromCache,
+        throttled: false,
+        stale,
+        asOf: new Date(asOf).toISOString(),
+        cards
+      }
+    };
   };
   const handle = async (requestUrl, response) => {
     const { pathname } = requestUrl;
@@ -2951,28 +3076,7 @@ var createService = (options) => {
     }
     if (pathname === "/config") {
       const { config, path } = await loadConfig();
-      const report = {
-        configPath: path,
-        baseUrl: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        apiKeyConfigured: config.apiKey !== null,
-        refreshSeconds: config.refreshSeconds,
-        fontScale: config.fontScale,
-        fontScaleInvalid: config.fontScaleInvalid,
-        cardOrder: config.cardOrder,
-        cardOrderInvalid: config.cardOrderInvalid,
-        language: config.language,
-        languageInvalid: config.languageInvalid,
-        providerIcons: config.providerIcons,
-        recovery: recoveryNotice,
-        source: config.source,
-        present: config.present,
-        validity: config.validity,
-        issue: config.issue,
-        issues: config.issues
-      };
-      writeJson(response, 200, report);
+      writeJson(response, 200, buildConfigReport(config, path));
       return;
     }
     if (pathname === "/config/raw") {
@@ -3051,101 +3155,41 @@ var createService = (options) => {
         return;
       }
       const { config } = await loadConfig();
-      const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/usage", { period: raw });
-      if (!answer.ok) {
-        answerUpstreamFailure(response, answer.error, config.baseUrl);
+      const result = await fetchUsage(config, raw);
+      if (!result.ok) {
+        fail(response, result.error.kind, result.error);
         return;
       }
-      const decoded = decodeUsage(answer.value);
-      if (!decoded.ok) {
-        fail(response, "upstream-schema", { endpoint: config.baseUrl, message: decoded.message });
-        return;
-      }
-      const report = {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(now()).toISOString(),
-        period: decoded.value.period,
-        since: decoded.value.since,
-        totals: decoded.value.totals,
-        series: decoded.value.series
-      };
-      writeJson(response, 200, report);
+      writeJson(response, 200, result.value);
       return;
     }
     if (pathname === "/v1/magpie/quotas") {
       const kept = requestUrl.searchParams.get("kept") === "1";
       const refresh = requestUrl.searchParams.get("refresh") === "1";
-      const current = now();
-      if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
-        const { config } = await loadConfig();
-        const report = {
-          endpoint: config.baseUrl,
-          host: config.host,
-          loopback: config.loopback,
-          fetchedAt: new Date(current).toISOString(),
-          kept: false,
-          throttled: true,
-          stale: true,
-          asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
-          cards: lastGoodCards
-        };
-        writeJson(response, 200, report);
-        return;
-      }
       const { config } = await loadConfig();
-      const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", kept && !refresh ? { kept: "1" } : {});
-      if (!answer.ok) {
-        answerUpstreamFailure(response, answer.error, config.baseUrl);
+      const result = await fetchQuotas(config, { kept, refresh });
+      if (!result.ok) {
+        fail(response, result.error.kind, result.error);
         return;
       }
-      const decoded = decodeQuotas(answer.value);
-      if (!decoded.ok) {
-        fail(response, "upstream-schema", { endpoint: config.baseUrl, message: decoded.message });
+      writeJson(response, 200, result.value);
+      return;
+    }
+    if (pathname === "/v1/magpie/snapshot") {
+      const raw = requestUrl.searchParams.get("period") ?? "today";
+      if (!isPeriod(raw)) {
+        fail(response, "bad-request", { message: "period must be one of today, 7d, 30d." });
         return;
       }
-      let cards = decoded.value;
-      let stale = false;
-      let asOf = current;
-      let fromCache = kept && !refresh;
-      if (kept && !refresh && cards.length === 0) {
-        fromCache = false;
-        if (lastGoodCards !== null) {
-          cards = lastGoodCards;
-          stale = true;
-          asOf = lastGoodAt ?? current;
-        } else {
-          const full = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/quotas", {});
-          if (!full.ok) {
-            answerUpstreamFailure(response, full.error, config.baseUrl);
-            return;
-          }
-          const fullDecoded = decodeQuotas(full.value);
-          if (!fullDecoded.ok) {
-            fail(response, "upstream-schema", { endpoint: config.baseUrl, message: fullDecoded.message });
-            return;
-          }
-          cards = fullDecoded.value;
-        }
-      }
-      if (refresh)
-        lastFreshAt = current;
-      if (cards.length > 0 && !stale) {
-        lastGoodCards = cards;
-        lastGoodAt = current;
-      }
-      const report = {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(current).toISOString(),
-        kept: fromCache,
-        throttled: false,
-        stale,
-        asOf: new Date(asOf).toISOString(),
-        cards
-      };
+      const kept = requestUrl.searchParams.get("kept") === "1";
+      const refresh = requestUrl.searchParams.get("refresh") === "1";
+      const { config, path } = await loadConfig();
+      const configReport = buildConfigReport(config, path);
+      const [usage, quotas] = await Promise.all([
+        fetchUsage(config, raw),
+        fetchQuotas(config, { kept, refresh })
+      ]);
+      const report = { config: configReport, usage, quotas };
       writeJson(response, 200, report);
       return;
     }

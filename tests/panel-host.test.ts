@@ -23,6 +23,7 @@ import type {
   QuotaCard,
   QuotaReport,
   QuotaWindow,
+  SnapshotReport,
   UsageReport,
 } from '../src/shared/magpie.ts';
 
@@ -203,7 +204,7 @@ type FakeHost = {
   readyListeners(): number;
 };
 
-const makeHost = (reply: Responder = respondOk): FakeHost => {
+const makeHost = (reply: Responder = respondSnapshot): FakeHost => {
   const state: HostState = {
     reply,
     status: 'ready',
@@ -466,6 +467,31 @@ const quotaReport = (overrides: Partial<QuotaReport> = {}): QuotaReport => ({
   ...overrides,
 });
 
+const snapshotReport = (overrides: Partial<SnapshotReport> = {}): SnapshotReport => ({
+  config: configReport(),
+  usage: { ok: true, value: usageReport('today') },
+  quotas: { ok: true, value: quotaReport({ kept: true }) },
+  ...overrides,
+});
+
+const respondSnapshot: Responder = (request) => {
+  if (request.path === '/v1/magpie/snapshot') {
+    const refresh = request.query?.refresh === '1';
+    return json(
+      snapshotReport({
+        usage: { ok: true, value: usageReport(request.query?.period ?? 'today') },
+        quotas: {
+          ok: true,
+          value: quotaReport(
+            refresh ? { kept: false, throttled: true, stale: true } : { kept: true },
+          ),
+        },
+      }),
+    );
+  }
+  return respondOk(request);
+};
+
 const respondOk: Responder = (request) => {
   switch (request.path) {
     case '/config':
@@ -496,18 +522,14 @@ const respondOk: Responder = (request) => {
 /* -------------------------------------------------------------------------- */
 
 describe('panel first paint', () => {
-  test('asks the host for config, usage and quotas, then renders them', async () => {
+  test('asks the host for a combined snapshot, then renders config, usage and quotas', async () => {
     const host = makeHost();
     start(host);
     await drain();
 
-    expect(host.requests.map((request) => [request.method, request.path])).toEqual([
-      ['GET', '/config'],
-      ['GET', '/v1/magpie/usage'],
-      ['GET', '/v1/magpie/quotas'],
+    expect(host.requests.map((request) => [request.method, request.path, request.query])).toEqual([
+      ['GET', '/v1/magpie/snapshot', { period: 'today', kept: '1' }],
     ]);
-    expect(host.requests[1]?.query).toEqual({ period: 'today' });
-    expect(host.requests[2]?.query).toEqual({ kept: '1' });
 
     const values = [...root.querySelectorAll('.kpi .kpi-value')].map((node) => node.textContent);
     // The token tile counts cache read and written by default: 1000 + 2000 + 500.
@@ -1213,7 +1235,7 @@ describe('period and refresh', () => {
     expect(periodButton('today').getAttribute('aria-pressed')).toBe('false');
   });
 
-  test('a manual refresh re-reads config, usage and quotas with refresh=1', async () => {
+  test('a manual refresh re-reads the combined snapshot with refresh=1', async () => {
     const host = makeHost();
     start(host);
     await tick();
@@ -1223,9 +1245,7 @@ describe('period and refresh', () => {
     await tick();
 
     expect(host.requests.map((request) => [request.method, request.path, request.query])).toEqual([
-      ['GET', '/config', undefined],
-      ['GET', '/v1/magpie/usage', { period: 'today' }],
-      ['GET', '/v1/magpie/quotas', { refresh: '1' }],
+      ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
     ]);
   });
 
@@ -1539,7 +1559,7 @@ describe('repeated onReady', () => {
     const badges = (): number => root.querySelectorAll('.badge-slot .oc-sdk-badge').length;
     expect(buttons()).toBe(1);
     expect(badges()).toBe(1);
-    expect(host.requests.length).toBe(3);
+    expect(host.requests.length).toBe(1);
     expect(host.readyListeners()).toBe(1);
 
     host.emitReady({ locale: 'zh-CN' });
@@ -1547,7 +1567,7 @@ describe('repeated onReady', () => {
 
     expect(buttons()).toBe(1);
     expect(badges()).toBe(1);
-    expect(host.requests.length).toBe(3);
+    expect(host.requests.length).toBe(1);
     expect(host.readyListeners()).toBe(1);
     // The snapshot still reached the panel: it switched language in place.
     expect(periodButton('today').textContent).toBe('今天');
@@ -1667,6 +1687,21 @@ const liveConfigHost = (): { host: FakeHost; config: () => ConfigReport } => {
   const host = makeHost((request) => {
     if (request.path === '/config') return json(current);
     if (request.path === '/config/raw') return json(rawReport(current));
+    if (request.path === '/v1/magpie/snapshot') {
+      const refresh = request.query?.refresh === '1';
+      return json(
+        snapshotReport({
+          config: current,
+          usage: { ok: true, value: usageReport(request.query?.period ?? 'today') },
+          quotas: {
+            ok: true,
+            value: quotaReport(
+              refresh ? { kept: false, throttled: false, stale: false } : { kept: true },
+            ),
+          },
+        }),
+      );
+    }
     if (request.path === '/config/save') {
       const body = JSON.parse(request.body ?? '{}') as {
         mode?: string;
@@ -3414,13 +3449,9 @@ describe('settings save', () => {
     expect(toast.hidden).toBe(false);
     expect(text(toast)).toBe('设置已保存 · 字号 150% · 每 90 秒刷新');
 
-    // The saved report reloaded config, usage and a fresh quota read for the new endpoint.
-    const paths = host.requests.slice(-3).map((request) => [request.path, request.query]);
-    expect(paths).toEqual([
-      ['/config', undefined],
-      ['/v1/magpie/usage', { period: 'today' }],
-      ['/v1/magpie/quotas', { refresh: '1' }],
-    ]);
+    // The saved report reloaded config, usage and a fresh quota read in one snapshot request.
+    const paths = host.requests.slice(-1).map((request) => [request.path, request.query]);
+    expect(paths).toEqual([['/v1/magpie/snapshot', { period: 'today', refresh: '1' }]]);
   });
 
   test('a save for a file that is not on disk sends expectedRevision null', async () => {
@@ -3982,3 +4013,181 @@ describe('host font faces', () => {
     expect(text.split('font-family:"Noto Sans"').length - 1).toBe(3);
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* Snapshot endpoint, partial errors, 404 fallback, and saveSettings routing  */
+/* -------------------------------------------------------------------------- */
+
+describe('snapshot endpoint and fallback', () => {
+  test('preserves partial error rendering when usage succeeds and quotas fails', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            usage: { ok: true, value: usageReport('today') },
+            quotas: {
+              ok: false,
+              error: { kind: 'upstream-timeout', message: 'gateway timed out' },
+            },
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['GET', '/v1/magpie/snapshot', { period: 'today', kept: '1' }],
+    ]);
+    // Usage KPIs rendered normally, banner stays hidden, quota shows error card.
+    expect(banner().hidden).toBe(true);
+    expect([...root.querySelectorAll('.kpi .kpi-value')].map((n) => n.textContent)).toEqual([
+      '3.5k',
+      '66.7%',
+      '10',
+      '≈$1.23',
+      '3.5',
+    ]);
+    expect(text(root.querySelector('.quo-error .quota-err'))).toContain('did not answer in time');
+  });
+
+  test('preserves partial error rendering when usage fails and quotas succeeds', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        return json(
+          snapshotReport({
+            usage: {
+              ok: false,
+              error: { kind: 'upstream-status', status: 503, message: 'service unavailable' },
+            },
+            quotas: { ok: true, value: quotaReport({ kept: true }) },
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    expect(banner().hidden).toBe(false);
+    expect(text(banner())).toContain('HTTP 503');
+    expect([...root.querySelectorAll('.quo-card .quo-name')].map((n) => n.textContent)).toEqual([
+      'DeepSeek',
+      'OpenRouter',
+      'OpenCode Go',
+    ]);
+  });
+
+  test('falls back cleanly to /config, /v1/magpie/usage, and /v1/magpie/quotas on 404', async () => {
+    const host = makeHost(respondOk);
+    start(host);
+    await drain();
+
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['GET', '/v1/magpie/snapshot', { period: 'today', kept: '1' }],
+      ['GET', '/config', undefined],
+      ['GET', '/v1/magpie/usage', { period: 'today' }],
+      ['GET', '/v1/magpie/quotas', { kept: '1' }],
+    ]);
+    expect([...root.querySelectorAll('.quo-card .quo-name')].map((n) => n.textContent)).toEqual([
+      'DeepSeek',
+      'OpenRouter',
+      'OpenCode Go',
+    ]);
+
+    host.requests.length = 0;
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await drain();
+
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
+      ['GET', '/config', undefined],
+      ['GET', '/v1/magpie/usage', { period: 'today' }],
+      ['GET', '/v1/magpie/quotas', { refresh: '1' }],
+    ]);
+  });
+
+  test('saveSettings with local-only changes fetches /config only when data is already loaded', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    setAndFire(formInput('#settings-font-number'), '120');
+    setAndFire(formInput('#settings-refresh'), '45');
+    host.requests.length = 0;
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['POST', '/config/save', undefined],
+      ['GET', '/config', undefined],
+    ]);
+    expect(dom.document.documentElement.style.fontSize).toBe('16.8px');
+  });
+
+  test('saveSettings with local-only changes fetches /v1/magpie/snapshot?refresh=1 when data is missing', async () => {
+    let failInitial = true;
+    let current = configReport();
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(current);
+      if (request.path === '/config/raw') return json(rawReport(current));
+      if (request.path === '/config/save') return json({ ok: true, recovery: null });
+      if (request.path === '/v1/magpie/snapshot') {
+        if (failInitial) {
+          failInitial = false;
+          return json(
+            snapshotReport({
+              config: current,
+              usage: { ok: true, value: usageReport('today') },
+              quotas: { ok: false, error: { kind: 'upstream-network', message: 'offline' } },
+            }),
+          );
+        }
+        return json(
+          snapshotReport({
+            config: current,
+            usage: { ok: true, value: usageReport(request.query?.period ?? 'today') },
+            quotas: { ok: true, value: quotaReport({ kept: false, throttled: false, stale: false }) },
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    setAndFire(formInput('#settings-font-number'), '110');
+    host.requests.length = 0;
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['POST', '/config/save', undefined],
+      ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
+    ]);
+  });
+
+  test('saveSettings with endpoint change fetches /v1/magpie/snapshot?refresh=1 once', async () => {
+    const { host } = liveConfigHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    setAndFire(formInput('#settings-base-url'), 'https://new-gateway.test');
+    host.requests.length = 0;
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await drain();
+
+    expect(host.requests.map((r) => [r.method, r.path, r.query])).toEqual([
+      ['POST', '/config/save', undefined],
+      ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
+    ]);
+  });
+});
+
