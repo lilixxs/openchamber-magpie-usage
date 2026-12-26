@@ -205,12 +205,12 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 - **头部状态与路径**：显示文件状态（**正在检查…** / **无法检查** / **未创建** / **有效** / **无效** / **无法读取**，仅反映配置文件状态）、未保存标记，以及可换行并点击复制的完整 `configPath` 按钮。
 - **诊断、恢复与创建**：展示校验问题与损坏重建后的恢复详情；文件缺失时提供带确认/取消步骤的 **创建配置文件** 按钮。
-- **面板配置**：用键名气泡标注全部 9 项设置（`baseUrl`、`apiKey`、`apiKeyEnv`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`lowQuotaThresholds`、`cardOrder`）。
+- **面板配置**：按 **连接与鉴权** 与 **显示与刷新** 两个分组卡片以及默认折叠的 **高级自定义** 折叠区组织全部 9 项设置（`baseUrl`、`apiKey`、`apiKeyEnv`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`lowQuotaThresholds`、`cardOrder`）；折叠区显示当前自定义项计数，并在内部字段校验失败时自动展开。
   - `apiKey` 默认掩码输入，支持显示/隐藏与清除，不配置时留空。
   - `apiKeyEnv` 用于指定存放网关密钥的环境变量名；优先读取，当环境变量未设置或为空时自动回退使用 `apiKey`。
   - **密钥来源与连接测试**：展示当前生效的密钥来源状态栏（环境变量、配置文件或未配置）、**测试连接**按钮与可访问的结果反馈卡片（`role="status"`、`aria-live="polite"`）；测试时通过 `POST /config/test` 使用已保存或未保存的草稿凭据探测网关，绝不回传或泄露密钥原文。
   - `lowQuotaThresholds` 支持按供应商配置低额度警告百分比（`0–100`，未配置时默认 `10%`）。
-  - `cardOrder` 支持通过上移、下移、移除、填入当前配额卡及清空顺序图标按钮维护。
+  - `cardOrder` 支持通过上移、下移、移除、填入当前配额卡及清空顺序图标按钮维护，并附带提示说明用户也可直接在主面板通过拖拽或键盘方向键调整配额卡顺序。
 - **配置代码**：直接编辑完整 `config.jsonc` 文本，支持通过复制与粘贴导入或导出配置。
   - 编辑器上方提供 **帮助** 链接（跳转 GitHub 文档）与 **校验** 按钮。
   - 点击 **校验** 后在底部弹出结果卡片，显示校验通过或完整错误信息。
@@ -229,12 +229,12 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-panel-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页：有效状态徽章、脱敏遮盖的 config.jsonc 路径按钮、带键名气泡的 baseUrl、掩码 apiKey（含显示与清除按钮）、apiKeyEnv 环境变量输入框（含清除按钮）、当前密钥来源状态行与测试连接按钮、refreshSeconds、fontScale 滑块与 language 选择器" width="420"></td>
-<td width="50%"><img src="docs/images/settings-order-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页下滚视图：带图标预览的 providerIcons 映射、lowQuotaThresholds 低配额预警分组（含默认阈值说明与添加阈值按钮）、使用上移/下移/移除图标按钮的 cardOrder 列表、填入当前配额卡/清空顺序按钮，以及取消/保存底部操作栏" width="420"></td>
+<td width="50%"><img src="docs/images/settings-panel-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页默认状态：有效状态徽章、脱敏遮盖的 config.jsonc 路径按钮、「连接与鉴权」分组卡片（baseUrl、掩码 apiKey 含显示与清除按钮、apiKeyEnv 环境变量输入框含清除按钮、当前密钥来源状态行与测试连接按钮）、「显示与刷新」分组卡片（refreshSeconds、fontScale 滑块与 language 选择器），以及默认折叠并显示自定义项计数的「高级自定义」折叠区" width="420"></td>
+<td width="50%"><img src="docs/images/settings-order-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页展开「高级自定义」折叠区视图：带图标预览的 providerIcons 映射、lowQuotaThresholds 低配额预警分组（含默认阈值说明与添加阈值按钮）、cardOrder 区域（含主面板拖拽/键盘方向键排序提示、使用上移/下移/移除图标按钮的列表、填入当前配额卡与清空顺序按钮），以及取消/保存底部操作栏" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>面板配置（基础设置）</b>：状态头、路径复制按钮、键名气泡、掩码密钥、<code>apiKeyEnv</code>、密钥来源状态、<b>测试连接</b>、刷新周期、字号与语言设置。</sub></td>
-<td><sub><b>面板配置（图标、预警与顺序）</b>：带图标预览的 <code>providerIcons</code> 映射、<code>lowQuotaThresholds</code> 低配额预警，以及图标化 <code>cardOrder</code> 排序控件。</sub></td>
+<td><sub><b>面板配置（核心分组与折叠高级区）</b>：状态头、路径复制按钮、<b>连接与鉴权</b>与<b>显示与刷新</b>分组卡片（掩码密钥、<code>apiKeyEnv</code>、密钥来源状态、<b>测试连接</b>、刷新周期、字号与语言），以及默认折叠并显示自定义项计数的<b>高级自定义</b>区。</sub></td>
+<td><sub><b>面板配置（展开「高级自定义」）</b>：带图标预览的 <code>providerIcons</code> 映射、<code>lowQuotaThresholds</code> 低配额预警，以及附带主面板拖拽/方向键排序提示的图标化 <code>cardOrder</code> 控件。</sub></td>
 </tr>
 </table>
 
