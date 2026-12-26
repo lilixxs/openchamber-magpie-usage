@@ -978,10 +978,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     ...(answer.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: answer.retryAfterSeconds }),
   });
 
-  const fetchJson = async (path: string, query?: Record<string, string>): Promise<Fetched> => {
+  const requestJson = async (
+    request: Parameters<HostClient['serviceRequest']>[0],
+    includeStatus: boolean,
+    mapServiceError: (error: ServiceErrorBody['error'], status: number) => Extract<Fetched, { ok: false }>,
+  ): Promise<Fetched> => {
     let result: { status: number; body: string };
     try {
-      result = await host.serviceRequest({ method: 'GET', path, ...(query ? { query } : {}) });
+      result = await host.serviceRequest(request);
     } catch (error) {
       return { ok: false, message: describeHostError(error) };
     }
@@ -990,65 +994,67 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     try {
       parsed = JSON.parse(result.body);
     } catch {
-      return { ok: false, status: result.status, message: t('error.http.notJson', { status: result.status }) };
+      return {
+        ok: false,
+        ...(includeStatus ? { status: result.status } : {}),
+        message: t('error.http.notJson', { status: result.status }),
+      };
     }
 
     if (result.status !== 200) {
       if (isServiceErrorBody(parsed)) {
-        const retryAfterSeconds = normalizeRetryAfter(parsed.error.retryAfterSeconds);
-        const endpoint =
-          typeof parsed.error.endpoint === 'string' && parsed.error.endpoint.trim() !== ''
-            ? parsed.error.endpoint.trim()
-            : undefined;
-        return {
-          ok: false,
-          status: result.status,
-          kind: parsed.error.kind,
-          ...(endpoint === undefined ? {} : { endpoint }),
-          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-          message: formatServiceError(parsed.error),
-        };
+        return mapServiceError(parsed.error, result.status);
       }
-      return { ok: false, status: result.status, message: t('error.http.status', { status: result.status }) };
+      return {
+        ok: false,
+        ...(includeStatus ? { status: result.status } : {}),
+        message: t('error.http.status', { status: result.status }),
+      };
     }
 
     return { ok: true, value: parsed };
   };
 
-  const postJson = async (path: string, body: unknown): Promise<Fetched> => {
-    let result: { status: number; body: string };
-    try {
-      result = await host.serviceRequest({ method: 'POST', path, body: JSON.stringify(body) });
-    } catch (error) {
-      return { ok: false, message: describeHostError(error) };
-    }
+  const fetchJson = (path: string, query?: Record<string, string>): Promise<Fetched> =>
+    requestJson(
+      { method: 'GET', path, ...(query ? { query } : {}) },
+      true,
+      (error, status) => {
+        const retryAfterSeconds = normalizeRetryAfter(error.retryAfterSeconds);
+        const endpoint =
+          typeof error.endpoint === 'string' && error.endpoint.trim() !== ''
+            ? error.endpoint.trim()
+            : undefined;
+        return {
+          ok: false,
+          status,
+          kind: error.kind,
+          ...(endpoint === undefined ? {} : { endpoint }),
+          ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+          message: formatServiceError(error),
+        };
+      },
+    );
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(result.body);
-    } catch {
-      return { ok: false, message: t('error.http.notJson', { status: result.status }) };
-    }
-
-    if (result.status !== 200) {
-      if (isServiceErrorBody(parsed)) {
+  const postJson = (path: string, body: unknown): Promise<Fetched> =>
+    requestJson(
+      { method: 'POST', path, body: JSON.stringify(body) },
+      false,
+      (error) => {
         // `internal` is this service's own sentence, filled in by us; every other
         // kind is mapped here so upstream text never reaches the panel. The one
         // exception is a save rejected before it touched the file: its message
         // names the field that failed validation, which the modal shows verbatim.
         const surface =
-          parsed.error.kind === 'internal' ||
-          ((path === '/config/save' || path === '/config/test') && parsed.error.kind === 'bad-request');
+          error.kind === 'internal' ||
+          ((path === '/config/save' || path === '/config/test') && error.kind === 'bad-request');
         return {
           ok: false,
-          kind: parsed.error.kind,
-          message: surface ? parsed.error.message : serviceErrorText(parsed.error.kind),
+          kind: error.kind,
+          message: surface ? error.message : serviceErrorText(error.kind),
         };
-      }
-      return { ok: false, message: t('error.http.status', { status: result.status }) };
-    }
-    return { ok: true, value: parsed };
-  };
+      },
+    );
 
   const recordRateLimit = (error: PanelError): void => {
     if (error.kind !== 'upstream-rate-limited') return;
