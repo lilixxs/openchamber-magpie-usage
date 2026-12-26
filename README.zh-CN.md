@@ -287,7 +287,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | --- | --- | --- |
 | `baseUrl` | 否 | 绝对 http(s) URL，不得带凭据、查询串或片段；非环回主机必须用 `https`，允许路径前缀（默认 `http://127.0.0.1:3425`）。 |
 | `apiKey` | 否 | 非空字符串（不含空白与控制字符）或 `null`；仅经 `Authorization: Bearer` 发送，绝不拼入 URL。 |
-| `refreshSeconds` | 否 | 整数 `5–3600`，默认 `60`。 |
+| `refreshSeconds` | 否 | 整数 `5–3600`，默认 `60`；面板处于隐藏态（`document.hidden`）时自动节流为 `Math.max(refreshSeconds * 5, 300)` 秒。 |
 | `fontScale` | 否 | 整数 `50–200`，默认 `100`（根字号 `87.5% × fontScale / 100`，`100` 在 `16px` 浏览器默认字号下等效于 `14px` 并随浏览器字号设置缩放）；非法时回退 `100` 并提示，不影响端点与密钥。 |
 | `cardOrder` | 否 | 字符串数组，最多 `500` 项、每项 `1–200` 字符；宽松解析，异常项静默丢弃。 |
 | `language` | 否 | `auto`（默认）、`en` 或 `zh-CN`（区分大小写）；非法或非运行时语言回退 `auto` 并提示，不影响端点与密钥。 |
@@ -302,6 +302,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。字段值错误不触发重建。
 - **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录两个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
 - **密钥驻留边界**：`apiKey` 仅在设置弹窗打开期间存于弹窗内存，关闭、取消、保存或销毁时立即清除；在「配置代码」视图复制原文时会包含已配置的密钥。
+- **后台轮询节流与延迟重绘**：当 `document.hidden` 为 `true` 时，面板将自动轮询间隔节流为 `Math.max(refreshSeconds * 5, 300)` 秒（原周期的 5 倍且至少 `300` 秒），后台轮询仍继续更新内存快照（`config`、`usage` 与 `quotas`），但跳过并延迟 DOM 重绘；当 `visibilitychange` 恢复可见时，立即从内存缓存补刷待渲染视图、恢复原 `refreshSeconds` 轮询周期，并仅在尚未完成首刷或距上次刷新已超过 `refreshSeconds` 时补发一次自动刷新（`kept=1`）。
 
 ## 服务接口
 
