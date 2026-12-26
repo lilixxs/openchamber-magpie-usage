@@ -150,7 +150,7 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 | `tests/service.test.ts` | Bearer 校验、`/health` 契约、`/config` 回报（路径、端点、不含密钥的 `apiKeyConfigured`、`fontScale`/`fontScaleInvalid`、`providerIcons`、`validity`、`recovery`、旧 `config.json` 被忽略、BOM 前缀文件保留端点/密钥）、`GET /config/raw`（返回 `rawText`、`revision`、含 `apiKey` 的 `values` 与损坏恢复值）、改文件即时生效、方法与路径组合 405/404；`POST /config/create`（双语七字段模板、空体、显式顺序、已有文件原样保留、坏体、拒绝非普通路径）；`POST /config/order`（只改 `cardOrder`、保留未知键与权限、保留 BOM 与数组外注释、缺失时新建、原地重建且无 `.bak`、BOM 文件重建保留 BOM 并注释去 BOM 的旧正文、字段错误不重建、拒绝坏体与超大体积、并发写入、401）；`POST /config/save`（`mode: 'form'` 就地编辑与损坏重建、`mode: 'raw'` 校验与原文本写入、256 KiB 请求体上限、`expectedRevision` / `expectedText` 含 `null` 缺失基线与 409 `config-conflict`、变更 `baseUrl` / `apiKey` 时清空额度缓存）。全部在 Bun 下从 `src/` 加载服务模块。 |
 | `tests/service-bundle.test.ts` | 磁盘产物 `service/main.js` 的真实 Node 回归：把 bundle 复制到没有 `node_modules` 的隔离临时目录，用 `PATH` 上的真实 Node 子进程（绝不用 Bun 的 `process.execPath`）启动，覆盖 Bearer 鉴权、`/health` 契约、文件缺失回退、`POST /config/create` 的双语模板、`config.jsonc` 字段到达 `/config`、`GET /config/raw`、usage/quotas 经真实 HTTP 转发到假网关、`POST /config/order` 与 `POST /config/save` 保存后保留注释与未知键。仍解析 `./impl/*` 的 bundle 会在这里失败而不是只在宿主上失败。找不到 Node 时测试直接失败，不跳过。 |
 | `tests/usage.test.ts` | 周期与密钥转发、缺省周期、非法周期、缺失字段不产生 NaN、401/403/500/超时/连不上/非 JSON/结构不符。 |
-| `tests/quotas.test.ts` | 全部卡片变体、`kept`/`refresh` 转发、节流、空缓存回退、跨源重定向拒绝、同源重定向跟随。 |
+| `tests/quotas.test.ts` | 全部卡片变体、`kept`/`refresh` 转发、节流、并发请求单飞合并（含配置变更时的旧在途响应隔离）、空缓存回退、跨源重定向拒绝、同源重定向跟随。 |
 | `tests/secret.test.ts` | 密钥不出现在 `/config`、`/v1/magpie/*`、日志与构建产物；源码无密钥字面量（`/config/raw` 与 `/config/save` 为授权设置接口，按设计携带密钥供设置弹窗编辑，由服务测试覆盖）。 |
 | `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存首开标记与 Token 口径（绝不存配置、路径、密钥、顺序或折叠状态）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、包体积不超 1.5 MiB（`1536 * 1024` 字节）上限、两列网格与容器查询存在。 |
 | `tests/panel-host.test.ts` | 用 fake host 挂载面板：首屏 `/config`、usage、`kept=1` 请求与 KPI/额度卡；Token 口径的含缓存与不含缓存数值及其保存的选择；`HostRequestError` 各 code、服务错误词汇表、非 JSON 与响应形状错误且不回显上游原文；周期切换只重拉 usage；手动刷新带 `refresh=1`；throttled/stale 文案；键盘排序写入 `/config/order`、写失败显示 `order not saved`、展开/折叠；重复 `onReady` 不重复挂载、`serviceStatus` 四种徽章；`language` 与宿主 locale 的选择、回退与 `languageInvalid`；阿拉伯语回退英文且 `dir=ltr`；重复 ready 后的根字号；无效 `fontScale` 提示；图表标签：MM-DD 与 HH 文本、固定数量、各标签所在格，以及与 `fontScale` 无关；顶部设置齿轮触发器（含提示圆点）与模态设置弹窗（替换旧版底部配置卡、状态头只看文件有效性、路径复制按钮的成功与失败反馈、恢复详情、面板配置与配置代码双视图切换（面板配置用键名气泡标注 7 个字段并用图标按钮控制 `cardOrder` 上移/下移/移除、排版精简；配置代码视图上方提供通过 `host.openUrl` 打开的 GitHub 帮助链接与「校验」按钮并在最下方弹出通过/完整错误结果卡片，附简洁复制/粘贴引导）、掩码 `apiKey` 显示/隐藏/清除并在关闭/取消/保存/销毁时清零、底部仅保留保存与取消按钮、`expectedRevision` 与 409 冲突提示、保存后立即生效且端点/密钥变化时重拉）；配置创建（首开只创建一次并记住、已有文件绝不覆盖、存储失败既不自动创建也不挡住手动按钮、确认/取消流程只发意图与顺序、创建失败可重试、标记写入失败绝不回滚文件）；配置读取失败（`/config` 失败或结构异常时状态显示 `Unable to check`/`无法检查` 而不是 `Invalid`/`Checking`，`config.loadFailed` 显示原因且不回显上游原文，下一轮读取成功后恢复真实有效性，usage/quotas 失败不会把有效配置变成 `Unable to check`，失败期间不写存储、不触发创建）。 |
@@ -204,10 +204,10 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
   - `GET /health`：返回 `{ ok, name, apiVersion }`。
   - `GET /config`：返回当前配置、`validity`、`issues`、`recovery` 与 `apiKeyConfigured`（绝不返回密钥）。
   - `GET /config/raw`：返回 `rawText`、`revision` 与含 `apiKey` 的 `values`。
-  - `POST /config/create`、`POST /config/order`、`POST /config/save`（`256 KiB` 上限）；其余组合返回 `404` / `405`。
+  - `POST /config/create`、`POST /config/order`、`POST /config/save`（`256 KiB` 上限）；Bearer 鉴权通过后，非法请求 URL 返回 `400 bad-request`，其余组合返回 `404` / `405`。
 - 环回上游可直接探测：`GET http://127.0.0.1:3425/v1/magpie/usage?period=today` 与 `/v1/magpie/quotas`。
 
-服务每个请求重读 `config.jsonc`；勿在日志、issue 或提交中粘贴 token 或密钥。
+服务每次请求先检查 `config.jsonc` 的 `stat`（`lstat`）元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），未变更时复用内存 LRU 缓存（上限 `64` 条），检测到变更即热重载，无需重启服务或应用；勿在日志、issue 或提交中粘贴 token 或密钥。
 
 ## 安装、版本、CI
 
@@ -333,7 +333,7 @@ import zhCN from '../../panel/locales/zh-CN.json';
 
 `language` 为 `auto`、`en` 或 `zh-CN`。大小写敏感，必须等于 `index.json` 中非 `test` 的 `code`；标了 `test` 的条目（如 `ar`）不是运行时语言。`auto` 跟随宿主 locale 的精确匹配（`zh-CN` 显示简体中文）；其他宿主 locale 都显示英文——包括 `ar`，它解析为英文、`dir=ltr`。文字用宿主字体栈渲染，动态数据里显示什么，取决于宿主字体支持什么。
 
-服务每次请求都读文件，并在 `GET /config` 返回 `language` 与 `languageInvalid`。在设置弹窗保存会立即应用新语言；手动修改磁盘文件则会在面板下一轮刷新（默认 60 秒）重读 `/config` 时生效，不用重启服务或应用。
+服务每次请求先检查文件的 `stat` 元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），未变更时复用内存 LRU 缓存，检测到变化即重新加载，并在 `GET /config` 返回 `language` 与 `languageInvalid`。在设置弹窗保存会立即应用新语言；手动修改磁盘文件则会在面板下一轮刷新（默认 60 秒）重读 `/config` 时生效，不用重启服务或应用。
 
 | 情况 | 行为 |
 | --- | --- |

@@ -297,7 +297,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 运行行为与首次打开
 
 - **缺省回退**：文件缺失、损坏或不可读时使用 `http://127.0.0.1:3425` 且不带密钥，面板保持可用；权限异常或非常规文件报为 `unreadable`，绝不覆盖。
-- **热读取**：服务每个请求重读配置文件，修改后无需重启。
+- **热读取**：服务在读盘前先经 `lstat` 检查配置文件元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），并维护容量上限为 `64` 条的内存 LRU 缓存；四项元数据均未变化时直接复用已解析结果而不重复读盘解析，文件变动后仍无需重启即可在下一次请求热生效。
 - **排序键格式**：`cardOrder` 条目为 `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)`（同三元组多张卡追加 `#2`、`#3`）；失效键忽略，新卡排在末尾。
 - **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。字段值错误不触发重建。
 - **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录两个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
@@ -305,7 +305,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 ## 服务接口
 
-本地服务仅绑定 `127.0.0.1:<port>`，所有请求须携带 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`；未匹配的路由或方法返回 `404` / `405`。
+本地服务仅绑定 `127.0.0.1:<port>`，所有请求须携带 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`；Bearer 鉴权通过后，非法请求 URL 返回 `400 bad-request`，未匹配的路由或方法返回 `404` / `405`。
 
 | 路径 | 作用 |
 | --- | --- |
@@ -322,6 +322,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 写入与上游策略
 
 - **串行与原子写入**：进程内所有配置写入经单条 promise 链串行执行，写临时文件并保留原权限后校验文件基线，最后通过 `rename` 原子替换；新建文件使用排他写入。
+- **配额单飞合并**：并发到达的 `GET /v1/magpie/quotas` 请求按模式（`refresh`、`kept` 或 `plain`）、上游端点（`baseUrl`）与 `apiKey` 的 SHA-256 摘要（未配置密钥时为 `none`）进行单飞合并，复用同一条在途上游请求；配置变更清空额度缓存时递增缓存代次，隔离旧的在途响应以防污染新缓存与节流状态。
 - **额度空缓存回退**：当上游对 `?kept=1` 返回空数组时（实测部分版本如此），服务回退至最近一次成功读数并标记 `stale`，无历史读数时改为普通请求一次。
 - **安全重定向、体积上限与脱敏错误**：上游请求使用 `redirect: "manual"`，仅允许同源重定向（最多 3 次），跨源重定向直接拒绝；响应体默认限制 `4 MiB`（`Content-Length` 预检与流式截断，`3xx`、非 `2xx` 或超限时及时取消响应体）；上游错误体不透传给面板，统一映射为以下分类返回 HTTP `502`/`504`：
 
