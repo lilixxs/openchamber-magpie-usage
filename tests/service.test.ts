@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
+import net from 'node:net';
 import { join } from 'node:path';
 
 import { inspectConfigDocument, parseConfigText } from '../src/shared/config-document.ts';
@@ -1879,5 +1880,78 @@ describe('upstream response size limit', () => {
     } finally {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
+  });
+
+  test('returns HTTP 400 for malformed GET and POST request targets and keeps serving /health', async () => {
+    const service = await startService({ configPath: join(tempDir().path, 'config.jsonc') });
+    const port = Number(new URL(service.url).port);
+
+    const sendRaw = (rawRequest: string): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+          socket.write(rawRequest);
+        });
+        const chunks: Buffer[] = [];
+        socket.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        socket.on('error', reject);
+        socket.on('end', () => {
+          const raw = Buffer.concat(chunks);
+          const split = raw.indexOf('\r\n\r\n');
+          const head = (split === -1 ? raw : raw.subarray(0, split)).toString('utf8');
+          const bodyBuf = split === -1 ? Buffer.alloc(0) : raw.subarray(split + 4);
+          const match = /^HTTP\/1\.[01]\s+(\d{3})/.exec(head);
+          let body: string;
+          if (/^transfer-encoding:\s*chunked\b/im.test(head)) {
+            const parts: Buffer[] = [];
+            let offset = 0;
+            while (offset < bodyBuf.length) {
+              const lineEnd = bodyBuf.indexOf('\r\n', offset);
+              if (lineEnd === -1) break;
+              const sizeHex = bodyBuf.subarray(offset, lineEnd).toString('ascii').split(';')[0] ?? '';
+              const size = Number.parseInt(sizeHex.trim(), 16);
+              if (!Number.isFinite(size) || size <= 0) break;
+              const start = lineEnd + 2;
+              parts.push(bodyBuf.subarray(start, start + size));
+              offset = start + size + 2;
+            }
+            body = Buffer.concat(parts).toString('utf8');
+          } else {
+            body = bodyBuf.toString('utf8');
+          }
+          resolve({ status: match ? Number(match[1]) : 0, body });
+        });
+      });
+
+    const malformedGet = await sendRaw(
+      'GET //[::1 HTTP/1.1\r\n' +
+        'Host: 127.0.0.1\r\n' +
+        `Authorization: Bearer ${TOKEN}\r\n` +
+        'Connection: close\r\n\r\n',
+    );
+    expect(malformedGet.status).toBe(400);
+    expect(JSON.parse(malformedGet.body)).toEqual({
+      error: { kind: 'bad-request', message: 'Invalid request URL.' },
+    });
+
+    const postBody = JSON.stringify({ order: ['a'] });
+    const malformedPost = await sendRaw(
+      'POST //[::1 HTTP/1.1\r\n' +
+        'Host: 127.0.0.1\r\n' +
+        `Authorization: Bearer ${TOKEN}\r\n` +
+        'Content-Type: application/json\r\n' +
+        `Content-Length: ${Buffer.byteLength(postBody)}\r\n` +
+        'Connection: close\r\n\r\n' +
+        postBody,
+    );
+    expect(malformedPost.status).toBe(400);
+    expect(JSON.parse(malformedPost.body)).toEqual({
+      error: { kind: 'bad-request', message: 'Invalid request URL.' },
+    });
+
+    const health = await call(service.url, '/health');
+    expect(health.status).toBe(200);
+    expect(JSON.parse(health.body)).toEqual({ ok: true, name: 'magpie-usage', apiVersion: 1 });
   });
 });
