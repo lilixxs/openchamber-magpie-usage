@@ -53,18 +53,18 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-today-en-openchamber.png" alt="OpenChamber Magpie Usage panel, Today (English UI): 6.81M tokens, 47.4% cache hit, 1,284 calls, about 4.18 USD, 92.4 credits" width="420"></td>
+<td width="50%"><img src="docs/images/usage-today-en-openchamber.png" alt="OpenChamber Magpie Usage panel, Today (English UI): 12.81M tokens (with cache), 47.4% cache hit, 1,284 calls, about 4.18 USD, 92.4 credits" width="420"></td>
 <td width="50%"><img src="docs/images/usage-today-magpie.png" alt="Magpie desktop usage page, Today: token, request, cost, cache hit, and output speed cards" width="420"></td>
 </tr>
 <tr>
 <td><sub><b>OpenChamber</b>, Today.</sub></td>
-<td><sub><b>magpie desktop</b>, Today (its Token metric includes cache reads; the panel's pick counts cache read and written too. This panel screenshot predates the pick and shows input + output only).</sub></td>
+<td><sub><b>magpie desktop</b>, Today (its Token metric includes cache reads; the panel defaults to counting cache read and written too, and clicking the Tokens label toggles between modes).</sub></td>
 </tr>
 </table>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-7d-en-openchamber.png" alt="OpenChamber Magpie Usage panel, 7 days (English UI): 43.49M tokens, 94.6% cache hit, 7,579 calls, about 55.44 USD, 412.8 credits" width="420"></td>
+<td width="50%"><img src="docs/images/usage-7d-en-openchamber.png" alt="OpenChamber Magpie Usage panel, 7 days (English UI): 1.45B tokens (with cache), 94.6% cache hit, 7,579 calls, about 55.44 USD, 412.8 credits" width="420"></td>
 <td width="50%"><img src="docs/images/usage-7d-magpie.png" alt="Magpie desktop usage page, 7 days: token, request, cost, cache hit, and output speed cards" width="420"></td>
 </tr>
 <tr>
@@ -75,7 +75,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-30d-en-openchamber.png" alt="OpenChamber Magpie Usage panel, 30 days (English UI): 57.1M tokens, 94% cache hit, 10,208 calls, about 87.94 USD, 685 credits" width="420"></td>
+<td width="50%"><img src="docs/images/usage-30d-en-openchamber.png" alt="OpenChamber Magpie Usage panel, 30 days (English UI): 1.8B tokens (with cache), 94% cache hit, 10,208 calls, about 87.94 USD, 685 credits" width="420"></td>
 <td width="50%"><img src="docs/images/usage-30d-magpie.png" alt="Magpie desktop usage page, 30 days: token, request, cost, cache hit, and output speed cards" width="420"></td>
 </tr>
 <tr>
@@ -240,7 +240,7 @@ The Settings modal includes:
 <table>
 <tr>
 <td width="50%"><img src="docs/images/settings-code-valid-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with valid 9-field JSONC: copy/paste guidance banner, Help link, Validate button, config.jsonc editor showing baseUrl, apiKey, apiKeyEnv, refreshSeconds, fontScale, language, providerIcons, lowQuotaThresholds, and cardOrder, and green bottom validation passed card" width="420"></td>
-<td width="50%"><img src="docs/images/settings-code-error-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with invalid JSONC: red-bordered editor and bottom validation failed card showing baseUrl is not an absolute URL" width="420"></td>
+<td width="50%"><img src="docs/images/settings-code-error-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with invalid JSONC: red-bordered editor and bottom validation failed card showing Gateway URL must be an absolute URL." width="420"></td>
 </tr>
 <tr>
 <td><sub><b>Config code (valid)</b>: edit raw 9-field JSONC (including <code>apiKeyEnv</code> and <code>lowQuotaThresholds</code>), copy/paste to import or export, click <b>Help</b> or <b>Validate</b> for the bottom pass card.</sub></td>
