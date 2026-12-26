@@ -2147,6 +2147,172 @@ describe('chart labels', () => {
   });
 });
 
+describe('chart accessibility and tooltip', () => {
+  const sampleBuckets = [
+    { label: '00', time: '2025-11-07T00:00:00Z', calls: 1, input: 1000, cacheRead: 200, cacheWrite: 0, output: 300, cost: 0 },
+    { label: '01', time: '2025-11-07T01:00:00Z', calls: 5, input: 2400, cacheRead: 0, cacheWrite: 100, output: 600, cost: 0 },
+    { label: '02', time: '2025-11-07T02:00:00Z', calls: 12, input: 4000, cacheRead: 500, cacheWrite: 500, output: 1200, cost: 0 },
+    { label: '03', time: '2025-11-07T03:00:00Z', calls: 3, input: 800, cacheRead: 0, cacheWrite: 0, output: 200, cost: 0 },
+  ];
+
+  const chartEl = (): HTMLElement => root.querySelector('.chart') as HTMLElement;
+  const tooltipEl = (): HTMLElement => root.querySelector('.chart-tooltip') as HTMLElement;
+  const barEls = (): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('.chart .bar')];
+
+  const chartKey = (key: string): void => {
+    const event = new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    chartEl().dispatchEvent(event as unknown as Event);
+  };
+
+  test('exposes a single Tab stop on .chart with semantic role, localized label, and no bar title/tabindex', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: sampleBuckets }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    expect(chart.getAttribute('role')).toBe('listbox');
+    expect(chart.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(chart.getAttribute('tabindex')).toBe('0');
+    expect(chart.getAttribute('aria-label')).toContain('Today');
+    expect(chart.getAttribute('aria-label')).toContain('4');
+    expect(chart.querySelectorAll('[tabindex]')).toHaveLength(0);
+
+    const bars = barEls();
+    expect(bars).toHaveLength(4);
+    bars.forEach((bar, index) => {
+      expect(bar.id).toBe(`usage-chart-bar-${index}`);
+      expect(bar.getAttribute('role')).toBe('option');
+      expect(bar.getAttribute('tabindex')).toBeNull();
+      expect(bar.getAttribute('title')).toBeNull();
+      expect(bar.getAttribute('aria-label')).toContain(sampleBuckets[index]!.label);
+    });
+    expect(tooltipEl().hidden).toBe(true);
+  });
+
+  test('supports ArrowRight, ArrowLeft, Home, End navigation with aria-activedescendant and Escape dismissal', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: sampleBuckets }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    const tooltip = tooltipEl();
+
+    chart.focus();
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-0');
+    expect(chart.getAttribute('aria-describedby')).toBe('usage-chart-tooltip');
+    expect(barEls()[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(barEls()[0]?.classList.contains('is-active')).toBe(true);
+    expect(tooltip.hidden).toBe(false);
+    expect(text(tooltip)).toBe('00: in 1.2k · out 300 · 1 call');
+
+    chartKey('ArrowRight');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-1');
+    expect(barEls()[1]?.getAttribute('aria-selected')).toBe('true');
+    expect(text(tooltip)).toBe('01: in 2.5k · out 600 · 5 calls');
+
+    chartKey('End');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-3');
+    expect(text(tooltip)).toBe('03: in 800 · out 200 · 3 calls');
+
+    chartKey('ArrowLeft');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-2');
+    expect(text(tooltip)).toBe('02: in 5k · out 1.2k · 12 calls');
+
+    chartKey('Home');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-0');
+    expect(text(tooltip)).toBe('00: in 1.2k · out 300 · 1 call');
+
+    chartKey('Escape');
+    expect(tooltip.hidden).toBe(true);
+    expect(chart.getAttribute('aria-describedby')).toBeNull();
+    expect(dom.document.activeElement).toBe(chart as unknown as typeof dom.document.activeElement);
+  });
+
+  test('shows tooltip on bar hover, keeps it open when pointer enters tooltip, and dismisses on Escape', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: sampleBuckets }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const bar = barEls()[2]!;
+    const tooltip = tooltipEl();
+
+    bar.dispatchEvent(new dom.MouseEvent('mouseenter', { bubbles: false }) as unknown as Event);
+    expect(tooltip.hidden).toBe(false);
+    expect(text(tooltip)).toBe('02: in 5k · out 1.2k · 12 calls');
+
+    // Moving from bar to tooltip keeps the tooltip open beyond the close grace delay.
+    bar.dispatchEvent(new dom.MouseEvent('mouseleave', { bubbles: false }) as unknown as Event);
+    tooltip.dispatchEvent(new dom.MouseEvent('mouseenter', { bubbles: false }) as unknown as Event);
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    expect(tooltip.hidden).toBe(false);
+
+    // Pressing Escape dismisses the hovered tooltip even when .chart is not focused.
+    dom.document.dispatchEvent(
+      new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(tooltip.hidden).toBe(true);
+  });
+
+  test('preserves active bucket index and aria-activedescendant across periodic refreshes while focused', async () => {
+    let callsForBucket2 = 12;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') {
+        const series = sampleBuckets.map((bucket, index) =>
+          index === 2 ? { ...bucket, calls: callsForBucket2 } : bucket,
+        );
+        return json(usageReport('today', { series }));
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    chart.focus();
+    chartKey('ArrowRight');
+    chartKey('ArrowRight');
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-2');
+    expect(text(tooltipEl())).toContain('12 calls');
+
+    callsForBucket2 = 19;
+    const refresh = root.querySelector('.refresh-slot button') as HTMLButtonElement;
+    refresh.click();
+    await drain();
+
+    expect(chart.getAttribute('aria-activedescendant')).toBe('usage-chart-bar-2');
+    expect(barEls()[2]?.getAttribute('aria-selected')).toBe('true');
+    expect(tooltipEl().hidden).toBe(false);
+    expect(text(tooltipEl())).toContain('19 calls');
+  });
+
+  test('renders empty data series cleanly without interactive listbox semantics or tooltip', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') return json(usageReport('today', { series: [] }));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    const chart = chartEl();
+    expect(chart.getAttribute('role')).toBe('region');
+    expect(chart.getAttribute('tabindex')).toBeNull();
+    expect(chart.getAttribute('aria-activedescendant')).toBeNull();
+    expect(chart.getAttribute('aria-describedby')).toBeNull();
+    expect(chart.getAttribute('aria-label')).toContain('Today');
+    expect(text(chart)).toContain('The gateway reported no time buckets.');
+    expect(tooltipEl().hidden).toBe(true);
+  });
+});
+
 /* -------------------------------------------------------------------------- */
 /* Settings trigger and modal shell                                           */
 /* -------------------------------------------------------------------------- */

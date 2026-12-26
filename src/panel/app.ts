@@ -110,6 +110,8 @@ const RAW_HELP_URL_ZH =
   'https://github.com/lilixxs/openchamber-magpie-usage/blob/main/README.zh-CN.md#%E9%85%8D%E7%BD%AE';
 
 const USAGE_HEADING_ID = 'usage-heading';
+const USAGE_CHART_TOOLTIP_ID = 'usage-chart-tooltip';
+const USAGE_CHART_BAR_ID_PREFIX = 'usage-chart-bar-';
 const QUOTAS_HEADING_ID = 'quotas-heading';
 const QUOTAS_ERROR_HEADING_ID = 'quotas-error-heading';
 const SETTINGS_LAYER_ID = 'settings-layer';
@@ -303,13 +305,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const kpiCost = makeKpi('kpi.cost');
   const kpiCredits = makeKpi('kpi.credits');
 
+  const chartShell = el('div', 'chart-shell');
   const chart = el('div', 'chart');
+  chart.setAttribute('role', 'region');
+  chart.setAttribute('aria-label', t('usage.title'));
+  const chartTooltip = el('div', 'chart-tooltip');
+  chartTooltip.id = USAGE_CHART_TOOLTIP_ID;
+  chartTooltip.setAttribute('role', 'tooltip');
+  chartTooltip.hidden = true;
+  chartShell.append(chart, chartTooltip);
   const chartLegend = el('div', 'legend');
   const legendIn = el('span', 'legend-item', t('usage.legend.in'));
   const legendOut = el('span', 'legend-item legend-out', t('usage.legend.out'));
   chartLegend.append(legendIn, legendOut);
   const sinceLine = el('p', 'since', '—');
-  usageCard.append(usageHead, kpis, chart, chartLegend, sinceLine);
+  usageCard.append(usageHead, kpis, chartShell, chartLegend, sinceLine);
 
   const quotaCard = el('section', 'card');
   quotaCard.setAttribute('aria-labelledby', QUOTAS_HEADING_ID);
@@ -1112,7 +1122,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       setText(kpi.value, '—');
       setText(kpi.sub, '');
     }
-    clear(chart);
+    resetChartState();
     setText(sinceLine, t('usage.empty'));
     setText(usageStamp, '—');
     setBadge('badge.error', 'error');
@@ -1224,22 +1234,230 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return match ? `${match[1]}-${match[2]}` : bucket.label;
   };
 
-  const renderChart = (series: UsageBucket[], period: Period): void => {
+  let chartBars: HTMLElement[] = [];
+  let chartBarLabels: string[] = [];
+  let chartFocused = false;
+  let activeBucketIndex: number | null = null;
+  let hoveredBucketIndex: number | null = null;
+  let tooltipHovered = false;
+  let tooltipDismissed = false;
+  let tooltipCloseTimer: number | undefined;
+
+  const clearTooltipCloseTimer = (): void => {
+    if (tooltipCloseTimer !== undefined) {
+      window.clearTimeout(tooltipCloseTimer);
+      tooltipCloseTimer = undefined;
+    }
+  };
+
+  /**
+   * Positions the bucket tooltip horizontally over the target bar while clamping
+   * it inside `.chart` so it never overflows narrow panel viewports.
+   */
+  const positionChartTooltip = (index: number): void => {
+    const bar = chartBars[index];
+    if (!bar) return;
+    const chartRect = chart.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const tipRect = chartTooltip.getBoundingClientRect();
+    if (chartRect.width > 0 && tipRect.width > 0) {
+      const desired = barRect.left - chartRect.left + barRect.width / 2 - tipRect.width / 2;
+      const clamped = Math.max(0, Math.min(chartRect.width - tipRect.width, desired));
+      chartTooltip.style.left = `${clamped}px`;
+      chartTooltip.style.transform = '';
+      return;
+    }
+    const ratio = chartBars.length > 0 ? (index + 0.5) / chartBars.length : 0.5;
+    const pct = (ratio * 100).toFixed(2);
+    chartTooltip.style.left = `${pct}%`;
+    chartTooltip.style.transform = `translateX(-${pct}%)`;
+  };
+
+  const syncChartInteraction = (): void => {
+    if (chartBars.length === 0) {
+      chartTooltip.hidden = true;
+      chart.removeAttribute('aria-activedescendant');
+      chart.removeAttribute('aria-describedby');
+      return;
+    }
+    const kbIndex =
+      chartFocused && activeBucketIndex !== null && activeBucketIndex >= 0 && activeBucketIndex < chartBars.length
+        ? activeBucketIndex
+        : null;
+    const hoverIndex =
+      hoveredBucketIndex !== null && hoveredBucketIndex >= 0 && hoveredBucketIndex < chartBars.length
+        ? hoveredBucketIndex
+        : null;
+    const displayIndex = hoverIndex ?? kbIndex;
+
+    chartBars.forEach((bar, index) => {
+      bar.classList.toggle('is-active', index === displayIndex);
+      bar.setAttribute('aria-selected', index === kbIndex ? 'true' : 'false');
+    });
+
+    if (kbIndex !== null) {
+      chart.setAttribute('aria-activedescendant', `${USAGE_CHART_BAR_ID_PREFIX}${kbIndex}`);
+    } else {
+      chart.removeAttribute('aria-activedescendant');
+    }
+
+    if (displayIndex !== null && !tooltipDismissed) {
+      setText(chartTooltip, chartBarLabels[displayIndex] ?? '');
+      chartTooltip.hidden = false;
+      chart.setAttribute('aria-describedby', USAGE_CHART_TOOLTIP_ID);
+      positionChartTooltip(displayIndex);
+    } else {
+      chartTooltip.hidden = true;
+      chart.removeAttribute('aria-describedby');
+    }
+  };
+
+  const resetChartState = (ariaLabel = t('usage.title')): void => {
+    clearTooltipCloseTimer();
+    chartBars = [];
+    chartBarLabels = [];
+    activeBucketIndex = null;
+    hoveredBucketIndex = null;
+    tooltipHovered = false;
+    tooltipDismissed = false;
     clear(chart);
+    chart.setAttribute('role', 'region');
+    chart.setAttribute('aria-label', ariaLabel);
+    chart.removeAttribute('tabindex');
+    chart.removeAttribute('aria-orientation');
+    chart.removeAttribute('aria-activedescendant');
+    chart.removeAttribute('aria-describedby');
+    chartTooltip.hidden = true;
+    setText(chartTooltip, '');
+  };
+
+  const scheduleTooltipClose = (): void => {
+    clearTooltipCloseTimer();
+    tooltipCloseTimer = window.setTimeout(() => {
+      tooltipCloseTimer = undefined;
+      if (!tooltipHovered) {
+        hoveredBucketIndex = null;
+        syncChartInteraction();
+      }
+    }, 100);
+  };
+
+  chart.addEventListener('focus', () => {
+    if (chartBars.length === 0) return;
+    chartFocused = true;
+    tooltipDismissed = false;
+    if (activeBucketIndex === null || activeBucketIndex < 0 || activeBucketIndex >= chartBars.length) {
+      activeBucketIndex = 0;
+    }
+    syncChartInteraction();
+  });
+
+  chart.addEventListener('blur', () => {
+    chartFocused = false;
+    syncChartInteraction();
+  });
+
+  chart.addEventListener('keydown', (event) => {
+    if (chartBars.length === 0) return;
+    if (event.key === 'Escape') {
+      if (!chartTooltip.hidden) {
+        event.preventDefault();
+        tooltipDismissed = true;
+        hoveredBucketIndex = null;
+        tooltipHovered = false;
+        clearTooltipCloseTimer();
+        syncChartInteraction();
+      }
+      return;
+    }
+    const step = activeDir === 'rtl' ? -1 : 1;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = Math.max(0, Math.min(chartBars.length - 1, (activeBucketIndex ?? 0) + step));
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = Math.max(0, Math.min(chartBars.length - 1, (activeBucketIndex ?? 0) - step));
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = chartBars.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    chartFocused = true;
+    activeBucketIndex = nextIndex;
+    hoveredBucketIndex = null;
+    tooltipHovered = false;
+    tooltipDismissed = false;
+    clearTooltipCloseTimer();
+    syncChartInteraction();
+  });
+
+  chartTooltip.addEventListener('mouseenter', () => {
+    clearTooltipCloseTimer();
+    tooltipHovered = true;
+  });
+
+  chartTooltip.addEventListener('mouseleave', () => {
+    tooltipHovered = false;
+    scheduleTooltipClose();
+  });
+
+  const onDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (disposed || settingsOpen || event.key !== 'Escape' || chartTooltip.hidden) return;
+    event.preventDefault();
+    tooltipDismissed = true;
+    hoveredBucketIndex = null;
+    tooltipHovered = false;
+    clearTooltipCloseTimer();
+    syncChartInteraction();
+  };
+
+  document.addEventListener('keydown', onDocumentKeyDown);
+
+  const renderChart = (series: UsageBucket[], period: Period): void => {
+    const wasFocused = chartFocused || document.activeElement === chart;
+    const prevActive = activeBucketIndex;
+    const prevHovered = hoveredBucketIndex;
+    const prevDismissed = tooltipDismissed;
 
     if (series.length === 0) {
+      resetChartState(t('usage.chartEmptyLabel', { period: t(`period.${period}`) }));
       chart.append(el('p', 'note', t('usage.noBuckets')));
       return;
     }
+
+    clear(chart);
+    chart.setAttribute('role', 'listbox');
+    chart.setAttribute('aria-orientation', 'horizontal');
+    chart.setAttribute(
+      'aria-label',
+      t('usage.chartLabel', { period: t(`period.${period}`), count: series.length }),
+    );
+    chart.tabIndex = 0;
 
     const peak = Math.max(
       1,
       ...series.map((bucket) => bucket.input + bucket.cacheRead + bucket.cacheWrite + bucket.output),
     );
     const bars = el('div', 'bars');
-    series.forEach((bucket) => {
+    bars.setAttribute('role', 'presentation');
+    const nextBars: HTMLElement[] = [];
+    const nextLabels: string[] = [];
+
+    series.forEach((bucket, index) => {
       const inTokens = bucket.input + bucket.cacheRead + bucket.cacheWrite;
+      const labelText = t('usage.barTitle', {
+        label: bucket.label,
+        input: formatCompact(inTokens),
+        output: formatCompact(bucket.output),
+        calls: formatInt(bucket.calls),
+        count: bucket.calls,
+      });
       const column = el('div', 'bar');
+      column.id = `${USAGE_CHART_BAR_ID_PREFIX}${index}`;
+      column.setAttribute('role', 'option');
+      column.setAttribute('aria-label', labelText);
+      column.setAttribute('aria-selected', 'false');
       const track = el('div', 'bar-track');
       const input = el('div', 'bar-seg bar-in');
       const output = el('div', 'bar-seg bar-out');
@@ -1247,14 +1465,24 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       output.style.height = `${Math.min(100, (bucket.output / peak) * 100)}%`;
       track.append(input, output);
       column.append(track);
-      column.title = t('usage.barTitle', {
-        label: bucket.label,
-        input: formatCompact(inTokens),
-        output: formatCompact(bucket.output),
-        calls: formatInt(bucket.calls),
-        count: bucket.calls,
+      column.addEventListener('mouseenter', () => {
+        clearTooltipCloseTimer();
+        hoveredBucketIndex = index;
+        tooltipDismissed = false;
+        syncChartInteraction();
+      });
+      column.addEventListener('mouseleave', (event) => {
+        const nextTarget = event.relatedTarget as Node | null;
+        if (nextTarget && (nextTarget === chartTooltip || chartTooltip.contains(nextTarget))) return;
+        scheduleTooltipClose();
+      });
+      column.addEventListener('mousedown', () => {
+        activeBucketIndex = index;
+        tooltipDismissed = false;
       });
       bars.append(column);
+      nextBars.push(column);
+      nextLabels.push(labelText);
     });
     chart.append(bars);
 
@@ -1269,6 +1497,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       slotOf.set(index, { edge });
     });
     const row = el('div', 'bar-labels');
+    row.setAttribute('role', 'presentation');
+    row.setAttribute('aria-hidden', 'true');
     series.forEach((bucket, index) => {
       const cell = el('div', 'bar-cell');
       const hit = slotOf.get(index);
@@ -1276,6 +1506,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       row.append(cell);
     });
     chart.append(row);
+
+    chartBars = nextBars;
+    chartBarLabels = nextLabels;
+    chartFocused = wasFocused;
+    activeBucketIndex = wasFocused ? Math.max(0, Math.min(prevActive ?? 0, series.length - 1)) : null;
+    hoveredBucketIndex = prevHovered !== null ? Math.max(0, Math.min(prevHovered, series.length - 1)) : null;
+    tooltipDismissed = prevDismissed;
+    syncChartInteraction();
   };
 
   const renderQuotaError = (message: string): void => {
@@ -4638,6 +4876,8 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       // a disposed panel must not keep the key in memory.
       closeSettings(true, false);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('keydown', onDocumentKeyDown);
+      clearTooltipCloseTimer();
       if (timer !== undefined) {
         window.clearInterval(timer);
         timer = undefined;
