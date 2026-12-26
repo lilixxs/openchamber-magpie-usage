@@ -4958,90 +4958,147 @@ describe('per-provider low-quota thresholds', () => {
 
   test('global expand/collapse all toggles collapsible cards in place, skips error cards, and persists openCards in host.storage', async () => {
     const OPEN_CARDS_KEY = 'openchamber-magpie-usage:v1:open-cards';
-    const cardsWithError = (): QuotaCard[] => [
-      ...quotaCards(),
-      {
-        provider: 'r-magpie/err',
-        name: 'Broken',
-        kind: 'plan',
-        plan: null,
-        user: null,
-        balance: null,
-        error: 'upstream error',
-        readAt: null,
-        from: null,
-        windows: [],
-      },
-    ];
+    let autoRefresh: (() => void) | null = null;
+    const originalSetInterval = window.setInterval;
+    window.setInterval = ((fn: TimerHandler) => {
+      if (typeof fn === 'function') autoRefresh = fn as () => void;
+      return 1;
+    }) as unknown as typeof window.setInterval;
+    const triggerRefresh = async (): Promise<void> => {
+      expect(autoRefresh).not.toBeNull();
+      autoRefresh?.();
+      await drain();
+    };
+    try {
+      const cardsWithError = (): QuotaCard[] => [
+        ...quotaCards(),
+        {
+          provider: 'r-magpie/err',
+          name: 'Broken',
+          kind: 'plan',
+          plan: null,
+          user: null,
+          balance: null,
+          error: 'upstream error',
+          readAt: null,
+          from: null,
+          windows: [],
+        },
+      ];
 
-    const host = makeHost((request) =>
-      request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards: cardsWithError() })) : respondOk(request),
-    );
-    let mounted = start(host);
-    await drain();
+      const host = makeHost((request) =>
+        request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards: cardsWithError() })) : respondOk(request),
+      );
+      let mounted = start(host);
+      await drain();
 
-    const toggleBtn = root.querySelector<HTMLButtonElement>('.quota-toggle')!;
-    expect(toggleBtn.hidden).toBe(false);
-    // 2 of 3 collapsible cards open -> button offers "Expand all".
-    expect(text(toggleBtn)).toBe('Expand all');
-    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      const toggleBtn = root.querySelector<HTMLButtonElement>('.quota-toggle')!;
+      expect(toggleBtn.hidden).toBe(false);
+      // 2 of 3 collapsible cards open -> button offers "Expand all".
+      expect(text(toggleBtn)).toBe('Expand all');
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
 
-    const initialCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
-    expect(initialCards.length).toBe(4);
+      const initialCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(initialCards.length).toBe(4);
 
-    // Click "Expand all": expands all 3 collapsible cards in place without rebuilding DOM.
-    toggleBtn.click();
-    await tick();
-    const afterExpand = [...root.querySelectorAll<HTMLElement>('.quo-card')];
-    expect(afterExpand.length).toBe(initialCards.length);
-    for (let i = 0; i < initialCards.length; i += 1) {
-      expect(afterExpand[i] === initialCards[i]).toBe(true);
+      // Click "Expand all": expands all 3 collapsible cards in place without rebuilding DOM.
+      toggleBtn.click();
+      await tick();
+      const afterExpand = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(afterExpand.length).toBe(initialCards.length);
+      for (let i = 0; i < initialCards.length; i += 1) {
+        expect(afterExpand[i] === initialCards[i]).toBe(true);
+      }
+      expect(initialCards[0]?.dataset.open).toBe('true');
+      expect(initialCards[1]?.dataset.open).toBe('true');
+      expect(initialCards[2]?.dataset.open).toBe('true');
+      expect(initialCards[3]?.dataset.open).toBeUndefined();
+      expect(text(toggleBtn)).toBe('Collapse all');
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+      // Subsequent unchanged refresh keeps the same DOM nodes after batch expand.
+      await triggerRefresh();
+      const afterExpandPoll = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      for (let i = 0; i < initialCards.length; i += 1) {
+        expect(afterExpandPoll[i] === initialCards[i]).toBe(true);
+      }
+
+      const savedExpanded = host.state.storage.values.get(OPEN_CARDS_KEY) as { version: number; keys: string[] };
+      expect(savedExpanded.version).toBe(1);
+      expect(savedExpanded.keys.sort()).toEqual([DEEPSEEK_KEY, OPENCODE_KEY, OPENROUTER_KEY].sort());
+
+      // Click "Collapse all": collapses all 3 collapsible cards and persists empty keys array.
+      toggleBtn.click();
+      await tick();
+      expect(initialCards[0]?.dataset.open).toBe('false');
+      expect(initialCards[1]?.dataset.open).toBe('false');
+      expect(initialCards[2]?.dataset.open).toBe('false');
+      expect(text(toggleBtn)).toBe('Expand all');
+      expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [] });
+
+      // Subsequent unchanged refresh keeps the same DOM nodes after batch collapse.
+      await triggerRefresh();
+      const afterCollapsePoll = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      for (let i = 0; i < initialCards.length; i += 1) {
+        expect(afterCollapsePoll[i] === initialCards[i]).toBe(true);
+      }
+
+      // Reload panel with the saved empty array -> all cards stay collapsed (not reset to first 2).
+      mounted.dispose();
+      root.innerHTML = '';
+      mounted = start(host);
+      await drain();
+
+      const reloadedCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(reloadedCards[0]?.dataset.open).toBe('false');
+      expect(reloadedCards[1]?.dataset.open).toBe('false');
+      expect(reloadedCards[2]?.dataset.open).toBe('false');
+
+      // Expand just the 3rd card, reload with deferred storage restore so loadOpenCards() updates DOM in place,
+      // and verify the next unchanged refresh preserves DOM node identity.
+      summary(2).click();
+      await tick();
+      expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [OPENCODE_KEY] });
+
+      mounted.dispose();
+      root.innerHTML = '';
+      const originalGet = host.client.storage.get.bind(host.client.storage);
+      let releaseOpenCards: ((value: Awaited<ReturnType<typeof originalGet>>) => void) | null = null;
+      host.client.storage.get = (key, options) => {
+        if (key === OPEN_CARDS_KEY) {
+          return new Promise((resolve) => {
+            releaseOpenCards = resolve;
+          });
+        }
+        return originalGet(key, options);
+      };
+      mounted = start(host);
+      await drain();
+
+      const secondReload = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(secondReload[0]?.dataset.open).toBe('true');
+      expect(secondReload[1]?.dataset.open).toBe('true');
+      expect(secondReload[2]?.dataset.open).toBe('false');
+
+      releaseOpenCards!({ version: 1, keys: [OPENCODE_KEY] });
+      await drain();
+
+      expect(secondReload[0]?.dataset.open).toBe('false');
+      expect(secondReload[1]?.dataset.open).toBe('false');
+      expect(secondReload[2]?.dataset.open).toBe('true');
+
+      await triggerRefresh();
+      const afterRestorePoll = [...root.querySelectorAll<HTMLElement>('.quo-card')];
+      expect(afterRestorePoll.length).toBe(secondReload.length);
+      for (let i = 0; i < secondReload.length; i += 1) {
+        expect(afterRestorePoll[i] === secondReload[i]).toBe(true);
+      }
+      expect(afterRestorePoll[0]?.dataset.open).toBe('false');
+      expect(afterRestorePoll[1]?.dataset.open).toBe('false');
+      expect(afterRestorePoll[2]?.dataset.open).toBe('true');
+    } finally {
+      window.setInterval = originalSetInterval;
     }
-    expect(initialCards[0]?.dataset.open).toBe('true');
-    expect(initialCards[1]?.dataset.open).toBe('true');
-    expect(initialCards[2]?.dataset.open).toBe('true');
-    expect(initialCards[3]?.dataset.open).toBeUndefined();
-    expect(text(toggleBtn)).toBe('Collapse all');
-    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
-
-    const savedExpanded = host.state.storage.values.get(OPEN_CARDS_KEY) as { version: number; keys: string[] };
-    expect(savedExpanded.version).toBe(1);
-    expect(savedExpanded.keys.sort()).toEqual([DEEPSEEK_KEY, OPENCODE_KEY, OPENROUTER_KEY].sort());
-
-    // Click "Collapse all": collapses all 3 collapsible cards and persists empty keys array.
-    toggleBtn.click();
-    await tick();
-    expect(initialCards[0]?.dataset.open).toBe('false');
-    expect(initialCards[1]?.dataset.open).toBe('false');
-    expect(initialCards[2]?.dataset.open).toBe('false');
-    expect(text(toggleBtn)).toBe('Expand all');
-    expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [] });
-
-    // Reload panel with the saved empty array -> all cards stay collapsed (not reset to first 2).
-    mounted.dispose();
-    root.innerHTML = '';
-    mounted = start(host);
-    await drain();
-
-    const reloadedCards = [...root.querySelectorAll<HTMLElement>('.quo-card')];
-    expect(reloadedCards[0]?.dataset.open).toBe('false');
-    expect(reloadedCards[1]?.dataset.open).toBe('false');
-    expect(reloadedCards[2]?.dataset.open).toBe('false');
-
-    // Expand just the 3rd card, reload, and verify only the 3rd card is open.
-    summary(2).click();
-    await tick();
-    expect(host.state.storage.values.get(OPEN_CARDS_KEY)).toEqual({ version: 1, keys: [OPENCODE_KEY] });
-
-    mounted.dispose();
-    root.innerHTML = '';
-    mounted = start(host);
-    await drain();
-
-    const secondReload = [...root.querySelectorAll<HTMLElement>('.quo-card')];
-    expect(secondReload[0]?.dataset.open).toBe('false');
-    expect(secondReload[1]?.dataset.open).toBe('false');
-    expect(secondReload[2]?.dataset.open).toBe('true');
   });
 
   test('hides global expand/collapse button when there are no collapsible cards and falls back safely when storage fails', async () => {
@@ -7300,6 +7357,40 @@ describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direct
     expect(chevrons()[2]).toBe('▾');
     summary(2).click();
     expect(chevrons()[2]).toBe('◂');
+
+    // Batch expand/collapse via .quota-toggle in RTL uses '▾' for open and '◂' for collapsed.
+    const toggleBtn = root.querySelector<HTMLButtonElement>('.quota-toggle')!;
+    toggleBtn.click();
+    expect(chevrons()).toEqual(['▾', '▾', '▾']);
+    toggleBtn.click();
+    expect(chevrons()).toEqual(['◂', '◂', '◂']);
+
+    // Restoring persisted openCards via loadOpenCards() in RTL also writes '◂' for collapsed cards.
+    const OPEN_CARDS_KEY = 'openchamber-magpie-usage:v1:open-cards';
+    mounted.dispose();
+    handle = null;
+    root.innerHTML = '';
+
+    const rtlHost = makeHost(servingConfig(configReport({ language: 'auto' })));
+    const originalGet = rtlHost.client.storage.get.bind(rtlHost.client.storage);
+    let releaseOpenCards: ((value: Awaited<ReturnType<typeof originalGet>>) => void) | null = null;
+    rtlHost.client.storage.get = (key, options) => {
+      if (key === OPEN_CARDS_KEY) {
+        return new Promise((resolve) => {
+          releaseOpenCards = resolve;
+        });
+      }
+      return originalGet(key, options);
+    };
+    const restoredMounted = mountPanel({ host: rtlHost.client, root, extraLocales: { ar } });
+    handle = restoredMounted;
+    rtlHost.emitReady({ locale: 'ar' });
+    await drain();
+    expect(chevrons()).toEqual(['▾', '▾', '◂']);
+
+    releaseOpenCards!({ version: 1, keys: [OPENCODE_KEY] });
+    await drain();
+    expect(chevrons()).toEqual(['◂', '◂', '▾']);
   });
 
   test('blocked disabled states omit data-busy while save and create operations set data-busy', async () => {
@@ -7448,12 +7539,15 @@ describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direct
     expect(rootVars).toContain('--oc-panel-shadow-modal:');
     expect(rootVars).toContain('--oc-panel-shadow-segment:');
     expect(rootVars).toContain('--oc-panel-shadow-toast:');
+    expect(rootVars).toContain('--oc-panel-shadow-tooltip:');
     expect(rule('.settings-layer')).toContain('background: var(--oc-panel-scrim);');
     expect(rule('.settings-layer')).not.toContain('var(--oc-bg)');
     expect(rule(".quo-card[data-dragging='true']")).toContain('box-shadow: var(--oc-panel-shadow-drag);');
     expect(rule('.settings-modal')).toContain('box-shadow: var(--oc-panel-shadow-modal);');
     expect(rule(".segment[aria-selected='true']")).toContain('box-shadow: var(--oc-panel-shadow-segment);');
     expect(rule('.panel-toast')).toContain('box-shadow: var(--oc-panel-shadow-toast);');
+    expect(rule('.chart-tooltip')).toContain('box-shadow: var(--oc-panel-shadow-tooltip);');
+    expect(css).not.toMatch(/box-shadow\s*:[^;]*var\(--oc-fg\)/);
 
     // Focus-visible rings on form controls, range, raw editor, and settings close.
     for (const selector of [
