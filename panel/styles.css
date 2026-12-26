@@ -598,6 +598,23 @@ body .oc-sdk-badge {
   font-variant-numeric: tabular-nums;
 }
 
+.q-win-fig[data-low='true'] {
+  color: var(--oc-warning-text);
+  font-weight: 600;
+}
+
+.q-win-low {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--oc-warning) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--oc-warning) 12%, transparent);
+  color: var(--oc-warning-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
 .q-track {
   height: 4px;
   border-radius: 2px;

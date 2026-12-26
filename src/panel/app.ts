@@ -1275,18 +1275,32 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     head.append(el('span', 'q-win-name', short));
 
     const left = quotaLeftPercent(window);
+    const low = left !== null && left <= 0.5;
     if (window.unlimited) head.append(el('span', 'q-win-fig', t('quota.unlimited')));
     else if (left !== null) {
-      head.append(el('span', 'q-win-fig', t('quota.left', { percent: formatPercent(left / 100) })));
+      const fig = el('span', 'q-win-fig', t('quota.left', { percent: formatPercent(left / 100) }));
+      if (low) fig.dataset.low = 'true';
+      head.append(fig);
+      if (low) head.append(el('span', 'q-win-low', t('quota.low')));
     }
     node.append(head);
 
     if (!window.unlimited) {
       const track = el('div', 'q-track');
+      track.setAttribute('role', 'progressbar');
+      track.setAttribute('aria-valuemin', '0');
+      track.setAttribute('aria-valuemax', '100');
+      track.setAttribute('aria-label', short);
+      if (left !== null) {
+        track.setAttribute('aria-valuenow', String(Math.round(left)));
+        if (low) {
+          track.setAttribute('aria-valuetext', t('quota.lowValueText', { percent: formatPercent(left / 100) }));
+        }
+      }
       const fill = el('div', 'q-fill');
       // The bar fills to what is left, not to what is spent.
       fill.style.width = `${left ?? 0}%`;
-      if (left !== null && left <= 0.5) fill.dataset.low = 'true';
+      if (low) fill.dataset.low = 'true';
       track.append(fill);
       node.append(track);
     }
@@ -1400,6 +1414,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (card.plan) summary.append(el('span', 'quo-plan', card.plan));
     summary.append(el('span', 'quo-fig', summaryFigure(card, balance)));
     const chevron = el('span', 'quo-chev');
+    chevron.setAttribute('aria-hidden', 'true');
     summary.append(chevron);
 
     const applyOpen = (next: boolean): void => {
