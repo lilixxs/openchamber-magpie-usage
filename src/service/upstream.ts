@@ -19,8 +19,11 @@ export type UpstreamOptions = {
   query: Record<string, string>;
   timeoutMs: number;
   fetchImpl: typeof fetch;
+  /** Maximum upstream HTTP response body size in bytes. Defaults to 4 MiB. */
+  maxResponseBytes?: number;
 };
 
+export const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 
 const joinPath = (baseUrl: string, path: string): string =>
@@ -38,9 +41,66 @@ const failure = (kind: UpstreamFailureKind, status?: number): UpstreamFailure =>
   message: describeServiceError(kind),
 });
 
+const cancelBody = async (response: Response): Promise<void> => {
+  await response.body?.cancel().catch(() => undefined);
+};
+
+const parseContentLength = (header: string | null): number | null => {
+  if (header === null) return null;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+type BoundedBodyRead = { ok: true; text: string } | { ok: false; kind: 'too-large' };
+
+const readBoundedText = async (response: Response, maxBytes: number): Promise<BoundedBodyRead> => {
+  if (response.body === null) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return { ok: false, kind: 'too-large' };
+    }
+    return { ok: true, text };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let totalBytes = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'too-large' };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return { ok: true, text };
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+};
+
 /** GET a JSON document, with the key pinned to the origin it was configured for. */
 export const requestUpstream = async (options: UpstreamOptions): Promise<UpstreamAnswer> => {
-  const { baseUrl, apiKey, path, query, timeoutMs, fetchImpl } = options;
+  const {
+    baseUrl,
+    apiKey,
+    path,
+    query,
+    timeoutMs,
+    fetchImpl,
+    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
+  } = options;
 
   let target: URL;
   try {
@@ -71,6 +131,7 @@ export const requestUpstream = async (options: UpstreamOptions): Promise<Upstrea
     }
 
     if (response.status >= 300 && response.status < 400) {
+      await cancelBody(response);
       const location = response.headers.get('location');
       if (!location) {
         return {
@@ -103,15 +164,31 @@ export const requestUpstream = async (options: UpstreamOptions): Promise<Upstrea
       continue;
     }
 
-    if (response.status === 401) return { ok: false, error: failure('upstream-unauthorized', 401) };
-    if (response.status === 403) return { ok: false, error: failure('upstream-forbidden', 403) };
-    if (!response.ok) return { ok: false, error: failure('upstream-status', response.status) };
+    if (!response.ok) {
+      await cancelBody(response);
+      if (response.status === 401) return { ok: false, error: failure('upstream-unauthorized', 401) };
+      if (response.status === 403) return { ok: false, error: failure('upstream-forbidden', 403) };
+      return { ok: false, error: failure('upstream-status', response.status) };
+    }
+
+    const contentLength = parseContentLength(response.headers.get('content-length'));
+    if (contentLength !== null && contentLength > maxResponseBytes) {
+      await cancelBody(response);
+      return { ok: false, error: failure('upstream-too-large', response.status) };
+    }
 
     let body: string;
     try {
-      body = await response.text();
-    } catch {
-      return { ok: false, error: failure('upstream-network', response.status) };
+      const read = await readBoundedText(response, maxResponseBytes);
+      if (!read.ok) {
+        return { ok: false, error: failure('upstream-too-large', response.status) };
+      }
+      body = read.text;
+    } catch (error) {
+      return {
+        ok: false,
+        error: isAbort(error) ? failure('upstream-timeout', response.status) : failure('upstream-network', response.status),
+      };
     }
 
     try {

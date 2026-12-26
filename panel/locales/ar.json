@@ -239,6 +239,7 @@
   "error.service.notJson": "أجابت البوابة، لكن ليس بـ JSON.",
   "error.service.schema": "أجابت البوابة بـ JSON، لكن ليس ببيانات استخدام magpie.",
   "error.service.redirect": "أعادت البوابة التوجيه إلى أصل آخر. لم يُتبع التوجيه، لذا لا يغادر المفتاح أصله.",
+  "error.service.tooLarge": "كانت استجابة البوابة كبيرة جدًا.",
   "error.service.unknown": "أجابت الخدمة المحلية بخطأ غير معروف.",
   "time.justNow": "الآن",
   "time.in": "بعد {duration}",

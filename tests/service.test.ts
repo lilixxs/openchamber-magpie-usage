@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import { inspectConfigDocument, parseConfigText } from '../src/shared/config-document.ts';
 import { renderConfigTemplate } from '../src/service/config-template.ts';
+import { requestUpstream } from '../src/service/upstream.ts';
 import {
   call,
   makeTempDir,
@@ -1459,6 +1461,283 @@ describe('POST /config/save clears the quota cache on an endpoint or key change'
       expect(gateway.requests.length).toBe(1);
     } finally {
       await gateway.close();
+    }
+  });
+});
+
+describe('upstream response size limit', () => {
+  const validUsage = {
+    period: 'today',
+    since: '2026-04-12T00:00:00Z',
+    calls: 1,
+    input_tokens: 10,
+    output_tokens: 5,
+    cached_tokens: 0,
+    cost_usd: 0.01,
+    series: [],
+  };
+
+  test('rejects responses whose Content-Length exceeds the cap before reading the stream', async () => {
+    let pulled = false;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          pulled = true;
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const fetchImpl = (async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { 'content-length': '2048', 'content-type': 'application/json' },
+      })) as unknown as typeof fetch;
+
+    const answer = await requestUpstream({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      path: '/v1/magpie/usage',
+      query: { period: 'today' },
+      timeoutMs: 5000,
+      fetchImpl,
+      maxResponseBytes: 1024,
+    });
+
+    expect(answer.ok).toBe(false);
+    if (!answer.ok) {
+      expect(answer.error.kind).toBe('upstream-too-large');
+      expect(answer.error.status).toBe(200);
+    }
+    expect(pulled).toBe(false);
+    expect(cancelled).toBe(true);
+  });
+
+  test('aborts chunked responses without Content-Length once streamed bytes exceed the cap', async () => {
+    let chunksSent = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(64).fill(0x20);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksSent += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchImpl = (async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as unknown as typeof fetch;
+
+    const configPath = writeConfigText(tempDir(), JSON.stringify({ baseUrl: 'http://127.0.0.1:3425' }));
+    const service = await startService({ configPath, fetchImpl, maxUpstreamResponseBytes: 200 });
+
+    const answer = await call(service.url, '/v1/magpie/usage?period=today');
+    expect(answer.status).toBe(502);
+    const body = JSON.parse(answer.body);
+    expect(body.error.kind).toBe('upstream-too-large');
+    expect(cancelled).toBe(true);
+    // 200 / 64 = 3.125 -> aborts on the 4th chunk (256 bytes > 200) rather than streaming forever.
+    expect(chunksSent).toBeLessThanOrEqual(5);
+  });
+
+  test('allows responses right at the cap and decodes multi-byte UTF-8 split across chunks', async () => {
+    // Include multi-byte UTF-8 characters (Chinese) and split the buffer mid-character.
+    const payload = JSON.stringify({ ...validUsage, note: '用量统计🎉' });
+    const bytes = new TextEncoder().encode(payload);
+    const splitIndex = payload.indexOf('统') + 1; // intentionally mid-codepoint in UTF-8 bytes
+    const encodedPrefix = new TextEncoder().encode(payload.slice(0, payload.indexOf('统'))).byteLength + 1;
+    const part1 = bytes.slice(0, Math.min(encodedPrefix, bytes.byteLength));
+    const part2 = bytes.slice(part1.byteLength);
+    expect(splitIndex).toBeGreaterThan(0);
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(part1);
+        controller.enqueue(part2);
+        controller.close();
+      },
+    });
+    const fetchImpl = (async () =>
+      new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      })) as unknown as typeof fetch;
+
+    const answer = await requestUpstream({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      path: '/v1/magpie/usage',
+      query: { period: 'today' },
+      timeoutMs: 5000,
+      fetchImpl,
+      maxResponseBytes: bytes.byteLength,
+    });
+
+    expect(answer.ok).toBe(true);
+    if (answer.ok) {
+      expect((answer.value as { note?: string }).note).toBe('用量统计🎉');
+    }
+  });
+
+  test('ignores invalid Content-Length headers and enforces the cap during streaming', async () => {
+    const payload = JSON.stringify(validUsage);
+    const makeFetch = (body: string) =>
+      (async () =>
+        new Response(body, {
+          status: 200,
+          headers: { 'content-length': 'not-a-number', 'content-type': 'application/json' },
+        })) as unknown as typeof fetch;
+
+    const okAnswer = await requestUpstream({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      path: '/v1/magpie/usage',
+      query: { period: 'today' },
+      timeoutMs: 5000,
+      fetchImpl: makeFetch(payload),
+      maxResponseBytes: Buffer.byteLength(payload, 'utf8') + 10,
+    });
+    expect(okAnswer.ok).toBe(true);
+
+    const tooLargeAnswer = await requestUpstream({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      path: '/v1/magpie/usage',
+      query: { period: 'today' },
+      timeoutMs: 5000,
+      fetchImpl: makeFetch(payload + ' '.repeat(64)),
+      maxResponseBytes: Buffer.byteLength(payload, 'utf8'),
+    });
+    expect(tooLargeAnswer.ok).toBe(false);
+    if (!tooLargeAnswer.ok) expect(tooLargeAnswer.error.kind).toBe('upstream-too-large');
+  });
+
+  test('handles responses with body === null (text-only fetch mock)', async () => {
+    const payload = JSON.stringify(validUsage);
+    const makeMock = (text: string) =>
+      (async () =>
+        ({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          body: null,
+          text: async () => text,
+        }) as unknown as Response) as unknown as typeof fetch;
+
+    const okAnswer = await requestUpstream({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      path: '/v1/magpie/usage',
+      query: { period: 'today' },
+      timeoutMs: 5000,
+      fetchImpl: makeMock(payload),
+      maxResponseBytes: Buffer.byteLength(payload, 'utf8'),
+    });
+    expect(okAnswer.ok).toBe(true);
+
+    const largeAnswer = await requestUpstream({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      path: '/v1/magpie/usage',
+      query: { period: 'today' },
+      timeoutMs: 5000,
+      fetchImpl: makeMock(`${payload} `),
+      maxResponseBytes: Buffer.byteLength(payload, 'utf8'),
+    });
+    expect(largeAnswer.ok).toBe(false);
+    if (!largeAnswer.ok) expect(largeAnswer.error.kind).toBe('upstream-too-large');
+  });
+
+  test('cancels unread response bodies on 3xx redirects and non-OK statuses', async () => {
+    let redirectCancelled = false;
+    let errorCancelled = false;
+    let callCount = 0;
+
+    const fetchImpl = (async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          cancel() {
+            redirectCancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 302,
+          headers: { location: '/v1/magpie/usage?period=today&hop=2' },
+        });
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        cancel() {
+          errorCancelled = true;
+        },
+      });
+      return new Response(stream, { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const answer = await requestUpstream({
+      baseUrl: 'http://127.0.0.1:3425',
+      apiKey: null,
+      path: '/v1/magpie/usage',
+      query: { period: 'today' },
+      timeoutMs: 5000,
+      fetchImpl,
+    });
+
+    expect(answer.ok).toBe(false);
+    if (!answer.ok) {
+      expect(answer.error.kind).toBe('upstream-status');
+      expect(answer.error.status).toBe(500);
+    }
+    expect(redirectCancelled).toBe(true);
+    expect(errorCancelled).toBe(true);
+  });
+
+  test('rejects a 32 MiB padded HTTP 200 usage response with HTTP 502', async () => {
+    const padding = ' '.repeat(64 * 1024);
+    const totalChunks = 512; // 32 MiB
+    const upstream = createServer((_req, res) => {
+      res.on('error', () => {});
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.write(JSON.stringify(validUsage));
+      let sent = 0;
+      const writeNext = () => {
+        while (sent < totalChunks && !res.destroyed && !res.writableEnded) {
+          sent += 1;
+          if (!res.write(padding)) {
+            res.once('drain', writeNext);
+            return;
+          }
+        }
+        if (!res.destroyed && !res.writableEnded) res.end();
+      };
+      writeNext();
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      upstream.once('error', reject);
+      upstream.listen(0, '127.0.0.1', () => resolve());
+    });
+
+    try {
+      const address = upstream.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      const configPath = writeConfigText(tempDir(), JSON.stringify({ baseUrl: `http://127.0.0.1:${port}` }));
+      const service = await startService({ configPath });
+
+      const answer = await call(service.url, '/v1/magpie/usage?period=today');
+      expect(answer.status).toBe(502);
+      const parsed = JSON.parse(answer.body);
+      expect(parsed.error.kind).toBe('upstream-too-large');
+      expect(parsed.error.kind).not.toBe('upstream-schema');
+    } finally {
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
 });

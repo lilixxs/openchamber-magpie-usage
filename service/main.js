@@ -467,6 +467,8 @@ var describeServiceError = (kind) => {
       return "The gateway answered with JSON, but not with magpie usage data.";
     case "upstream-redirect":
       return "The gateway redirected to another origin. The redirect was not followed, so the key never leaves its origin.";
+    case "upstream-too-large":
+      return "The gateway response was too large.";
     default:
       return "The local service answered with an unknown error.";
   }
@@ -2633,6 +2635,7 @@ var saveConfigForm = (path, values, options) => serialized(() => saveFormOnce(pa
 var saveConfigRaw = (path, text, options) => serialized(() => saveRawOnce(path, text, options));
 
 // src/service/upstream.ts
+var DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 var MAX_REDIRECTS = 3;
 var joinPath = (baseUrl, path) => `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 var isAbort = (error) => {
@@ -2646,8 +2649,69 @@ var failure = (kind, status) => ({
   status,
   message: describeServiceError(kind)
 });
+var cancelBody = async (response) => {
+  await response.body?.cancel().catch(() => {
+    return;
+  });
+};
+var parseContentLength = (header) => {
+  if (header === null)
+    return null;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed))
+    return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+var readBoundedText = async (response, maxBytes) => {
+  if (response.body === null) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      return { ok: false, kind: "too-large" };
+    }
+    return { ok: true, text };
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let totalBytes = 0;
+  let text = "";
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      if (!value || value.byteLength === 0)
+        continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {
+          return;
+        });
+        return { ok: false, kind: "too-large" };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return { ok: true, text };
+  } catch (error) {
+    await reader.cancel().catch(() => {
+      return;
+    });
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+};
 var requestUpstream = async (options) => {
-  const { baseUrl, apiKey, path, query, timeoutMs, fetchImpl } = options;
+  const {
+    baseUrl,
+    apiKey,
+    path,
+    query,
+    timeoutMs,
+    fetchImpl,
+    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES
+  } = options;
   let target;
   try {
     target = new URL(joinPath(baseUrl, path));
@@ -2674,6 +2738,7 @@ var requestUpstream = async (options) => {
       return { ok: false, error: isAbort(error) ? failure("upstream-timeout") : failure("upstream-network") };
     }
     if (response.status >= 300 && response.status < 400) {
+      await cancelBody(response);
       const location = response.headers.get("location");
       if (!location) {
         return {
@@ -2706,17 +2771,31 @@ var requestUpstream = async (options) => {
       redirects += 1;
       continue;
     }
-    if (response.status === 401)
-      return { ok: false, error: failure("upstream-unauthorized", 401) };
-    if (response.status === 403)
-      return { ok: false, error: failure("upstream-forbidden", 403) };
-    if (!response.ok)
+    if (!response.ok) {
+      await cancelBody(response);
+      if (response.status === 401)
+        return { ok: false, error: failure("upstream-unauthorized", 401) };
+      if (response.status === 403)
+        return { ok: false, error: failure("upstream-forbidden", 403) };
       return { ok: false, error: failure("upstream-status", response.status) };
+    }
+    const contentLength = parseContentLength(response.headers.get("content-length"));
+    if (contentLength !== null && contentLength > maxResponseBytes) {
+      await cancelBody(response);
+      return { ok: false, error: failure("upstream-too-large", response.status) };
+    }
     let body;
     try {
-      body = await response.text();
-    } catch {
-      return { ok: false, error: failure("upstream-network", response.status) };
+      const read = await readBoundedText(response, maxResponseBytes);
+      if (!read.ok) {
+        return { ok: false, error: failure("upstream-too-large", response.status) };
+      }
+      body = read.text;
+    } catch (error) {
+      return {
+        ok: false,
+        error: isAbort(error) ? failure("upstream-timeout", response.status) : failure("upstream-network", response.status)
+      };
     }
     try {
       return { ok: true, value: JSON.parse(body) };
@@ -2831,6 +2910,7 @@ var createService = (options) => {
     token,
     configPath = defaultConfigPath(),
     upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
+    maxUpstreamResponseBytes,
     refreshMinIntervalMs = DEFAULT_REFRESH_MIN_INTERVAL_MS,
     beforeConfigPublish,
     now = Date.now,
@@ -2843,7 +2923,15 @@ var createService = (options) => {
   let lastFreshAt = null;
   let recoveryNotice = null;
   const loadConfig = async () => readConfig(configPath);
-  const callUpstream = (baseUrl, apiKey, path, query) => requestUpstream({ baseUrl, apiKey, path, query, timeoutMs: upstreamTimeoutMs, fetchImpl });
+  const callUpstream = (baseUrl, apiKey, path, query) => requestUpstream({
+    baseUrl,
+    apiKey,
+    path,
+    query,
+    timeoutMs: upstreamTimeoutMs,
+    fetchImpl,
+    ...maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }
+  });
   const answerUpstreamFailure = (response, failure, endpoint) => {
     const kind = failure.kind;
     fail(response, kind, { status: failure.status, endpoint, message: failure.message });

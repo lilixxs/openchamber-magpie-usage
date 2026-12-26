@@ -1100,6 +1100,7 @@ const SERVICE_ERRORS: ServiceErrorCase[] = [
     expected:
       'The gateway redirected to another origin. The redirect was not followed, so the key never leaves its origin.',
   },
+  { kind: 'upstream-too-large', expected: 'The gateway response was too large.' },
   { kind: 'not-a-kind', expected: 'The local service answered with an unknown error.' },
 ];
 
