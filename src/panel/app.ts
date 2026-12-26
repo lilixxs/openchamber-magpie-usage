@@ -479,7 +479,6 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     usageUpdatedAt: number | null;
     quotas: QuotaReport | null;
     quotasError: PanelError | null;
-    quotasUpdatedAt: number | null;
     /** Card order as last read from or written to the config file. */
     order: string[];
     /** Keys of the cards whose body is open. */
@@ -503,7 +502,6 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     usageUpdatedAt: null,
     quotas: null,
     quotasError: null,
-    quotasUpdatedAt: null,
     order: [],
     openCards: new Set<string>(),
     openDefaulted: false,
@@ -521,8 +519,6 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   let pendingConfigRender = false;
   let pendingUsageRender = false;
   let pendingQuotasRender = false;
-  let usageError: string | null = null;
-  let quotaError: string | null = null;
 
   type InitMessage = { key: string; vars?: MessageVars; messageKey?: string };
   type InitState = 'idle' | 'running' | 'done' | 'failed';
@@ -1224,7 +1220,6 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       applyUsageFailure({ message: t('error.shape.usage') });
       return;
     }
-    usageError = null;
     state.usage = value as unknown as UsageReport;
     lastRefreshAt = Date.now();
     state.usageError = null;
@@ -1266,11 +1261,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       applyQuotaFailure({ message: t('error.shape.quotas') });
       return;
     }
-    quotaError = null;
     state.quotas = value as unknown as QuotaReport;
     lastRefreshAt = Date.now();
     state.quotasError = null;
-    state.quotasUpdatedAt = lastRefreshAt;
     clearRateLimitIfRecovered();
     renderQuotas();
     syncHealthUi();
@@ -5156,7 +5149,6 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       state.usage = null;
       state.quotas = null;
       state.usageUpdatedAt = null;
-      state.quotasUpdatedAt = null;
       state.usageError = null;
       state.quotasError = null;
       rateLimitUntil = null;
