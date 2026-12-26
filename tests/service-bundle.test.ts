@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { usagePayload, quotaPayload } from './fixtures.ts';
+import { buildMalformedTargetRequests, sendRawHttp } from './raw-http.ts';
 
 const root = join(import.meta.dir, '..');
 const BUNDLE = join(root, 'service', 'main.js');
@@ -610,66 +611,15 @@ describe('service bundle on real Node', () => {
     const configHome = makeArea();
     const spawned = await spawnBundle(configHome);
     const port = Number(new URL(spawned.url).port);
+    const requests = buildMalformedTargetRequests(TOKEN);
 
-    const sendRaw = (rawRequest: string): Promise<{ status: number; body: string }> =>
-      new Promise((resolve, reject) => {
-        const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
-          socket.write(rawRequest);
-        });
-        const chunks: Buffer[] = [];
-        socket.on('data', (chunk: Buffer) => {
-          chunks.push(chunk);
-        });
-        socket.on('error', reject);
-        socket.on('end', () => {
-          const raw = Buffer.concat(chunks);
-          const split = raw.indexOf('\r\n\r\n');
-          const head = (split === -1 ? raw : raw.subarray(0, split)).toString('utf8');
-          const bodyBuf = split === -1 ? Buffer.alloc(0) : raw.subarray(split + 4);
-          const match = /^HTTP\/1\.[01]\s+(\d{3})/.exec(head);
-          let body: string;
-          if (/^transfer-encoding:\s*chunked\b/im.test(head)) {
-            const parts: Buffer[] = [];
-            let offset = 0;
-            while (offset < bodyBuf.length) {
-              const lineEnd = bodyBuf.indexOf('\r\n', offset);
-              if (lineEnd === -1) break;
-              const sizeHex = bodyBuf.subarray(offset, lineEnd).toString('ascii').split(';')[0] ?? '';
-              const size = Number.parseInt(sizeHex.trim(), 16);
-              if (!Number.isFinite(size) || size <= 0) break;
-              const start = lineEnd + 2;
-              parts.push(bodyBuf.subarray(start, start + size));
-              offset = start + size + 2;
-            }
-            body = Buffer.concat(parts).toString('utf8');
-          } else {
-            body = bodyBuf.toString('utf8');
-          }
-          resolve({ status: match ? Number(match[1]) : 0, body });
-        });
-      });
-
-    const malformedGet = await sendRaw(
-      'GET //[::1 HTTP/1.1\r\n' +
-        'Host: 127.0.0.1\r\n' +
-        `Authorization: Bearer ${TOKEN}\r\n` +
-        'Connection: close\r\n\r\n',
-    );
+    const malformedGet = await sendRawHttp(port, requests.get);
     expect(malformedGet.status).toBe(400);
     expect(JSON.parse(malformedGet.body)).toEqual({
       error: { kind: 'bad-request', message: 'Invalid request URL.' },
     });
 
-    const postBody = JSON.stringify({ order: ['a'] });
-    const malformedPost = await sendRaw(
-      'POST //[::1 HTTP/1.1\r\n' +
-        'Host: 127.0.0.1\r\n' +
-        `Authorization: Bearer ${TOKEN}\r\n` +
-        'Content-Type: application/json\r\n' +
-        `Content-Length: ${Buffer.byteLength(postBody)}\r\n` +
-        'Connection: close\r\n\r\n' +
-        postBody,
-    );
+    const malformedPost = await sendRawHttp(port, requests.post);
     expect(malformedPost.status).toBe(400);
     expect(JSON.parse(malformedPost.body)).toEqual({
       error: { kind: 'bad-request', message: 'Invalid request URL.' },
