@@ -19,6 +19,7 @@ import {
   readGeneratedIcons,
   runIconRelease,
   runReleaseCli,
+  type GeneratedIconsDiff,
   type ReleaseOptions,
 } from '../tools/icons/release.ts';
 import type {
@@ -350,6 +351,202 @@ describe('release: notes', () => {
     const notes = formatReleaseNotes(empty, { version: '1.0.1' });
     expect(notes).toContain('- (none)');
     expect(notes).toContain('- 无');
+  });
+
+  test('renders exact byte-for-byte bilingual output when all six change categories are present', () => {
+    const allChanges: GeneratedIconsDiff = {
+      addedChannels: ['gamma', 'delta'],
+      changedChannels: [{ id: 'beta-provider', before: 'beta', after: 'alpha-color' }],
+      removedChannels: ['legacy-channel'],
+      channelIcons: { gamma: 'gamma-color', delta: 'delta-icon' },
+      addedIcons: ['gamma-color', 'delta-icon'],
+      changedIcons: ['alpha-color'],
+      removedIcons: ['old-icon'],
+      hasChanges: true,
+    };
+    const notes = formatReleaseNotes(allChanges, {
+      version: '1.2.0',
+      previousVersion: '1.1.0',
+      sha: NEW_SHA,
+      upstreamRelease: 'v9.9.9',
+    });
+    expect(notes).toBe(
+      [
+        'Magpie provider icons 1.2.0',
+        '',
+        'Previous version: 1.1.0',
+        `Upstream commit: yetone/magpie@${NEW_SHA}`,
+        'Upstream release: yetone/magpie-releases v9.9.9',
+        '',
+        '### English',
+        '',
+        'Icon changes:',
+        '',
+        'New channels (2)',
+        '- gamma -> gamma-color',
+        '- delta -> delta-icon',
+        '',
+        'Changed channel icons (1)',
+        '- beta-provider: beta -> alpha-color',
+        '',
+        'Removed channels (1)',
+        '- legacy-channel',
+        '',
+        'New icons (2)',
+        '- gamma-color',
+        '- delta-icon',
+        '',
+        'Changed icons (1)',
+        '- alpha-color',
+        '',
+        'Removed icons (1)',
+        '- old-icon',
+        '',
+        '### 中文',
+        '',
+        '图标变更：',
+        '',
+        '新增渠道（2）',
+        '- gamma -> gamma-color',
+        '- delta -> delta-icon',
+        '',
+        '渠道图标变更（1）',
+        '- beta-provider: beta -> alpha-color',
+        '',
+        '移除渠道（1）',
+        '- legacy-channel',
+        '',
+        '新增图标（2）',
+        '- gamma-color',
+        '- delta-icon',
+        '',
+        '图标变更（1）',
+        '- alpha-color',
+        '',
+        '移除图标（1）',
+        '- old-icon',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  test('renders exact byte-for-byte bilingual output when only removals are present', () => {
+    const removalsOnly: GeneratedIconsDiff = {
+      addedChannels: [],
+      changedChannels: [],
+      removedChannels: ['deprecated-a', 'deprecated-b'],
+      channelIcons: {},
+      addedIcons: [],
+      changedIcons: [],
+      removedIcons: ['deprecated-icon'],
+      hasChanges: true,
+    };
+    const notes = formatReleaseNotes(removalsOnly, {
+      version: '1.0.2',
+      sha: NEW_SHA,
+    });
+    expect(notes).toBe(
+      [
+        'Magpie provider icons 1.0.2',
+        '',
+        `Upstream commit: yetone/magpie@${NEW_SHA}`,
+        '',
+        '### English',
+        '',
+        'Icon changes:',
+        '',
+        'Removed channels (2)',
+        '- deprecated-a',
+        '- deprecated-b',
+        '',
+        'Removed icons (1)',
+        '- deprecated-icon',
+        '',
+        '### 中文',
+        '',
+        '图标变更：',
+        '',
+        '移除渠道（2）',
+        '- deprecated-a',
+        '- deprecated-b',
+        '',
+        '移除图标（1）',
+        '- deprecated-icon',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  test('falls back to bare channel id when channelIcons mapping is missing', () => {
+    const missingIconMap: GeneratedIconsDiff = {
+      addedChannels: ['mapped-ch', 'unmapped-ch'],
+      changedChannels: [],
+      removedChannels: [],
+      channelIcons: { 'mapped-ch': 'mapped-icon' },
+      addedIcons: [],
+      changedIcons: [],
+      removedIcons: [],
+      hasChanges: true,
+    };
+    const notes = formatReleaseNotes(missingIconMap, { version: '1.0.3' });
+    expect(notes).toBe(
+      [
+        'Magpie provider icons 1.0.3',
+        '',
+        '',
+        '### English',
+        '',
+        'Icon changes:',
+        '',
+        'New channels (2)',
+        '- mapped-ch -> mapped-icon',
+        '- unmapped-ch',
+        '',
+        '### 中文',
+        '',
+        '图标变更：',
+        '',
+        '新增渠道（2）',
+        '- mapped-ch -> mapped-icon',
+        '- unmapped-ch',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  test('renders exact byte-for-byte bilingual output when hasChanges is false', () => {
+    const empty: GeneratedIconsDiff = {
+      addedChannels: [],
+      changedChannels: [],
+      removedChannels: [],
+      channelIcons: {},
+      addedIcons: [],
+      changedIcons: [],
+      removedIcons: [],
+      hasChanges: false,
+    };
+    const notes = formatReleaseNotes(empty, {
+      version: '1.0.1',
+      previousVersion: '1.0.0',
+    });
+    expect(notes).toBe(
+      [
+        'Magpie provider icons 1.0.1',
+        '',
+        'Previous version: 1.0.0',
+        '',
+        '### English',
+        '',
+        'Icon changes:',
+        '- (none)',
+        '',
+        '### 中文',
+        '',
+        '图标变更：',
+        '- 无',
+        '',
+      ].join('\n'),
+    );
   });
 });
 
