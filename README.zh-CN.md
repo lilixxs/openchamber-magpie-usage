@@ -53,18 +53,18 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-today-openchamber.png" alt="OpenChamber Magpie Usage 面板，今天：8.47M Token、97.1% 缓存命中、1,494 次调用、约 3.24 美元、110.69 积分" width="420"></td>
+<td width="50%"><img src="docs/images/usage-today-openchamber.png" alt="OpenChamber Magpie Usage 面板，今天（中文界面）：12.81M Token（含缓存）、47.4% 缓存命中、1,284 次调用、约 4.18 美元、92.4 积分，含顶部设置按钮与小时趋势图" width="420"></td>
 <td width="50%"><img src="docs/images/usage-today-magpie.png" alt="magpie 桌面端用量页，今天：Token、请求、费用、缓存命中与输出速度卡片" width="420"></td>
 </tr>
 <tr>
 <td><sub><b>OpenChamber</b>，今天。</sub></td>
-<td><sub><b>magpie 桌面端</b>，今天（Token 含缓存读取；面板的切换也把缓存读取与写入计入。这张面板截图早于该切换，只显示输入 + 输出）。</sub></td>
+<td><sub><b>magpie 桌面端</b>，今天（Token 含缓存读取；面板默认开启含缓存口径，同时计入缓存读取与写入，点击 Token 标签可切换）。</sub></td>
 </tr>
 </table>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-7d-openchamber.png" alt="OpenChamber Magpie Usage 面板，7 天：43.49M Token、97.2% 缓存命中、7,579 次调用、约 55.44 美元" width="420"></td>
+<td width="50%"><img src="docs/images/usage-7d-openchamber.png" alt="OpenChamber Magpie Usage 面板，7 天（中文界面）：1.45B Token（含缓存）、94.6% 缓存命中、7,579 次调用、约 55.44 美元、412.8 积分，含顶部设置按钮与 7 天趋势图" width="420"></td>
 <td width="50%"><img src="docs/images/usage-7d-magpie.png" alt="magpie 桌面端用量页，7 天：Token、请求、费用、缓存命中与输出速度卡片" width="420"></td>
 </tr>
 <tr>
@@ -75,7 +75,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/usage-30d-openchamber.png" alt="OpenChamber Magpie Usage 面板，30 天：57.1M Token、96.7% 缓存命中、10,208 次调用、约 87.94 美元" width="420"></td>
+<td width="50%"><img src="docs/images/usage-30d-openchamber.png" alt="OpenChamber Magpie Usage 面板，30 天（中文界面）：1.8B Token（含缓存）、94% 缓存命中、10,208 次调用、约 87.94 美元、685 积分，含顶部设置按钮与 30 天趋势图" width="420"></td>
 <td width="50%"><img src="docs/images/usage-30d-magpie.png" alt="magpie 桌面端用量页，30 天：Token、请求、费用、缓存命中与输出速度卡片" width="420"></td>
 </tr>
 <tr>
