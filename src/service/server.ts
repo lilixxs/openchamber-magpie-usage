@@ -113,7 +113,7 @@ const statusFor = (kind: ServiceErrorKind): number => {
 const fail = (
   response: ServerResponse,
   kind: ServiceErrorKind,
-  extra: { status?: number; endpoint?: string; message?: string } = {},
+  extra: { status?: number; endpoint?: string; message?: string; retryAfterSeconds?: number } = {},
 ): void => {
   const body: ServiceErrorBody = {
     error: {
@@ -121,6 +121,7 @@ const fail = (
       message: extra.message ?? 'The local service answered with an unknown error.',
       ...(extra.status === undefined ? {} : { status: extra.status }),
       ...(extra.endpoint === undefined ? {} : { endpoint: extra.endpoint }),
+      ...(extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }),
     },
   };
   writeJson(response, statusFor(kind), body);
@@ -265,6 +266,7 @@ export const createService = (options: ServiceOptions): LocalService => {
       query,
       timeoutMs: upstreamTimeoutMs,
       fetchImpl,
+      now,
       ...(maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }),
     });
 
@@ -272,6 +274,7 @@ export const createService = (options: ServiceOptions): LocalService => {
     kind: failure.kind,
     message: failure.message,
     ...(failure.status === undefined ? {} : { status: failure.status }),
+    ...(failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds }),
     endpoint,
   });
 
@@ -360,6 +363,10 @@ export const createService = (options: ServiceOptions): LocalService => {
 
     // Manual refresh, inside the throttle window: answer from the last read.
     if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((refreshMinIntervalMs - (current - lastFreshAt)) / 1000),
+      );
       return {
         ok: true,
         value: {
@@ -369,6 +376,7 @@ export const createService = (options: ServiceOptions): LocalService => {
           fetchedAt: new Date(current).toISOString(),
           kept: false,
           throttled: true,
+          retryAfterSeconds,
           stale: true,
           asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
           cards: lastGoodCards,
@@ -560,16 +568,31 @@ export const createService = (options: ServiceOptions): LocalService => {
 
       // Not a regular file or not readable: the same safe issue `config.ts`
       // reports, built from this read instead of a second one.
-      const message =
-        file.kind === 'not-regular'
-          ? 'The config path is not a regular file.'
-          : `The config file could not be read (${file.code ?? 'unknown error'}).`;
+      const isNotRegular = file.kind === 'not-regular';
+      const errorCode = isNotRegular ? null : file.code;
+      const issueCode = isNotRegular
+        ? ('config.fileNotRegular' as const)
+        : errorCode
+          ? ('config.fileUnreadableCode' as const)
+          : ('config.fileUnreadable' as const);
+      const issueParams = errorCode ? { errorCode } : undefined;
+      const message = isNotRegular
+        ? 'The config path is not a regular file.'
+        : `The config file could not be read (${errorCode ?? 'unknown error'}).`;
       const report: ConfigRawReport = {
         configPath,
         present: false,
         validity: 'unreadable',
-        issue: { kind: 'unreadable', message },
-        issues: [{ field: 'document', kind: 'unreadable', message }],
+        issue: { kind: 'unreadable', code: issueCode, ...(issueParams ? { params: issueParams } : {}), message },
+        issues: [
+          {
+            field: 'document',
+            kind: 'unreadable',
+            code: issueCode,
+            ...(issueParams ? { params: issueParams } : {}),
+            message,
+          },
+        ],
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,
