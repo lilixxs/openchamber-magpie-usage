@@ -514,6 +514,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
   let hostServiceStatus: ServiceStatus | 'outside' | 'unknown' | null = null;
   let rateLimitUntil: number | null = null;
+  let quotaThrottleUntil: number | null = null;
   const DEFAULT_RATE_LIMIT_BACKOFF_SECONDS = 60;
 
   let activeFontScale = DEFAULT_FONT_SCALE;
@@ -957,6 +958,20 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     return endpoint !== '' ? t('error.withEndpoint', { message: withStatus, endpoint }) : withStatus;
   };
 
+  const formatPanelErrorMessage = (error: PanelError, now = Date.now()): string => {
+    if (error.kind !== 'upstream-rate-limited') return error.message;
+    if (error.retryAfterSeconds === undefined || error.retryAfterSeconds <= 0) return error.message;
+    const remainingMs = rateLimitUntil !== null ? rateLimitUntil - now : 0;
+    const base =
+      remainingMs > 0
+        ? t('error.service.rateLimitedRetryAfter', {
+            duration: localizedDuration(Math.ceil(remainingMs / 1000) * 1000),
+          })
+        : serviceErrorText(error.kind);
+    const endpoint = typeof error.endpoint === 'string' ? error.endpoint.trim() : '';
+    return endpoint !== '' ? t('error.withEndpoint', { message: base, endpoint }) : base;
+  };
+
   const panelErrorFromService = (error: ServiceErrorBody['error']): PanelError => {
     const retryAfterSeconds = normalizeRetryAfter(error.retryAfterSeconds);
     const endpoint =
@@ -1059,6 +1074,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (waitSeconds <= 0) return;
     const until = Date.now() + waitSeconds * 1000;
     rateLimitUntil = rateLimitUntil === null ? until : Math.max(rateLimitUntil, until);
+    syncCountdownTicker();
   };
 
   const clearRateLimitIfRecovered = (): void => {
@@ -1069,6 +1085,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     ) {
       rateLimitUntil = null;
     }
+    syncCountdownTicker();
   };
 
   const shouldOfferSettings = (error: PanelError | null, isConfigError = false): boolean => {
@@ -1084,7 +1101,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     );
   };
 
-  const syncHealthUi = (): void => {
+  const syncHealthUi = (options: { silent?: boolean; now?: number } = {}): void => {
+    const now = options.now ?? Date.now();
     const errors: PanelError[] = [];
     if (state.configError) errors.push(state.configError);
     if (state.usageError) errors.push(state.usageError);
@@ -1101,13 +1119,24 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       setText(bannerText, '');
       bannerSettingsButton.hidden = true;
     } else {
-      banner.setAttribute('role', 'alert');
-      banner.setAttribute('aria-live', 'assertive');
       const messages: string[] = [];
       for (const err of errors) {
-        if (!messages.includes(err.message)) messages.push(err.message);
+        const message = formatPanelErrorMessage(err, now);
+        if (!messages.includes(message)) messages.push(message);
       }
-      setText(bannerText, messages.join(' · '));
+      const nextBannerText = messages.join(' · ');
+      const alreadyVisible = !banner.hidden;
+      const textChanged = nextBannerText !== bannerText.textContent;
+      banner.setAttribute('role', 'alert');
+      if (options.silent && alreadyVisible) {
+        if (textChanged) {
+          banner.setAttribute('aria-live', 'off');
+          setText(bannerText, nextBannerText);
+        }
+      } else {
+        banner.setAttribute('aria-live', 'assertive');
+        setText(bannerText, nextBannerText);
+      }
       const showSettings =
         shouldOfferSettings(state.configError, true) ||
         shouldOfferSettings(state.usageError) ||
@@ -1246,8 +1275,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   };
 
   const applyQuotaFailure = (error: PanelError): void => {
+    quotaThrottleUntil = null;
     state.quotasError = error;
     recordRateLimit(error);
+    syncCountdownTicker();
     if (document.hidden) {
       pendingQuotasRender = true;
       return;
@@ -1266,14 +1297,25 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       applyQuotaFailure({ message: t('error.shape.quotas') });
       return;
     }
+    const report = value as unknown as QuotaReport;
+    const now = Date.now();
+    const retryAfter =
+      report.throttled &&
+      typeof report.retryAfterSeconds === 'number' &&
+      Number.isFinite(report.retryAfterSeconds) &&
+      report.retryAfterSeconds > 0
+        ? Math.ceil(report.retryAfterSeconds)
+        : null;
+    quotaThrottleUntil = retryAfter !== null ? now + retryAfter * 1000 : null;
     quotaError = null;
-    state.quotas = value as unknown as QuotaReport;
-    lastRefreshAt = Date.now();
+    state.quotas = report;
+    lastRefreshAt = now;
     state.quotasError = null;
-    state.quotasUpdatedAt = lastRefreshAt;
+    state.quotasUpdatedAt = now;
     clearRateLimitIfRecovered();
     renderQuotas();
     syncHealthUi();
+    syncCountdownTicker();
   };
 
   const loadQuotas = async (manual: boolean): Promise<boolean> => {
@@ -1982,10 +2024,16 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       });
       actions.append(open);
     }
-    node.append(head, el('p', 'quota-err', error.message), actions);
+    node.append(head, el('p', 'quota-err', formatPanelErrorMessage(error)), actions);
     quotaList.append(node);
     setText(quotaStamp, '—');
     updateQuotaToggleAll();
+  };
+
+  const syncQuotaErrorMessage = (now = Date.now()): void => {
+    if (state.quotas !== null || state.quotasError === null) return;
+    const errorNode = quotaList.querySelector<HTMLElement>('.quota-err');
+    if (errorNode) setText(errorNode, formatPanelErrorMessage(state.quotasError, now));
   };
 
   const cardFoot = (card: QuotaCard, now: number): string => {
@@ -2643,7 +2691,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     });
   };
 
-  const renderQuotaStamp = (report: QuotaReport): void => {
+  const renderQuotaStamp = (report: QuotaReport, now = Date.now()): void => {
     const cards = report.cards;
     const lowCount = cards.filter(
       (card) => card.error === null && isLowQuota(tightestLeftPercent(card), card, state.config?.lowQuotaThresholds),
@@ -2653,20 +2701,25 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       t(report.stale ? 'quotas.stamp.lastRead' : report.kept ? 'quotas.stamp.cached' : 'quotas.stamp.fresh'),
     ];
     if (report.throttled) {
-      const retryAfter =
+      const hasRetryAfter =
         typeof report.retryAfterSeconds === 'number' &&
         Number.isFinite(report.retryAfterSeconds) &&
-        report.retryAfterSeconds > 0
-          ? Math.ceil(report.retryAfterSeconds)
-          : null;
-      bits.push(
-        retryAfter !== null
-          ? t('quotas.stamp.throttledAfter', { seconds: retryAfter })
-          : t('quotas.stamp.throttled'),
-      );
+        report.retryAfterSeconds > 0;
+      if (hasRetryAfter) {
+        if (quotaThrottleUntil !== null) {
+          const remainingSeconds = Math.ceil((quotaThrottleUntil - now) / 1000);
+          if (remainingSeconds > 0) {
+            bits.push(t('quotas.stamp.throttledAfter', { seconds: remainingSeconds }));
+          } else {
+            quotaThrottleUntil = null;
+          }
+        }
+      } else {
+        bits.push(t('quotas.stamp.throttled'));
+      }
     }
     bits.push(t('quotas.stamp.cards', { count: cards.length }));
-    if (report.stale && report.asOf) bits.push(relativeText(report.asOf));
+    if (report.stale && report.asOf) bits.push(relativeText(report.asOf, now));
     if (lowCount > 0) bits.push(t('quotas.stamp.low', { count: lowCount }));
     if (errors > 0) bits.push(t('quotas.stamp.errors', { count: errors }));
     setText(quotaStamp, bits.join(' · '));
@@ -2719,7 +2772,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     const now = Date.now();
     const signature = quotaRenderSignature(ordered, now);
     if (signature === quotaListSignature) {
-      renderQuotaStamp(report);
+      renderQuotaStamp(report, now);
       return;
     }
     quotaListSignature = signature;
@@ -2757,7 +2810,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       target?.focus({ preventScroll: true });
     }
 
-    renderQuotaStamp(report);
+    renderQuotaStamp(report, now);
     updateQuotaToggleAll();
   };
 
@@ -2766,8 +2819,56 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   /* -------------------------------------------------------------------------- */
 
   let timer: number | undefined;
+  let countdownTimer: number | undefined;
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
   let scheduledSeconds: number | undefined;
+
+  const hasRateLimitCountdownError = (): boolean =>
+    [state.configError, state.usageError, state.quotasError].some(
+      (err) => err?.kind === 'upstream-rate-limited' && err.retryAfterSeconds !== undefined && err.retryAfterSeconds > 0,
+    );
+
+  const clearCountdownTimer = (): void => {
+    if (countdownTimer !== undefined) {
+      window.clearTimeout(countdownTimer);
+      countdownTimer = undefined;
+    }
+  };
+
+  const refreshCountdownUi = (now = Date.now(), options: { silent?: boolean } = {}): void => {
+    if (disposed || document.hidden) return;
+    const hadQuotaThrottle = quotaThrottleUntil !== null;
+    if (quotaThrottleUntil !== null && quotaThrottleUntil <= now) {
+      quotaThrottleUntil = null;
+    }
+    const hadRateLimit = rateLimitUntil !== null;
+    if (rateLimitUntil !== null && rateLimitUntil <= now) {
+      rateLimitUntil = null;
+    }
+    if (hadQuotaThrottle && state.quotas !== null) {
+      renderQuotaStamp(state.quotas, now);
+    }
+    if (hadRateLimit && hasRateLimitCountdownError()) {
+      syncHealthUi({ silent: options.silent, now });
+      syncQuotaErrorMessage(now);
+    }
+  };
+
+  const syncCountdownTicker = (): void => {
+    clearCountdownTimer();
+    if (disposed || document.hidden) return;
+    const now = Date.now();
+    const hasQuotaCountdown = quotaThrottleUntil !== null && quotaThrottleUntil > now;
+    const hasRateLimitCountdown = rateLimitUntil !== null && rateLimitUntil > now && hasRateLimitCountdownError();
+    if (!hasQuotaCountdown && !hasRateLimitCountdown) return;
+    countdownTimer = window.setTimeout(() => {
+      countdownTimer = undefined;
+      if (disposed || document.hidden) return;
+      const tickNow = Date.now();
+      refreshCountdownUi(tickNow, { silent: true });
+      syncCountdownTicker();
+    }, 1000);
+  };
 
   const schedule = (seconds: number): void => {
     if (disposed) return;
@@ -5160,6 +5261,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       state.usageError = null;
       state.quotasError = null;
       rateLimitUntil = null;
+      quotaThrottleUntil = null;
+      syncCountdownTicker();
     }
     const refreshOk = await cycle(
       needsDataRefresh ? 'save-snapshot' : 'save-config',
@@ -5471,10 +5574,13 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const onVisibilityChange = (): void => {
     if (disposed || !started) return;
     if (document.hidden) {
+      syncCountdownTicker();
       schedule(refreshSeconds);
       return;
     }
     flushPendingRenders();
+    refreshCountdownUi(Date.now(), { silent: true });
+    syncCountdownTicker();
     schedule(refreshSeconds);
     if (lastRefreshAt === null || Date.now() - lastRefreshAt > refreshSeconds * 1000) {
       void cycle('auto');
@@ -5513,6 +5619,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('keydown', onDocumentKeyDown);
       clearTooltipCloseTimer();
+      clearCountdownTimer();
+      quotaThrottleUntil = null;
+      rateLimitUntil = null;
       if (timer !== undefined) {
         window.clearInterval(timer);
         timer = undefined;
