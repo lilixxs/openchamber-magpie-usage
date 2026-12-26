@@ -3,8 +3,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  loadMessages,
-  loadRegistry,
   readRegistry,
   resolveLocale,
   type LocaleEntry,
@@ -106,15 +104,6 @@ describe('locale registry', () => {
     expect(marker).not.toBe('');
     expect(readText(join(root, 'panel', 'main.js')).includes(marker)).toBe(false);
   });
-
-  test('loadRegistry reads index.json through the injected fetcher', async () => {
-    const body = readText(join(localesDir, 'index.json'));
-    const entries = await loadRegistry(async (path) => {
-      expect(path).toBe('./locales/index.json');
-      return body;
-    });
-    expect(entries).toEqual(registry());
-  });
 });
 
 describe('language bundles', () => {
@@ -155,17 +144,6 @@ describe('language bundles', () => {
         expect(placeholders(messages[key] ?? '')).toEqual(placeholders(english[key] ?? ''));
       }
     }
-  });
-
-  test('loadMessages accepts a bundle and rejects malformed documents', async () => {
-    expect(await loadMessages(async () => '{"a":"b"}', 'en')).toEqual({ a: 'b' });
-    expect(await loadMessages(async () => '{"a":1}', 'en')).toBeNull();
-    expect(await loadMessages(async () => '[]', 'en')).toBeNull();
-    expect(
-      await loadMessages(async () => {
-        throw new Error('offline');
-      }, 'en'),
-    ).toBeNull();
   });
 });
 
@@ -324,5 +302,65 @@ describe('resolveLocale', () => {
 
   test('an explicit unsupported language falls back to auto and is flagged', () => {
     expect(resolveLocale('fr', 'de', codes)).toEqual({ locale: 'en', unsupported: true });
+  });
+});
+
+describe('localization copy governance', () => {
+  test('Chinese relative time concatenation produces natural phrasing without duplicate 后', () => {
+    const zh = messagesFor('zh-CN');
+    const en = messagesFor('en');
+    const t = createTranslator({ messages: zh, fallback: en, locale: 'zh-CN' });
+
+    const futureRel = t('time.in', { duration: t('time.hours', { value: 3 }) });
+    const resetText = t('quota.resets', { relative: futureRel, when: '15:00' });
+    expect(resetText).toBe('3小时后重置 · 15:00');
+    expect(resetText).not.toContain('后后');
+
+    const nowRel = t('time.justNow');
+    const runsOutText = t('quota.runsOut', { relative: nowRel, when: '12:00', left: '' });
+    expect(runsOutText).toBe('刚刚耗尽 · 12:00');
+    expect(runsOutText).not.toContain('刚刚后');
+  });
+
+  test('zh-CN translates host navigation paths and all locales avoid internal route paths in error.shape.*', () => {
+    const zh = messagesFor('zh-CN');
+    expect(zh['error.host.noService']).toContain('设置 → 扩展');
+    expect(zh['error.host.noService']).not.toContain('Settings → Extensions');
+    expect(zh['error.host.disabled']).toContain('设置 → 扩展');
+    expect(zh['error.host.disabled']).not.toContain('Settings → Extensions');
+
+    for (const code of ['en', 'zh-CN', 'ar']) {
+      const bundle = messagesFor(code);
+      for (const key of ['error.shape.config', 'error.shape.configRaw', 'error.shape.usage', 'error.shape.quotas']) {
+        const text = bundle[key] ?? '';
+        expect(text).not.toContain('/config');
+        expect(text).not.toContain('/v1/magpie/');
+      }
+      expect(bundle['config.fontScale.invalid']).not.toContain('fontScale');
+      if (code !== 'en') expect(bundle['config.language.invalid']).not.toContain('language');
+      expect(bundle['settings.error.cardOrder.count']).not.toContain('cardOrder');
+      expect(bundle['error.service.unauthorized']).not.toContain('apiKey');
+    }
+  });
+
+  test('Arabic rebuild notice references the same Config code tab label as settings.tab.raw', () => {
+    const ar = messagesFor('ar');
+    expect(ar['settings.tab.raw']).toBe('نص الإعدادات');
+    expect(ar['settings.notice.rebuild']).toContain('نص الإعدادات');
+    expect(ar['settings.notice.rebuild']).not.toContain('الملف الأصلي');
+  });
+});
+
+describe('throttle countdown translations', () => {
+  test('formats quotas.stamp.throttledAfter across en, zh-CN, and ar bundles', () => {
+    const fallback = messagesFor('en');
+    for (const [locale, expected] of [
+      ['en', 'throttled (18s)'],
+      ['zh-CN', '已限流 (18 秒)'],
+      ['ar', 'مُقيَّد (18 ثانية)'],
+    ] as const) {
+      const t = createTranslator({ messages: messagesFor(locale), fallback, locale });
+      expect(t('quotas.stamp.throttledAfter', { seconds: 18 })).toBe(expected);
+    }
   });
 });

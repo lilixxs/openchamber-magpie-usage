@@ -22,6 +22,7 @@ import {
   decodeQuotas,
   decodeUsage,
   isPeriod,
+  isRecord,
   normaliseBaseUrl,
   parseApiKeyEnvValue,
   parseApiKeyValue,
@@ -125,9 +126,6 @@ const fail = (
   };
   writeJson(response, statusFor(kind), body);
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 type BodyRead = { ok: true; text: string } | { ok: false };
 
@@ -365,6 +363,10 @@ export const createService = (options: ServiceOptions): LocalService => {
 
     // Manual refresh, inside the throttle window: answer from the last read.
     if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((refreshMinIntervalMs - (current - lastFreshAt)) / 1000),
+      );
       return {
         ok: true,
         value: {
@@ -374,6 +376,7 @@ export const createService = (options: ServiceOptions): LocalService => {
           fetchedAt: new Date(current).toISOString(),
           kept: false,
           throttled: true,
+          retryAfterSeconds,
           stale: true,
           asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
           cards: lastGoodCards,
@@ -565,16 +568,31 @@ export const createService = (options: ServiceOptions): LocalService => {
 
       // Not a regular file or not readable: the same safe issue `config.ts`
       // reports, built from this read instead of a second one.
-      const message =
-        file.kind === 'not-regular'
-          ? 'The config path is not a regular file.'
-          : `The config file could not be read (${file.code ?? 'unknown error'}).`;
+      const isNotRegular = file.kind === 'not-regular';
+      const errorCode = isNotRegular ? null : file.code;
+      const issueCode = isNotRegular
+        ? ('config.fileNotRegular' as const)
+        : errorCode
+          ? ('config.fileUnreadableCode' as const)
+          : ('config.fileUnreadable' as const);
+      const issueParams = errorCode ? { errorCode } : undefined;
+      const message = isNotRegular
+        ? 'The config path is not a regular file.'
+        : `The config file could not be read (${errorCode ?? 'unknown error'}).`;
       const report: ConfigRawReport = {
         configPath,
         present: false,
         validity: 'unreadable',
-        issue: { kind: 'unreadable', message },
-        issues: [{ field: 'document', kind: 'unreadable', message }],
+        issue: { kind: 'unreadable', code: issueCode, ...(issueParams ? { params: issueParams } : {}), message },
+        issues: [
+          {
+            field: 'document',
+            kind: 'unreadable',
+            code: issueCode,
+            ...(issueParams ? { params: issueParams } : {}),
+            message,
+          },
+        ],
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,

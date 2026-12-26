@@ -26,8 +26,6 @@ export const CONFIG_DIR_NAME = 'openchamber-magpie-usage';
  * `docs/config-migration.md`.
  */
 export const CONFIG_FILE_NAME = 'config.jsonc';
-/** Shown in the README and in error text; the service reports the absolute path. */
-export const CONFIG_RELATIVE_PATH = `~/.config/${CONFIG_DIR_NAME}/${CONFIG_FILE_NAME}`;
 
 /** Periods the panel offers. The gateway also accepts `all` and date ranges; we do not. */
 export const PERIODS = ['today', '7d', '30d'] as const;
@@ -93,11 +91,61 @@ export type ConnectionTestReport = {
   message: string;
 };
 
+/** Stable structured error codes for config parsing, validation, and file reads. */
+export type ConfigErrorCode =
+  | 'config.syntax'
+  | 'config.duplicateKey'
+  | 'config.notObject'
+  | 'config.fileNotRegular'
+  | 'config.fileUnreadable'
+  | 'config.fileUnreadableCode'
+  | 'config.baseUrl.notString'
+  | 'config.baseUrl.empty'
+  | 'config.baseUrl.notAbsolute'
+  | 'config.baseUrl.invalidProtocol'
+  | 'config.baseUrl.hasCredentials'
+  | 'config.baseUrl.hasQueryOrFragment'
+  | 'config.baseUrl.noHost'
+  | 'config.baseUrl.httpsRequired'
+  | 'config.apiKey.notString'
+  | 'config.apiKey.empty'
+  | 'config.apiKey.tooLong'
+  | 'config.apiKey.invalidChars'
+  | 'config.apiKeyEnv.notString'
+  | 'config.apiKeyEnv.empty'
+  | 'config.apiKeyEnv.tooLong'
+  | 'config.apiKeyEnv.invalidName'
+  | 'config.refreshSeconds.notInteger'
+  | 'config.refreshSeconds.outOfRange'
+  | 'config.fontScale.outOfRange'
+  | 'config.language.invalid'
+  | 'config.cardOrder.notArray'
+  | 'config.cardOrder.tooMany'
+  | 'config.cardOrder.invalidEntry'
+  | 'config.cardOrder.droppedEntries'
+  | 'config.providerIcons.notObject'
+  | 'config.providerIcons.tooMany'
+  | 'config.providerIcons.keyNotString'
+  | 'config.providerIcons.invalidKey'
+  | 'config.providerIcons.invalidValue'
+  | 'config.lowQuotaThresholds.notObject'
+  | 'config.lowQuotaThresholds.tooMany'
+  | 'config.lowQuotaThresholds.keyNotString'
+  | 'config.lowQuotaThresholds.invalidKey'
+  | 'config.lowQuotaThresholds.invalidValue';
+
+/** Safe interpolation parameters for localized config errors. Never carries secrets. */
+export type ConfigErrorParams = Record<string, string | number>;
+
 /** One safe, displayable problem. Never carries the key or the file text. */
 export type ConfigFieldIssue = {
   field: ConfigField;
   kind: ConfigIssueKind;
   message: string;
+  code?: ConfigErrorCode;
+  params?: ConfigErrorParams;
+  line?: number;
+  column?: number;
 };
 
 /** Ceilings for `cardOrder`, so a runaway list cannot bloat the config file. */
@@ -124,6 +172,10 @@ export type ConfigIssue = {
   kind: ConfigIssueKind;
   /** Safe to show: never contains the API key. */
   message: string;
+  code?: ConfigErrorCode;
+  params?: ConfigErrorParams;
+  line?: number;
+  column?: number;
 };
 
 /** `auto` follows the host locale; any other value is matched against the locale registry. */
@@ -281,7 +333,9 @@ const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 export const isLoopbackHostname = (hostname: string): boolean =>
   hostname === 'localhost' || hostname === '::1' || hostname === '[::1]' || LOOPBACK_V4.test(hostname);
 
-type BaseUrlResult = { ok: true; baseUrl: string; host: string; loopback: boolean } | { ok: false; message: string };
+type BaseUrlResult =
+  | { ok: true; baseUrl: string; host: string; loopback: boolean }
+  | { ok: false; message: string; code: ConfigErrorCode; params?: ConfigErrorParams };
 
 /**
  * Normalises a configured endpoint.
@@ -292,51 +346,85 @@ type BaseUrlResult = { ok: true; baseUrl: string; host: string; loopback: boolea
  */
 export const normaliseBaseUrl = (raw: string): BaseUrlResult => {
   const text = raw.trim();
-  if (text === '') return { ok: false, message: 'baseUrl is empty.' };
+  if (text === '') return { ok: false, code: 'config.baseUrl.empty', message: 'baseUrl is empty.' };
 
   let url: URL;
   try {
     url = new URL(text);
   } catch {
-    return { ok: false, message: 'baseUrl is not an absolute URL.' };
+    return { ok: false, code: 'config.baseUrl.notAbsolute', message: 'baseUrl is not an absolute URL.' };
   }
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    return { ok: false, message: 'baseUrl must use http or https.' };
+    return { ok: false, code: 'config.baseUrl.invalidProtocol', message: 'baseUrl must use http or https.' };
   }
   if (url.username !== '' || url.password !== '') {
-    return { ok: false, message: 'baseUrl must not carry credentials; put the key in apiKey.' };
+    return {
+      ok: false,
+      code: 'config.baseUrl.hasCredentials',
+      message: 'baseUrl must not carry credentials; put the key in apiKey.',
+    };
   }
   if (url.search !== '' || url.hash !== '') {
-    return { ok: false, message: 'baseUrl must not carry a query or a fragment.' };
+    return {
+      ok: false,
+      code: 'config.baseUrl.hasQueryOrFragment',
+      message: 'baseUrl must not carry a query or a fragment.',
+    };
   }
-  if (url.hostname === '') return { ok: false, message: 'baseUrl has no host.' };
+  if (url.hostname === '') return { ok: false, code: 'config.baseUrl.noHost', message: 'baseUrl has no host.' };
 
   const loopback = isLoopbackHostname(url.hostname);
   if (url.protocol === 'http:' && !loopback) {
-    return { ok: false, message: 'A non-loopback baseUrl must use https.' };
+    return { ok: false, code: 'config.baseUrl.httpsRequired', message: 'A non-loopback baseUrl must use https.' };
   }
 
   const path = url.pathname.replace(/\/+$/, '');
   return { ok: true, baseUrl: `${url.origin}${path}`, host: url.host, loopback };
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+};
 
 const isControlOrSpace = /[\s\u0000-\u001f\u007f]/;
 
-export type FieldParse<T> = { ok: true; value: T } | { ok: false; message: string };
+export type FieldParse<T> =
+  | { ok: true; value: T }
+  | { ok: false; message: string; code: ConfigErrorCode; params?: ConfigErrorParams };
 
 /** Validates `apiKey` without ever echoing its value. */
 export const parseApiKeyValue = (raw: unknown): FieldParse<string | null> => {
   if (raw === undefined || raw === null) return { ok: true, value: null };
-  if (typeof raw !== 'string') return { ok: false, message: 'apiKey must be a string.' };
+  if (typeof raw !== 'string') {
+    return { ok: false, code: 'config.apiKey.notString', message: 'apiKey must be a string.' };
+  }
   const key = raw.trim();
-  if (key === '') return { ok: false, message: 'apiKey is empty; remove the field instead.' };
-  if (key.length > 4096) return { ok: false, message: 'apiKey is longer than 4096 characters.' };
+  if (key === '') {
+    return { ok: false, code: 'config.apiKey.empty', message: 'apiKey is empty; remove the field instead.' };
+  }
+  if (key.length > 4096) {
+    return {
+      ok: false,
+      code: 'config.apiKey.tooLong',
+      params: { max: 4096 },
+      message: 'apiKey is longer than 4096 characters.',
+    };
+  }
   if (isControlOrSpace.test(key)) {
-    return { ok: false, message: 'apiKey must not contain whitespace or control characters.' };
+    return {
+      ok: false,
+      code: 'config.apiKey.invalidChars',
+      message: 'apiKey must not contain whitespace or control characters.',
+    };
   }
   return { ok: true, value: key };
 };
@@ -347,15 +435,29 @@ const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Validates `apiKeyEnv` as a safe environment variable identifier, or `null`. */
 export const parseApiKeyEnvValue = (raw: unknown): FieldParse<string | null> => {
   if (raw === undefined || raw === null) return { ok: true, value: null };
-  if (typeof raw !== 'string') return { ok: false, message: 'apiKeyEnv must be a string.' };
+  if (typeof raw !== 'string') {
+    return { ok: false, code: 'config.apiKeyEnv.notString', message: 'apiKeyEnv must be a string.' };
+  }
   const name = raw.trim();
-  if (name === '') return { ok: false, message: 'apiKeyEnv is empty; remove the field or set it to null instead.' };
+  if (name === '') {
+    return {
+      ok: false,
+      code: 'config.apiKeyEnv.empty',
+      message: 'apiKeyEnv is empty; remove the field or set it to null instead.',
+    };
+  }
   if (name.length > MAX_API_KEY_ENV_LENGTH) {
-    return { ok: false, message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.` };
+    return {
+      ok: false,
+      code: 'config.apiKeyEnv.tooLong',
+      params: { max: MAX_API_KEY_ENV_LENGTH },
+      message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.`,
+    };
   }
   if (!ENV_VAR_NAME.test(name)) {
     return {
       ok: false,
+      code: 'config.apiKeyEnv.invalidName',
       message: 'apiKeyEnv must be a valid environment variable name (letters, digits, and underscores, not starting with a digit).',
     };
   }
@@ -382,7 +484,7 @@ export const resolveEffectiveApiKey = (
 ): ResolvedApiKey => {
   const envName = config.apiKeyEnv ?? null;
   if (envName !== null) {
-    const raw = Object.prototype.hasOwnProperty.call(env, envName) ? env[envName] : undefined;
+    const raw = Object.hasOwn(env, envName) ? env[envName] : undefined;
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
     const parsedEnv = trimmed !== '' ? parseApiKeyValue(trimmed) : null;
     if (parsedEnv?.ok && parsedEnv.value !== null) {
@@ -401,11 +503,13 @@ export const resolveEffectiveApiKey = (
 
 export const parseRefreshSecondsValue = (raw: unknown): FieldParse<number> => {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw)) {
-    return { ok: false, message: 'refreshSeconds must be an integer.' };
+    return { ok: false, code: 'config.refreshSeconds.notInteger', message: 'refreshSeconds must be an integer.' };
   }
   if (raw < MIN_REFRESH_SECONDS || raw > MAX_REFRESH_SECONDS) {
     return {
       ok: false,
+      code: 'config.refreshSeconds.outOfRange',
+      params: { min: MIN_REFRESH_SECONDS, max: MAX_REFRESH_SECONDS },
       message: `refreshSeconds must be between ${MIN_REFRESH_SECONDS} and ${MAX_REFRESH_SECONDS}.`,
     };
   }
@@ -420,16 +524,101 @@ export const parseFontScaleValue = (raw: unknown): FieldParse<number> => {
     raw < MIN_FONT_SCALE ||
     raw > MAX_FONT_SCALE
   ) {
-    return { ok: false, message: `fontScale must be an integer from ${MIN_FONT_SCALE} to ${MAX_FONT_SCALE}.` };
+    return {
+      ok: false,
+      code: 'config.fontScale.outOfRange',
+      params: { min: MIN_FONT_SCALE, max: MAX_FONT_SCALE },
+      message: `fontScale must be an integer from ${MIN_FONT_SCALE} to ${MAX_FONT_SCALE}.`,
+    };
   }
   return { ok: true, value: raw };
 };
 
 export const parseLanguageValue = (raw: unknown): FieldParse<string> => {
   if (typeof raw !== 'string' || raw === '') {
-    return { ok: false, message: 'language must be a non-empty string.' };
+    return { ok: false, code: 'config.language.invalid', message: 'language must be a non-empty string.' };
   }
   return { ok: true, value: raw };
+};
+
+type ConfigMapSpec<T> = {
+  field: 'providerIcons' | 'lowQuotaThresholds';
+  maxEntries: number;
+  maxKeyLength: number;
+  parseValue: (raw: unknown) => T | undefined;
+  valueError: string;
+  valueErrorParams: ConfigErrorParams;
+};
+
+/**
+ * Reads a config mapping leniently. Only a plain object is considered; anything
+ * else yields `{}`. Own enumerable string keys of `1..maxKeyLength` characters
+ * and values accepted by `spec.parseValue` are kept, up to `spec.maxEntries`
+ * entries. Bad entries are dropped silently.
+ *
+ * Every name is kept as an own data property through `defineProperty`, so
+ * `__proto__`, `constructor`, and `prototype` stay ordinary mappings instead
+ * of reaching through the prototype chain.
+ */
+const parseConfigMap = <T>(value: unknown, spec: ConfigMapSpec<T>): Record<string, T> => {
+  const result: Record<string, T> = {};
+  if (!isRecord(value)) return result;
+
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    if (count >= spec.maxEntries) break;
+    if (key === '' || key.length > spec.maxKeyLength) continue;
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    const parsed = spec.parseValue(value[key]);
+    if (parsed === undefined) continue;
+    setOwn(result, key, parsed);
+    count += 1;
+  }
+
+  return result;
+};
+
+/**
+ * Strict validation for a config mapping in form-mode saves. Rebuilds the
+ * mapping on a fresh `{}` with `defineProperty` so prototype key names stay
+ * ordinary own properties.
+ */
+const validateConfigMap = <T>(raw: unknown, spec: ConfigMapSpec<T>): FieldParse<Record<string, T>> => {
+  const result: Record<string, T> = {};
+  if (raw === undefined) return { ok: true, value: result };
+  if (!isRecord(raw)) {
+    return { ok: false, code: `config.${spec.field}.notObject`, message: `${spec.field} must be a JSON object.` };
+  }
+  const names = Object.keys(raw);
+  if (names.length > spec.maxEntries) {
+    return {
+      ok: false,
+      code: `config.${spec.field}.tooMany`,
+      params: { max: spec.maxEntries },
+      message: `${spec.field} must have at most ${spec.maxEntries} entries.`,
+    };
+  }
+  for (const name of names) {
+    if (name.length === 0 || name.length > spec.maxKeyLength) {
+      return {
+        ok: false,
+        code: `config.${spec.field}.invalidKey`,
+        params: { max: spec.maxKeyLength },
+        message: `${spec.field} keys must be non-empty strings of at most ${spec.maxKeyLength} characters.`,
+      };
+    }
+    const parsed = spec.parseValue(raw[name]);
+    if (parsed === undefined) {
+      return {
+        ok: false,
+        code: `config.${spec.field}.invalidValue`,
+        params: spec.valueErrorParams,
+        message: spec.valueError,
+      };
+    }
+    setOwn(result, name, parsed);
+  }
+  return { ok: true, value: result };
 };
 
 /**
@@ -444,6 +633,16 @@ export const MAX_PROVIDER_ICON_LENGTH = 80;
 /** The template's own default: only the `~keys` bucket is overridden. */
 export const DEFAULT_PROVIDER_ICONS: Readonly<Record<string, string>> = Object.freeze({ '~keys': 'magpie' });
 
+const PROVIDER_ICONS_SPEC: ConfigMapSpec<string> = {
+  field: 'providerIcons',
+  maxEntries: MAX_PROVIDER_ICONS,
+  maxKeyLength: MAX_PROVIDER_ICON_LENGTH,
+  parseValue: (raw) =>
+    typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_PROVIDER_ICON_LENGTH ? raw : undefined,
+  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+  valueErrorParams: { max: MAX_PROVIDER_ICON_LENGTH },
+};
+
 /**
  * Reads `providerIcons` leniently. Only a root-level object is considered;
  * anything else yields `{}`. Own enumerable string keys only, non-empty keys
@@ -456,42 +655,39 @@ export const DEFAULT_PROVIDER_ICONS: Readonly<Record<string, string>> = Object.f
  * of reaching through the prototype chain. The result is a plain `{}`, so it
  * serialises and compares like any other mapping.
  */
-export const parseProviderIcons = (value: unknown): Record<string, string> => {
-  const icons: Record<string, string> = {};
-  if (!isRecord(value)) return icons;
-
-  let count = 0;
-  for (const key of Object.keys(value)) {
-    if (count >= MAX_PROVIDER_ICONS) break;
-    if (key === '' || key.length > MAX_PROVIDER_ICON_LENGTH) continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-    const raw = value[key];
-    if (typeof raw !== 'string' || raw === '' || raw.length > MAX_PROVIDER_ICON_LENGTH) continue;
-    Object.defineProperty(icons, key, {
-      value: raw,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-    count += 1;
-  }
-
-  return icons;
-};
+export const parseProviderIcons = (value: unknown): Record<string, string> =>
+  parseConfigMap(value, PROVIDER_ICONS_SPEC);
 
 /**
  * Per-provider low-quota warning thresholds: remaining quota percentage at or
  * below which a window bar is marked low (`data-low="true"`). Providers without
- * an explicit override fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` (0.5%).
+ * an explicit override fall back to `DEFAULT_LOW_QUOTA_THRESHOLD` (10%).
  */
-export const DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+export const DEFAULT_LOW_QUOTA_THRESHOLD = 10;
 export const MIN_LOW_QUOTA_THRESHOLD = 0;
 export const MAX_LOW_QUOTA_THRESHOLD = 100;
 export const MAX_LOW_QUOTA_THRESHOLDS = 200;
 export const MAX_LOW_QUOTA_PROVIDER_LENGTH = 80;
 
-/** The template's own default: no per-provider overrides (all providers use 0.5%). */
+/** The template's own default: no per-provider overrides (all providers use 10%). */
 export const DEFAULT_LOW_QUOTA_THRESHOLDS: Readonly<Record<string, number>> = Object.freeze({});
+
+const LOW_QUOTA_THRESHOLDS_SPEC: ConfigMapSpec<number> = {
+  field: 'lowQuotaThresholds',
+  maxEntries: MAX_LOW_QUOTA_THRESHOLDS,
+  maxKeyLength: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+  parseValue: (raw) =>
+    typeof raw === 'number' &&
+    Number.isFinite(raw) &&
+    raw >= MIN_LOW_QUOTA_THRESHOLD &&
+    raw <= MAX_LOW_QUOTA_THRESHOLD
+      ? raw === 0
+        ? 0
+        : raw
+      : undefined,
+  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
+  valueErrorParams: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD },
+};
 
 /**
  * Reads `lowQuotaThresholds` leniently. Only a root-level object is considered;
@@ -504,40 +700,15 @@ export const DEFAULT_LOW_QUOTA_THRESHOLDS: Readonly<Record<string, number>> = Ob
  * `__proto__`, `constructor`, and `prototype` stay ordinary mappings instead
  * of reaching through the prototype chain.
  */
-export const parseLowQuotaThresholds = (value: unknown): Record<string, number> => {
-  const thresholds: Record<string, number> = {};
-  if (!isRecord(value)) return thresholds;
-
-  let count = 0;
-  for (const key of Object.keys(value)) {
-    if (count >= MAX_LOW_QUOTA_THRESHOLDS) break;
-    if (key === '' || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-    const raw = value[key];
-    if (
-      typeof raw !== 'number' ||
-      !Number.isFinite(raw) ||
-      raw < MIN_LOW_QUOTA_THRESHOLD ||
-      raw > MAX_LOW_QUOTA_THRESHOLD
-    ) {
-      continue;
-    }
-    Object.defineProperty(thresholds, key, {
-      value: raw === 0 ? 0 : raw,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-    count += 1;
-  }
-
-  return thresholds;
-};
+export const parseLowQuotaThresholds = (value: unknown): Record<string, number> =>
+  parseConfigMap(value, LOW_QUOTA_THRESHOLDS_SPEC);
 
 export type CardOrderParse = {
   order: string[];
   invalid: boolean;
   message: string | null;
+  code?: ConfigErrorCode;
+  params?: ConfigErrorParams;
 };
 
 /**
@@ -549,7 +720,12 @@ export type CardOrderParse = {
 export const parseCardOrderDetailed = (value: unknown): CardOrderParse => {
   if (value === undefined) return { order: [], invalid: false, message: null };
   if (!Array.isArray(value)) {
-    return { order: [], invalid: true, message: 'cardOrder must be an array of strings.' };
+    return {
+      order: [],
+      invalid: true,
+      code: 'config.cardOrder.notArray',
+      message: 'cardOrder must be an array of strings.',
+    };
   }
 
   const order: string[] = [];
@@ -569,6 +745,12 @@ export const parseCardOrderDetailed = (value: unknown): CardOrderParse => {
   return {
     order,
     invalid,
+    ...(invalid
+      ? {
+          code: 'config.cardOrder.droppedEntries' as const,
+          params: { max: MAX_CARD_ORDER_KEY },
+        }
+      : {}),
     message: invalid
       ? `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters; bad entries were dropped.`
       : null,
@@ -588,40 +770,85 @@ export const parseCardOrder = (value: unknown): string[] => parseCardOrderDetail
  */
 export const validateConfigSettingsValues = (
   raw: unknown,
-): { ok: true; value: ConfigSettingsValues } | { ok: false; message: string } => {
-  if (!isRecord(raw)) return { ok: false, message: 'The settings must be a JSON object.' };
+):
+  | { ok: true; value: ConfigSettingsValues }
+  | { ok: false; message: string; code: ConfigErrorCode; params?: ConfigErrorParams } => {
+  if (!isRecord(raw)) {
+    return { ok: false, code: 'config.notObject', message: 'The settings must be a JSON object.' };
+  }
 
-  if (typeof raw.baseUrl !== 'string') return { ok: false, message: 'baseUrl must be a string.' };
+  if (typeof raw.baseUrl !== 'string') {
+    return { ok: false, code: 'config.baseUrl.notString', message: 'baseUrl must be a string.' };
+  }
   const baseUrl = normaliseBaseUrl(raw.baseUrl);
-  if (!baseUrl.ok) return { ok: false, message: baseUrl.message };
+  if (!baseUrl.ok) {
+    return { ok: false, code: baseUrl.code, ...(baseUrl.params ? { params: baseUrl.params } : {}), message: baseUrl.message };
+  }
 
   const apiKey = parseApiKeyValue(raw.apiKey);
-  if (!apiKey.ok) return { ok: false, message: apiKey.message };
+  if (!apiKey.ok) {
+    return { ok: false, code: apiKey.code, ...(apiKey.params ? { params: apiKey.params } : {}), message: apiKey.message };
+  }
 
   const apiKeyEnv = parseApiKeyEnvValue(raw.apiKeyEnv);
-  if (!apiKeyEnv.ok) return { ok: false, message: apiKeyEnv.message };
+  if (!apiKeyEnv.ok) {
+    return {
+      ok: false,
+      code: apiKeyEnv.code,
+      ...(apiKeyEnv.params ? { params: apiKeyEnv.params } : {}),
+      message: apiKeyEnv.message,
+    };
+  }
 
   const refreshSeconds = parseRefreshSecondsValue(raw.refreshSeconds);
-  if (!refreshSeconds.ok) return { ok: false, message: refreshSeconds.message };
+  if (!refreshSeconds.ok) {
+    return {
+      ok: false,
+      code: refreshSeconds.code,
+      ...(refreshSeconds.params ? { params: refreshSeconds.params } : {}),
+      message: refreshSeconds.message,
+    };
+  }
 
   const fontScale = parseFontScaleValue(raw.fontScale);
-  if (!fontScale.ok) return { ok: false, message: fontScale.message };
+  if (!fontScale.ok) {
+    return {
+      ok: false,
+      code: fontScale.code,
+      ...(fontScale.params ? { params: fontScale.params } : {}),
+      message: fontScale.message,
+    };
+  }
 
   const language = parseLanguageValue(raw.language);
-  if (!language.ok) return { ok: false, message: language.message };
+  if (!language.ok) {
+    return {
+      ok: false,
+      code: language.code,
+      ...(language.params ? { params: language.params } : {}),
+      message: language.message,
+    };
+  }
 
   let cardOrder: string[] = [];
   if (raw.cardOrder !== undefined) {
     if (!Array.isArray(raw.cardOrder)) {
-      return { ok: false, message: 'cardOrder must be an array of strings.' };
+      return { ok: false, code: 'config.cardOrder.notArray', message: 'cardOrder must be an array of strings.' };
     }
     if (raw.cardOrder.length > MAX_CARD_ORDER) {
-      return { ok: false, message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.` };
+      return {
+        ok: false,
+        code: 'config.cardOrder.tooMany',
+        params: { max: MAX_CARD_ORDER },
+        message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.`,
+      };
     }
     for (const entry of raw.cardOrder) {
       if (typeof entry !== 'string' || entry.length === 0 || entry.length > MAX_CARD_ORDER_KEY) {
         return {
           ok: false,
+          code: 'config.cardOrder.invalidEntry',
+          params: { max: MAX_CARD_ORDER_KEY },
           message: `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters.`,
         };
       }
@@ -629,76 +856,24 @@ export const validateConfigSettingsValues = (
     }
   }
 
-  const providerIcons: Record<string, string> = {};
-  if (raw.providerIcons !== undefined) {
-    if (!isRecord(raw.providerIcons)) {
-      return { ok: false, message: 'providerIcons must be a JSON object.' };
-    }
-    const names = Object.keys(raw.providerIcons);
-    if (names.length > MAX_PROVIDER_ICONS) {
-      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
-    }
-    for (const name of names) {
-      if (name.length === 0 || name.length > MAX_PROVIDER_ICON_LENGTH) {
-        return {
-          ok: false,
-          message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
-        };
-      }
-      const value = raw.providerIcons[name];
-      if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PROVIDER_ICON_LENGTH) {
-        return {
-          ok: false,
-          message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
-        };
-      }
-      Object.defineProperty(providerIcons, name, {
-        value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
+  const providerIcons = validateConfigMap(raw.providerIcons, PROVIDER_ICONS_SPEC);
+  if (!providerIcons.ok) {
+    return {
+      ok: false,
+      code: providerIcons.code,
+      ...(providerIcons.params ? { params: providerIcons.params } : {}),
+      message: providerIcons.message,
+    };
   }
 
-  const lowQuotaThresholds: Record<string, number> = {};
-  if (raw.lowQuotaThresholds !== undefined) {
-    if (!isRecord(raw.lowQuotaThresholds)) {
-      return { ok: false, message: 'lowQuotaThresholds must be a JSON object.' };
-    }
-    const names = Object.keys(raw.lowQuotaThresholds);
-    if (names.length > MAX_LOW_QUOTA_THRESHOLDS) {
-      return {
-        ok: false,
-        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`,
-      };
-    }
-    for (const name of names) {
-      if (name.length === 0 || name.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
-        return {
-          ok: false,
-          message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`,
-        };
-      }
-      const value = raw.lowQuotaThresholds[name];
-      if (
-        typeof value !== 'number' ||
-        !Number.isFinite(value) ||
-        value < MIN_LOW_QUOTA_THRESHOLD ||
-        value > MAX_LOW_QUOTA_THRESHOLD
-      ) {
-        return {
-          ok: false,
-          message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
-        };
-      }
-      Object.defineProperty(lowQuotaThresholds, name, {
-        value: value === 0 ? 0 : value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
+  const lowQuotaThresholds = validateConfigMap(raw.lowQuotaThresholds, LOW_QUOTA_THRESHOLDS_SPEC);
+  if (!lowQuotaThresholds.ok) {
+    return {
+      ok: false,
+      code: lowQuotaThresholds.code,
+      ...(lowQuotaThresholds.params ? { params: lowQuotaThresholds.params } : {}),
+      message: lowQuotaThresholds.message,
+    };
   }
 
   return {
@@ -711,15 +886,15 @@ export const validateConfigSettingsValues = (
       fontScale: fontScale.value,
       language: language.value,
       cardOrder,
-      providerIcons,
-      lowQuotaThresholds,
+      providerIcons: providerIcons.value,
+      lowQuotaThresholds: lowQuotaThresholds.value,
     },
   };
 };
 
 export type ConfigObjectParse =
   | { ok: true; config: ServiceConfig; issues: ConfigFieldIssue[] }
-  | { ok: false; field: ConfigField; message: string };
+  | { ok: false; field: ConfigField; message: string; code: ConfigErrorCode; params?: ConfigErrorParams };
 
 /**
  * Reads the seven known keys from a root object. Fatal endpoint, key, and
@@ -741,25 +916,59 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
 
   const rawBaseUrl = own('baseUrl');
   if (rawBaseUrl !== undefined) {
-    if (typeof rawBaseUrl !== 'string') return { ok: false, field: 'baseUrl', message: 'baseUrl must be a string.' };
+    if (typeof rawBaseUrl !== 'string') {
+      return { ok: false, field: 'baseUrl', code: 'config.baseUrl.notString', message: 'baseUrl must be a string.' };
+    }
     const parsed = normaliseBaseUrl(rawBaseUrl);
-    if (!parsed.ok) return { ok: false, field: 'baseUrl', message: parsed.message };
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        field: 'baseUrl',
+        code: parsed.code,
+        ...(parsed.params ? { params: parsed.params } : {}),
+        message: parsed.message,
+      };
+    }
     baseUrl = parsed.baseUrl;
     host = parsed.host;
     loopback = parsed.loopback;
   }
 
   const apiKeyResult = parseApiKeyValue(own('apiKey'));
-  if (!apiKeyResult.ok) return { ok: false, field: 'apiKey', message: apiKeyResult.message };
+  if (!apiKeyResult.ok) {
+    return {
+      ok: false,
+      field: 'apiKey',
+      code: apiKeyResult.code,
+      ...(apiKeyResult.params ? { params: apiKeyResult.params } : {}),
+      message: apiKeyResult.message,
+    };
+  }
 
   const apiKeyEnvResult = parseApiKeyEnvValue(own('apiKeyEnv'));
-  if (!apiKeyEnvResult.ok) return { ok: false, field: 'apiKeyEnv', message: apiKeyEnvResult.message };
+  if (!apiKeyEnvResult.ok) {
+    return {
+      ok: false,
+      field: 'apiKeyEnv',
+      code: apiKeyEnvResult.code,
+      ...(apiKeyEnvResult.params ? { params: apiKeyEnvResult.params } : {}),
+      message: apiKeyEnvResult.message,
+    };
+  }
 
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
   const rawRefreshSeconds = own('refreshSeconds');
   if (rawRefreshSeconds !== undefined) {
     const parsed = parseRefreshSecondsValue(rawRefreshSeconds);
-    if (!parsed.ok) return { ok: false, field: 'refreshSeconds', message: parsed.message };
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        field: 'refreshSeconds',
+        code: parsed.code,
+        ...(parsed.params ? { params: parsed.params } : {}),
+        message: parsed.message,
+      };
+    }
     refreshSeconds = parsed.value;
   }
 
@@ -775,7 +984,13 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
       fontScale = parsed.value;
     } else {
       fontScaleInvalid = true;
-      issues.push({ field: 'fontScale', kind: 'invalid', message: parsed.message });
+      issues.push({
+        field: 'fontScale',
+        kind: 'invalid',
+        code: parsed.code,
+        ...(parsed.params ? { params: parsed.params } : {}),
+        message: parsed.message,
+      });
     }
   }
 
@@ -790,13 +1005,25 @@ export const parseConfigObject = (value: Record<string, unknown>): ConfigObjectP
     if (parsed.ok) language = parsed.value;
     else {
       languageInvalid = true;
-      issues.push({ field: 'language', kind: 'invalid', message: parsed.message });
+      issues.push({
+        field: 'language',
+        kind: 'invalid',
+        code: parsed.code,
+        ...(parsed.params ? { params: parsed.params } : {}),
+        message: parsed.message,
+      });
     }
   }
 
   const cardOrder = parseCardOrderDetailed(own('cardOrder'));
   if (cardOrder.invalid) {
-    issues.push({ field: 'cardOrder', kind: 'invalid', message: cardOrder.message ?? 'cardOrder is invalid.' });
+    issues.push({
+      field: 'cardOrder',
+      kind: 'invalid',
+      ...(cardOrder.code ? { code: cardOrder.code } : {}),
+      ...(cardOrder.params ? { params: cardOrder.params } : {}),
+      message: cardOrder.message ?? 'cardOrder is invalid.',
+    });
   }
 
   // Cosmetic and panel-filtered: bad entries are dropped, unknown icon names
@@ -992,6 +1219,8 @@ export type QuotaReport = {
   kept: boolean;
   /** True when a manual refresh was served from the throttle window. */
   throttled: boolean;
+  /** Remaining throttle cooldown in seconds when `throttled` is true. */
+  retryAfterSeconds?: number;
   /**
    * True when the cards are an earlier snapshot: the gateway's `kept=1` cache
    * was empty, or the manual refresh was throttled.

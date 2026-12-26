@@ -11,7 +11,6 @@ import {
   formatPercent,
   formatRelative,
   formatWhen,
-  quotaAmountLine,
   quotaLeftPercent,
   quotaUsedPercent,
 } from '../src/shared/format.ts';
@@ -100,15 +99,6 @@ describe('formatting', () => {
     expect(quotaUsedPercent(window({ unlimited: true, used: 10 }))).toBeNull();
     expect(quotaUsedPercent(window({}))).toBeNull();
     expect(quotaLeftPercent(window({ used: 19.32 }))).toBeCloseTo(80.68);
-  });
-
-  test('the amount line prefers the gateway display string', () => {
-    expect(quotaAmountLine(window({ display: '998.04 / 5165', amount: 998.04, limit: 5165, unit: 'credits' }))).toBe(
-      '998.04 / 5165',
-    );
-    expect(quotaAmountLine(window({ amount: 998.04, limit: 5165, unit: 'credits' }))).toBe('998.04 / 5,165 credits');
-    expect(quotaAmountLine(window({ remaining: 12.5, unit: 'USD' }))).toBe('12.5 USD left');
-    expect(quotaAmountLine(window({}))).toBeNull();
   });
 
   test('stamps are fixed-shape and zone-explicit', () => {

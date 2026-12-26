@@ -24,6 +24,7 @@ import {
   PANEL_GENERATED,
   SHARED_GENERATED,
   runIconSync,
+  setOwn,
   type SyncOptions,
   type SyncResult,
   type SyncStatus,
@@ -145,15 +146,6 @@ const skipSpace = (text: string, from: number, to: number): number => {
   let i = from;
   while (i < to && /\s/.test(text[i]!)) i += 1;
   return i;
-};
-
-const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
-  Object.defineProperty(record, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
 };
 
 const readPairs = (text: string, from: number, to: number): [string, string][] => {
@@ -559,7 +551,6 @@ export type ReleaseResult = {
   changed: boolean;
   status: SyncStatus;
   version?: string;
-  previousVersion?: string;
   tag?: string;
   sha?: string;
   diff?: GeneratedIconsDiff;
@@ -691,7 +682,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
       changed: false,
       status: 'failed',
       dryRun,
-      previousVersion,
       reason: `release failed: ${(error as Error).message}`,
       warnings: [],
     };
@@ -713,7 +703,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
       changed: false,
       status: errors.length > 0 ? 'failed' : (extra.status ?? 'failed'),
       dryRun,
-      previousVersion,
       sha: extra.sha,
       diff: extra.diff,
       reason: fullReason,
@@ -740,9 +729,18 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
     return failRestoring(`release failed: ${(error as Error).message}`);
   }
 
-  if (syncResult.status === 'failed' || syncResult.status === 'locked') {
+  for (const warning of syncResult.warnings ?? []) {
+    if (!warnings.includes(warning)) warnings.push(warning);
+  }
+
+  if (
+    syncResult.status === 'failed' ||
+    syncResult.status === 'locked' ||
+    syncResult.status === 'fallback'
+  ) {
     const res = await failRestoring(syncResult.reason ?? `sync ${syncResult.status}`, {
       status: syncResult.status,
+      sha: syncResult.sha,
     });
     log(`sync ${syncResult.status}; worktree restored`);
     return res;
@@ -765,7 +763,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
           changed: false,
           status: 'failed',
           dryRun,
-          previousVersion,
           version: previousVersion,
           sha,
           diff,
@@ -786,7 +783,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
         changed: false,
         status: syncResult.status,
         dryRun,
-        previousVersion,
         version: previousVersion,
         sha,
         diff,
@@ -809,7 +805,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
           changed: false,
           status: 'failed',
           dryRun,
-          previousVersion,
           sha,
           diff,
           reason: `dry run rollback failed: ${errors.join('; ')}`,
@@ -830,7 +825,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
         changed: true,
         status: syncResult.status,
         dryRun,
-        previousVersion,
         version: nextVersion,
         tag,
         sha,
@@ -873,7 +867,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
       changed: true,
       status: 'updated',
       dryRun,
-      previousVersion,
       version: nextVersion,
       tag,
       sha,
@@ -962,17 +955,19 @@ const parseArgs = (argv: readonly string[]): { args: ParsedArgs } | { error: str
   return { args };
 };
 
-const main = async (): Promise<void> => {
-  const parsed = parseArgs(process.argv.slice(2));
+export const runReleaseCli = async (
+  argv: readonly string[],
+  overrides: Partial<ReleaseOptions> = {},
+): Promise<number> => {
+  const parsed = parseArgs(argv);
   if ('error' in parsed) {
     console.error(parsed.error);
     console.error(usage());
-    process.exitCode = 2;
-    return;
+    return 2;
   }
   if (parsed.args.help) {
     console.log(usage());
-    return;
+    return 0;
   }
   const result = await runIconRelease({
     bump: parsed.args.bump,
@@ -982,6 +977,7 @@ const main = async (): Promise<void> => {
     githubOutputPath: parsed.args.githubOutputPath,
     notesPath: parsed.args.notesPath,
     onLog: (message) => console.log(`[icons] ${message}`),
+    ...overrides,
   });
   if (result.warnings.length > 0) console.warn(`[icons] ${result.warnings.join('; ')}`);
   console.log(
@@ -989,7 +985,15 @@ const main = async (): Promise<void> => {
   );
   if (result.dryRun && result.notes) console.log(result.notes);
   if (result.reason) console.error(`[icons] ${result.reason}`);
-  if (result.status === 'failed' || result.status === 'locked') process.exitCode = 1;
+  if (result.status === 'failed' || result.status === 'locked' || result.status === 'fallback') {
+    return 1;
+  }
+  return 0;
+};
+
+const main = async (): Promise<void> => {
+  const exitCode = await runReleaseCli(process.argv.slice(2));
+  if (exitCode !== 0) process.exitCode = exitCode;
 };
 
 if (import.meta.main) {
