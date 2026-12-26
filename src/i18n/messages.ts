@@ -22,13 +22,31 @@ export const interpolate = (template: string, vars?: MessageVars): string => {
   });
 };
 
-const pluralCategory = (locale: string, count: number): string => {
+const PLURAL_RULES_CACHE_LIMIT = 32;
+const pluralRulesCache = new Map<string, Intl.PluralRules | null>();
+
+const pluralRules = (locale: string): Intl.PluralRules | null => {
+  if (pluralRulesCache.has(locale)) {
+    return pluralRulesCache.get(locale) ?? null;
+  }
+  let rules: Intl.PluralRules | null;
   try {
-    return new Intl.PluralRules(locale).select(count);
+    rules = new Intl.PluralRules(locale);
   } catch {
     // An unsupported tag must not break rendering; `other` is the CLDR catch-all.
-    return 'other';
+    rules = null;
   }
+  if (pluralRulesCache.size >= PLURAL_RULES_CACHE_LIMIT) {
+    const oldest = pluralRulesCache.keys().next().value;
+    if (oldest !== undefined) pluralRulesCache.delete(oldest);
+  }
+  pluralRulesCache.set(locale, rules);
+  return rules;
+};
+
+const pluralCategory = (locale: string, count: number): string => {
+  const rules = pluralRules(locale);
+  return rules ? rules.select(count) : 'other';
 };
 
 /**

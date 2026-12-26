@@ -227,6 +227,77 @@ describe('createTranslator', () => {
     });
     expect(t('items', { count: 1 })).toBe('fallback other');
   });
+
+  test('reuses cached Intl.PluralRules instances, caches invalid locale sentinel, and evicts oldest beyond limit', () => {
+    const intl = Intl as { PluralRules: typeof Intl.PluralRules };
+    const OriginalPluralRules = intl.PluralRules;
+    let constructions = 0;
+    const TrackedPluralRules = new Proxy(OriginalPluralRules, {
+      construct(target, args, newTarget) {
+        constructions += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    intl.PluralRules = TrackedPluralRules;
+
+    try {
+      // Valid locale constructs Intl.PluralRules once across repeated plural lookups.
+      const enTranslator = createTranslator({
+        messages: german,
+        fallback,
+        locale: 'en-x-cache-hit',
+      });
+      expect(enTranslator('greeting', { name: 'Ada' })).toBe('Hallo Ada');
+      expect(constructions).toBe(0);
+
+      expect(enTranslator('items', { count: 0 })).toBe('0 Elemente');
+      expect(enTranslator('items', { count: 1 })).toBe('1 Element');
+      expect(enTranslator('items', { count: 2 })).toBe('2 Elemente');
+      expect(constructions).toBe(1);
+
+      // Chinese locale reuses a single cached instance.
+      const zhTranslator = createTranslator({
+        messages: { 'items.other': '{count} 项' },
+        fallback,
+        locale: 'zh-CN-x-cache-hit',
+      });
+      expect(zhTranslator('items', { count: 1 })).toBe('1 项');
+      expect(zhTranslator('items', { count: 5 })).toBe('5 项');
+      expect(constructions).toBe(2);
+
+      // Invalid locale caches a null sentinel and only attempts construction once.
+      const invalidTranslator = createTranslator({
+        messages: { 'items.other': '{count} fallback' },
+        fallback: {},
+        locale: 'invalid locale cache sentinel',
+      });
+      expect(invalidTranslator('items', { count: 1 })).toBe('1 fallback');
+      expect(invalidTranslator('items', { count: 2 })).toBe('2 fallback');
+      expect(invalidTranslator('items', { count: 3 })).toBe('3 fallback');
+      expect(constructions).toBe(3);
+
+      // Filling beyond the 32-entry cache limit evicts the oldest entries while keeping recent ones.
+      constructions = 0;
+      const locales = Array.from({ length: 35 }, (_, index) => `en-x-evict${index}`);
+      for (const locale of locales) {
+        const t = createTranslator({ messages: german, fallback, locale });
+        expect(t('items', { count: 1 })).toBe('1 Element');
+      }
+      expect(constructions).toBe(35);
+
+      // Most recently inserted locale is still cached.
+      const latest = createTranslator({ messages: german, fallback, locale: locales[locales.length - 1] ?? 'en' });
+      expect(latest('items', { count: 2 })).toBe('2 Elemente');
+      expect(constructions).toBe(35);
+
+      // Earliest inserted locale was evicted and must be reconstructed.
+      const earliest = createTranslator({ messages: german, fallback, locale: locales[0] ?? 'en' });
+      expect(earliest('items', { count: 2 })).toBe('2 Elemente');
+      expect(constructions).toBe(36);
+    } finally {
+      intl.PluralRules = OriginalPluralRules;
+    }
+  });
 });
 
 describe('resolveLocale', () => {
