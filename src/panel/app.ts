@@ -1506,6 +1506,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (!anchor) return;
     if (clamped < index) quotaList.insertBefore(node, anchor);
     else quotaList.insertBefore(node, anchor.nextSibling);
+    node.querySelector<HTMLButtonElement>('.quo-logo')?.focus();
     state.order = domOrder();
     announce(t('quota.moved', { name, position: clamped + 1, total: nodes.length }));
     void commitOrder(state.order);
@@ -1601,6 +1602,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     // The next paint happens on drop.
     if (state.dragging) return;
 
+    const active = document.activeElement;
+    let savedFocus: { key: string; selector: '.quo-logo' | '.quo-summary' } | null = null;
+    if (active instanceof HTMLElement && quotaList.contains(active)) {
+      const focusedCard = active.closest<HTMLElement>('.quo-card[data-key]');
+      const key = focusedCard?.dataset.key ?? '';
+      if (key !== '') {
+        savedFocus = {
+          key,
+          selector: active.closest('.quo-summary') ? '.quo-summary' : '.quo-logo',
+        };
+      }
+    }
+
     clear(quotaList);
     const ordered = applyCardOrder(report.cards, state.order);
 
@@ -1613,6 +1627,15 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       }
       bodySeq = 0;
       for (const entry of ordered) quotaList.append(buildQuotaCard(entry));
+    }
+
+    if (savedFocus !== null) {
+      const matchingCard = cardNodes().find((node) => node.dataset.key === savedFocus.key);
+      const target =
+        matchingCard?.querySelector<HTMLElement>(savedFocus.selector) ??
+        matchingCard?.querySelector<HTMLElement>('.quo-logo') ??
+        quotaList.querySelector<HTMLElement>('.quo-logo');
+      target?.focus({ preventScroll: true });
     }
 
     renderQuotaStamp(report);
