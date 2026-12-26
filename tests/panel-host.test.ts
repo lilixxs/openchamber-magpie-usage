@@ -3982,3 +3982,123 @@ describe('host font faces', () => {
     expect(text.split('font-family:"Noto Sans"').length - 1).toBe(3);
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* Quota card accessibility                                                   */
+/* -------------------------------------------------------------------------- */
+
+describe('quota card accessibility', () => {
+  const windowCard = (windows: QuotaWindow[]): QuotaCard => ({
+    provider: 'r-magpie/opencode-go',
+    name: 'OpenCode Go',
+    kind: 'plan',
+    plan: 'Go',
+    user: null,
+    balance: null,
+    error: null,
+    readAt: null,
+    from: null,
+    windows,
+  });
+
+  test('exposes progressbar ARIA attributes, low-quota text warning, and hides chevrons', async () => {
+    const cards: QuotaCard[] = [
+      windowCard([
+        quotaWindow({ name: 'Main · 5 hours', pool: 'Main', used: 24.4 }),
+        quotaWindow({ name: 'Main · Daily', pool: 'Main', remaining: 0.5 }),
+        quotaWindow({ name: 'Exhausted', remaining: 0 }),
+        quotaWindow({ name: 'Unlimited', unlimited: true }),
+        quotaWindow({ name: 'Pending' }),
+      ]),
+      quotaCards()[0]!,
+      quotaCards()[1]!,
+    ];
+
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/quotas' ? json(quotaReport({ cards })) : respondOk(request),
+    );
+    start(host);
+    await drain();
+
+    // Every collapsible card chevron is hidden from assistive technologies.
+    const chevrons = [...root.querySelectorAll<HTMLElement>('.quo-chev')];
+    expect(chevrons.length).toBe(3);
+    for (const chevron of chevrons) {
+      expect(chevron.getAttribute('aria-hidden')).toBe('true');
+    }
+    // Toggling card open/collapsed keeps aria-hidden intact.
+    summary(0).click();
+    expect(chevrons[0]?.getAttribute('aria-hidden')).toBe('true');
+    summary(0).click();
+    expect(chevrons[0]?.getAttribute('aria-hidden')).toBe('true');
+
+    // Five windows rendered, four with progressbar tracks (unlimited skips .q-track).
+    const windows = [...root.querySelectorAll<HTMLElement>('.q-win')];
+    expect(windows.length).toBe(5);
+
+    const tracks = [...root.querySelectorAll<HTMLElement>('.q-track')];
+    expect(tracks.length).toBe(4);
+    for (const track of tracks) {
+      expect(track.getAttribute('role')).toBe('progressbar');
+      expect(track.getAttribute('aria-valuemin')).toBe('0');
+      expect(track.getAttribute('aria-valuemax')).toBe('100');
+    }
+
+    // 1. Normal window (75.6% left -> rounded 76, pool prefix stripped in aria-label)
+    const normalWin = windows[0]!;
+    const normalTrack = normalWin.querySelector<HTMLElement>('.q-track')!;
+    expect(normalTrack.getAttribute('aria-label')).toBe('5 hours');
+    expect(normalTrack.getAttribute('aria-valuenow')).toBe('76');
+    expect(normalTrack.getAttribute('aria-valuetext')).toBeNull();
+    expect(normalWin.querySelector('.q-win-low')).toBeNull();
+    expect(normalWin.querySelector<HTMLElement>('.q-win-fig')?.dataset.low).toBeUndefined();
+    expect(normalWin.querySelector<HTMLElement>('.q-fill')?.dataset.low).toBeUndefined();
+
+    // 2. Low-quota boundary window (0.5% left)
+    const lowWin = windows[1]!;
+    const lowTrack = lowWin.querySelector<HTMLElement>('.q-track')!;
+    expect(lowTrack.getAttribute('aria-label')).toBe('Daily');
+    expect(lowTrack.getAttribute('aria-valuenow')).toBe('1');
+    expect(lowTrack.getAttribute('aria-valuetext')).toBe('0.5% left, low');
+    expect(text(lowWin.querySelector('.q-win-low'))).toBe('Low');
+    expect(lowWin.querySelector<HTMLElement>('.q-win-fig')?.dataset.low).toBe('true');
+    expect(lowWin.querySelector<HTMLElement>('.q-fill')?.dataset.low).toBe('true');
+
+    // 3. Exhausted window (0% left)
+    const zeroWin = windows[2]!;
+    const zeroTrack = zeroWin.querySelector<HTMLElement>('.q-track')!;
+    expect(zeroTrack.getAttribute('aria-label')).toBe('Exhausted');
+    expect(zeroTrack.getAttribute('aria-valuenow')).toBe('0');
+    expect(zeroTrack.getAttribute('aria-valuetext')).toBe('0% left, low');
+    expect(text(zeroWin.querySelector('.q-win-low'))).toBe('Low');
+    expect(zeroWin.querySelector<HTMLElement>('.q-fill')?.dataset.low).toBe('true');
+
+    // 4. Unlimited window skips .q-track and low-quota badge
+    const unlimitedWin = windows[3]!;
+    expect(unlimitedWin.querySelector('.q-track')).toBeNull();
+    expect(unlimitedWin.querySelector('.q-win-low')).toBeNull();
+
+    // 5. Indeterminate window (left === null) omits aria-valuenow and aria-valuetext
+    const pendingWin = windows[4]!;
+    const pendingTrack = pendingWin.querySelector<HTMLElement>('.q-track')!;
+    expect(pendingTrack.getAttribute('aria-label')).toBe('Pending');
+    expect(pendingTrack.getAttribute('aria-valuenow')).toBeNull();
+    expect(pendingTrack.getAttribute('aria-valuetext')).toBeNull();
+    expect(pendingWin.querySelector('.q-win-low')).toBeNull();
+  });
+
+  test('localizes low-quota badge and aria-valuetext in zh-CN', async () => {
+    const host = makeHost((request) =>
+      request.path === '/v1/magpie/quotas'
+        ? json(quotaReport({ cards: [windowCard([quotaWindow({ name: '日配额', remaining: 0.5 })])] }))
+        : respondOk(request),
+    );
+    start(host, { locale: 'zh-CN' });
+    await drain();
+
+    const win = root.querySelector<HTMLElement>('.q-win')!;
+    const track = win.querySelector<HTMLElement>('.q-track')!;
+    expect(track.getAttribute('aria-valuetext')).toBe('剩余 0.5%，低配额');
+    expect(text(win.querySelector('.q-win-low'))).toBe('低配额');
+  });
+});

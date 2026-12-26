@@ -56,6 +56,8 @@
   "quota.unnamed": "Unnamed card",
   "quota.unlimited": "unlimited",
   "quota.left": "{percent} left",
+  "quota.low": "Low",
+  "quota.lowValueText": "{percent} left, low",
   "quota.remaining": "{amount}{unit} left",
   "quota.resets": "resets {relative} · {when}",
   "quota.runsOut": "runs out {relative} · {when}{left}",
