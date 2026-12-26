@@ -32,6 +32,8 @@ import {
   createFetchTransport,
   createRuntime,
   fetchCommit,
+  isLockEntryStale,
+  parseLockFile,
   parseLsRemote,
   readCache,
   writeCache,
@@ -1430,19 +1432,6 @@ const readGeneratedPair = async (
   };
 };
 
-const parseLockFile = (text: string | null): { pid?: number; token?: string } => {
-  if (!text) return {};
-  try {
-    const data = JSON.parse(text) as { pid?: unknown; token?: unknown };
-    return {
-      pid: typeof data.pid === 'number' ? data.pid : undefined,
-      token: typeof data.token === 'string' ? data.token : undefined,
-    };
-  } catch {
-    return {};
-  }
-};
-
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1470,9 +1459,13 @@ const acquireSyncLock = async (
     const lock = parseLockFile(text);
     // A trusted, live pid owns the lock even when a slow full sync outlives the
     // stale window. mtime only decides for locks with no usable pid.
-    const dead = lock.pid !== undefined && !runtime.pidAlive(lock.pid);
-    const expired = !info || (lock.pid === undefined && runtime.now() - info.mtimeMs > staleMs);
-    if (dead || expired) {
+    if (
+      isLockEntryStale(lock, info?.mtimeMs, {
+        staleMs,
+        now: runtime.now(),
+        pidAlive: runtime.pidAlive,
+      })
+    ) {
       if (staleRetries >= 2) return null;
       staleRetries += 1;
       await runtime.remove(path);
