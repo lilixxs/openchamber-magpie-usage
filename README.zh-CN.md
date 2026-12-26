@@ -107,7 +107,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **窗口布局**：按上游 `pool` 分组，单 `pool` 一行两列（卡片宽度 `< 260px` 自动切换单列）；同 `pool` 内尾缀为 `(High)` / `(Low)` / `(Medium)` 的分层模型自动折叠（无时长窗口时保留用量最高的一层）。
 - **窗口格内容**：
   - 窗口名与 `N% left`
-  - 4px 剩余进度条（剩余额度小于等于该供应商的 `lowQuotaThresholds` 阈值时使用 warning 色，默认 `0.5%`）
+  - 4px 剩余进度条（轨道带 `role="progressbar"` 及 `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` 与低配额 `aria-valuetext`；剩余额度小于等于该供应商的 `lowQuotaThresholds` 阈值时——默认 `0.5%`——除使用 warning 色外还会渲染可见文本徽章 `.q-win-low`）
   - `剩余 / 上限 单位`（由 `limit − amount` 算出，无法计算时直接显示上游 `display`）
   - `resets …`、`runs out …` 与 `pool …`
 
@@ -193,7 +193,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 排版与字体
 
 - **字体栈**：面板使用宿主 `--oc-font` 与 `--oc-mono`；当首项为 OpenChamber 自带字族（如 Inter、Noto Sans、Fira Code）时，`src/panel/fonts.ts` 从声明的 `https://cdn.jsdelivr.net` 源载入 Latin WOFF2，其余字族回退本地系统字体。扩展本身不打包字体文件或字体许可。
-- **字号缩放**：所有字号使用 `rem`，根字号由 `fontScale` 计算为 `14px × fontScale / 100`（默认 `100` 对应 `14px` 基准）；`fontScale` 非法时回退 `100` 并给出提示，不影响端点与密钥。图表标签数量固定，不随字号变化。
+- **字号缩放**：所有字号使用 `rem`，根字号由 `fontScale` 计算为 `87.5% × fontScale / 100`（默认 `100` 在 `16px` 浏览器默认字号下等效于 `14px`，并随浏览器字号设置按比例缩放）；`fontScale` 非法时回退 `100` 并给出提示，不影响端点与密钥。图表标签数量固定，不随字号变化。
 
 ### 配置与语言
 
@@ -288,7 +288,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | `baseUrl` | 否 | 绝对 http(s) URL，不得带凭据、查询串或片段；非环回主机必须用 `https`，允许路径前缀（默认 `http://127.0.0.1:3425`）。 |
 | `apiKey` | 否 | 非空字符串（不含空白与控制字符）或 `null`；仅经 `Authorization: Bearer` 发送，绝不拼入 URL。 |
 | `refreshSeconds` | 否 | 整数 `5–3600`，默认 `60`。 |
-| `fontScale` | 否 | 整数 `50–200`，默认 `100`（根字号 `14px × fontScale / 100`）；非法时回退 `100` 并提示，不影响端点与密钥。 |
+| `fontScale` | 否 | 整数 `50–200`，默认 `100`（根字号 `87.5% × fontScale / 100`，`100` 在 `16px` 浏览器默认字号下等效于 `14px` 并随浏览器字号设置缩放）；非法时回退 `100` 并提示，不影响端点与密钥。 |
 | `cardOrder` | 否 | 字符串数组，最多 `500` 项、每项 `1–200` 字符；宽松解析，异常项静默丢弃。 |
 | `language` | 否 | `auto`（默认）、`en` 或 `zh-CN`（区分大小写）；非法或非运行时语言回退 `auto` 并提示，不影响端点与密钥。 |
 | `providerIcons` | 否 | `provider` 末段名到打包图标名的映射，最多 `200` 项（键值各限 `80` 字符）；异常项与未知图标静默忽略，不影响配置有效状态。新建模板默认 `{ "~keys": "magpie" }`。 |
@@ -297,7 +297,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 运行行为与首次打开
 
 - **缺省回退**：文件缺失、损坏或不可读时使用 `http://127.0.0.1:3425` 且不带密钥，面板保持可用；权限异常或非常规文件报为 `unreadable`，绝不覆盖。
-- **热读取**：服务每个请求重读配置文件，修改后无需重启。
+- **热读取**：服务在读盘前先经 `lstat` 检查配置文件元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），并维护容量上限为 `64` 条的内存 LRU 缓存；四项元数据均未变化时直接复用已解析结果而不重复读盘解析，文件变动后仍无需重启即可在下一次请求热生效。
 - **排序键格式**：`cardOrder` 条目为 `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)`（同三元组多张卡追加 `#2`、`#3`）；失效键忽略，新卡排在末尾。
 - **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。字段值错误不触发重建。
 - **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录两个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
@@ -305,7 +305,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 ## 服务接口
 
-本地服务仅绑定 `127.0.0.1:<port>`，所有请求须携带 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`；未匹配的路由或方法返回 `404` / `405`。
+本地服务仅绑定 `127.0.0.1:<port>`，所有请求须携带 `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN`；Bearer 鉴权通过后，非法请求 URL 返回 `400 bad-request`，未匹配的路由或方法返回 `404` / `405`。
 
 | 路径 | 作用 |
 | --- | --- |
@@ -322,6 +322,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 ### 写入与上游策略
 
 - **串行与原子写入**：进程内所有配置写入经单条 promise 链串行执行，写临时文件并保留原权限后校验文件基线，最后通过 `rename` 原子替换；新建文件使用排他写入。
+- **配额单飞合并**：并发到达的 `GET /v1/magpie/quotas` 请求按模式（`refresh`、`kept` 或 `plain`）、上游端点（`baseUrl`）与 `apiKey` 的 SHA-256 摘要（未配置密钥时为 `none`）进行单飞合并，复用同一条在途上游请求；配置变更清空额度缓存时递增缓存代次，隔离旧的在途响应以防污染新缓存与节流状态。
 - **额度空缓存回退**：当上游对 `?kept=1` 返回空数组时（实测部分版本如此），服务回退至最近一次成功读数并标记 `stale`，无历史读数时改为普通请求一次。
 - **安全重定向、体积上限与脱敏错误**：上游请求使用 `redirect: "manual"`，仅允许同源重定向（最多 3 次），跨源重定向直接拒绝；响应体默认限制 `4 MiB`（`Content-Length` 预检与流式截断，`3xx`、非 `2xx` 或超限时及时取消响应体）；上游错误体不透传给面板，统一映射为以下分类返回 HTTP `502`/`504`：
 

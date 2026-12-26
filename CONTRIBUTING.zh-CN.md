@@ -43,10 +43,10 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 ### 图标同步
 
 - `bun run icons:sync` 强制执行 `bun tools/icons/sync.ts --force`；没有环境变量开关。
-- `tools/icons/sync.ts` 从 yetone/magpie 的 `main` 分支真实拉取：先请求 GitHub API `commits/main` 条件请求，ETag 或 sha 未变就跳过；失败时依次回退 `git ls-remote` → HTTP `info/refs` 与 commits atom 的备用解析 → 完整 codeload 快照并按固定 sha 取源 → 仓库里已提交的旧完整生成对。这是实现全量回退的手段，不是新的同步入口。
+- `tools/icons/sync.ts` 从 yetone/magpie 的 `main` 分支真实拉取：先请求 GitHub API `commits/main` 条件请求，ETag 或 sha 未变就跳过；失败时依次回退 `git ls-remote` → HTTP `info/refs` 与 commits atom 的备用解析 → 完整 codeload 快照并按固定 sha 取源 → 仓库里已提交的旧完整生成对。这是实现全量回退的手段，不是新的同步入口。HTTP 拉取在 `Content-Length` 与流式响应体上均强制执行 `DEFAULT_FETCH_MAX_BYTES`（16 MiB，`tools/icons/cache.ts`），codeload 归档解压强制执行 `MAX_ARCHIVE_UNCOMPRESSED_BYTES`（32 MiB）、`MAX_TAR_ENTRIES`（10,000）与 `MAX_TAR_ENTRY_BYTES`（8 MiB，`tools/icons/sync.ts`）。
 - 条件请求匿名发出，仍受 GitHub 出口 IP 配额限制；官方只保证正确带 `Authorization` 头的 304 不计入 primary rate limit，secondary 限制仍适用（[官方说明](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)）。同步不加 Token。
 - 下载并发 8–16；SVG 404 时改取同名 PNG。
-- 解析 magpie 的 presets、market、agent、googleApps、accountCards，以及 2026-12-14 新增的 `internal/provider/plugin_usage.go` 的 `movedCards`（12 个内置渠道映射）与 `internal/gui/assets/providericons.js` 的 `MORE_ICONS`（92 个自定义渠道可选图标，仅进入 `ICON_NAMES`/`GENERATED_LOGOS`，不写入 `PROVIDER_ICONS`）；数量下限不变：presets ≥ 40、agent ≥ 30、market provider ≥ 10、下载图标 ≥ 40，不为 googleApp/accountCards 新增门槛；任一步失败整体回退到上一次结果，只发一条告警。GitHub Contents API 单目录返回 1,000 项时切换 `git/trees/<sha>?recursive=1`，再失败回退 codeload 快照。
+- 解析 magpie 的 presets、market、agent、googleApps、accountCards，以及 2026-12-14 新增的 `internal/provider/plugin_usage.go` 的 `movedCards`（12 个内置渠道映射）与 `internal/gui/assets/providericons.js` 的 `MORE_ICONS`（92 个自定义渠道可选图标，仅进入 `ICON_NAMES`/`GENERATED_LOGOS`，不写入 `PROVIDER_ICONS`）；解析阶段通过 `parseStringConstants`（`tools/icons/parse.ts`）解析包级与跨包导出字符串常量，并通过 `parsePackageAgentIcons`（`tools/icons/parse.ts`，由 `tools/icons/sync.ts` 调用）跨文件解析 `internal/agent/*.go` 中的辅助结构体、工厂函数与字段赋值；数量下限不变：presets ≥ 40、agent ≥ 30、market provider ≥ 10、下载图标 ≥ 40，不为 googleApp/accountCards 新增门槛；任一步失败整体回退到上一次结果，只发一条告警。GitHub Contents API 单目录返回 1,000 项时切换 `git/trees/<sha>?recursive=1`，再失败回退 codeload 快照。
 - 生成物是 `src/shared/provider-icons.generated.ts` 与 `src/panel/logos.generated.ts`：固定排序，内嵌来源仓库、`main` 分支与提交 sha（以生成物头部为准），以及「图标归各自所有者，MIT 来自 yetone/magpie」的归属声明，不含时间戳。不要手改，改动只能来自 `bun run icons:sync`。
 - 缓存在 `.cache/magpie-icons/`，已被 `.gitignore` 排除，不提交。
 - 渲染：PNG 与带 `-color` 后缀的图标是彩色（data URI `<img>`），其余图标用 `currentColor` 遮罩；彩色图标没有 `-color` 变体时显示为剪影，这是选定的代价。`<img>` 渲染的图标经 `src/panel/app.ts` 的 `markNode` 内 `toneCheck` 处理：以 24×24 canvas 检测单色近黑/近白图像（如 `voyage-color`），在 `load` 时原地替换为 `currentColor` 遮罩以适配浅/深色主题；无 2D canvas 环境静默保留原图。`generic` 是本项目自绘的兜底字形，不来自生成物。
@@ -56,9 +56,9 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 
 ## 字号（fontScale）
 
-面板使用宿主的字体栈：`--oc-font` 与 `--oc-mono` 来自 OpenChamber 的主题。扩展不携带任何字体、`@font-face` 规则或字体许可文件；`fontScale` 只控制大小，不决定用哪款字体。
+面板使用宿主的字体栈：`--oc-font` 与 `--oc-mono` 来自 OpenChamber 的主题。由于 guest iframe 无法看到宿主文档的 `FontFace` 集合，扩展包本身不附带任何字体文件或字体许可，静态样式表也不含 `@font-face` 规则，而是由 `src/panel/fonts.ts` 在运行时为 OpenChamber 内置字族（Inter、Noto Sans、Fira Code 等）动态声明对应的 `@font-face` 规则，并从 `contributes.origins` 声明的 jsDelivr 源加载 Latin WOFF2（安装弹窗会提示用户批准该源）；自定义或系统字族回退本地字体。`fontScale` 只控制大小，不决定用哪款字体。
 
-`config.jsonc` 接受 `fontScale`：50–200 的整数，默认 100。100 对应 14px 基准；字号按 12px 设计稿编写，因此 100 是旧尺寸的 14/12。根字号为 `14px × fontScale / 100`，面板所有字号均为 rem。
+`config.jsonc` 接受 `fontScale`：50–200 的整数，默认 100。样式表默认根字号为 `87.5%`（在 `16px` 浏览器默认字号下等效 `14px`，并随浏览器默认字号缩放）；字号按 12px 设计稿编写，因此 100 是旧尺寸的 14/12。根字号为 `87.5% × fontScale / 100`，面板所有字号均为 rem。
 
 ```json
 {
@@ -93,7 +93,7 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 创建与存储：
 
 - 首次打开：文件确实缺失且实例作用域的宿主存储标记 `openchamber-magpie-usage:v1:config-initialized` 不存在时，面板调用一次 `POST /config/create`，拿到完整的双语模板。标记已存在而文件后来被删除时，面板不会重建，设置弹窗改为显示创建按钮。
-- 那个标记是面板唯一存储的东西。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，标记里也绝不放配置、路径、密钥、顺序或折叠状态。标记读写失败时，面板既不自动创建，也不当作首次安装；设置弹窗里的手动按钮照常可用。
+- 面板仅通过 `host.storage` 保存两个实例作用域键：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径偏好 `openchamber-magpie-usage:v1:tokens-with-cache`。没有 `localStorage`、`sessionStorage`、IndexedDB 或 cookie，两者都绝不存配置、路径、密钥、顺序或折叠状态。首开标记读写失败时，面板既不自动创建，也不当作首次安装；设置弹窗里的手动按钮照常可用。Token 口径偏好读写失败时，面板静默回退默认值（默认含缓存），不阻塞使用。
 - 文件缺失时重排卡片或保存设置是明确的例外：它们会按当前顺序/设置创建模板。
 - 面板读取 `/config` 失败（服务错误或结构异常）时，设置弹窗状态显示 `config.status.unchecked`（`Unable to check`/「无法检查」，warning 色调，且顶部齿轮按钮显示提示圆点）而不是文件 `invalid`；`config.loadFailed` 显示原因，不回显上游原文。失败优先于上一次的有效性：旧的 `Valid` 不会存活到证明它的失败之后，下一轮读取成功即恢复真实状态。usage/quotas 请求失败不会把有效配置变成 `Unable to check`；失败期间不写存储、不触发创建，也不用陈旧的 `missing` 报告发起创建。
 
@@ -114,7 +114,7 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 - `GET /config` 回报 `providerIcons`，内容不含任何由密钥推导的信息。
 - 结构损坏重建时，`providerIcons` 只从可证明完整的根级对象恢复并只保留其中的有效字符串项，否则回退模板默认；其余字段的恢复行为不变。
 
-覆盖：`tests/config.test.ts`（`providerIcons` 宽松对象解析）、`tests/config-document.test.ts`（检查、恢复、`setCardOrderText`、`setConfigValuesText`、`validateRawConfigDocument`）、`tests/icons-parse.test.ts`（图标同步：Go/JSON 五源的解析夹具（`tests/fixtures/icons/`），外加 `movedCards`、`MORE_ICONS` 的内联夹具与 Contents API 1,000 项截断切换 `git/trees` 的回退、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、可复现性）、`tests/icons-release.test.ts`（发版驱动：语义 diff、semver、双语说明、快照恢复、dry-run、构建失败回滚；离线内存运行时）、`tests/service.test.ts`（`GET /config`、`GET /config/raw`、`POST /config/create`、`POST /config/order`、`POST /config/save`）、`tests/service-bundle.test.ts`（真实 Node 启动产物后的 `/config`、`/config/raw`、创建、顺序写盘与 `/config/save`）、`tests/quotas-view.test.ts`（`logoFor` 五步图标解析链与 `icon` 解码）、`tests/panel-bundle.test.ts`（面板产物断言）、`tests/panel-host.test.ts`（顶部设置触发器与弹窗、面板配置与配置代码双视图、键名气泡与 `cardOrder` 图标按钮、帮助链接与校验结果卡片、保存与立即生效、冲突与创建流程、读取失败状态与面板时序）。
+覆盖：`tests/config.test.ts`（`providerIcons` 宽松对象解析）、`tests/config-document.test.ts`（检查、恢复、`setCardOrderText`、`setConfigValuesText`、`validateRawConfigDocument`）、`tests/icons-parse.test.ts`（图标同步：Go/JSON 五源的解析夹具（`tests/fixtures/icons/`），外加 `movedCards`、`MORE_ICONS` 的内联夹具、`parseStringConstants` 包级与跨包字符串常量解析及 `parsePackageAgentIcons` 跨文件 `internal/agent/*.go` 辅助结构体/工厂函数/字段赋值解析、Contents API 1,000 项截断切换 `git/trees` 的回退、HTTP 与归档安全上限（`DEFAULT_FETCH_MAX_BYTES` 16 MiB、`MAX_ARCHIVE_UNCOMPRESSED_BYTES` 32 MiB、`MAX_TAR_ENTRIES` 10,000、`MAX_TAR_ENTRY_BYTES` 8 MiB）、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、可复现性）、`tests/icons-release.test.ts`（发版驱动：语义 diff、semver、双语说明、快照恢复、dry-run、构建失败回滚；离线内存运行时）、`tests/service.test.ts`（`GET /config`、`GET /config/raw`、`POST /config/create`、`POST /config/order`、`POST /config/save`）、`tests/service-bundle.test.ts`（真实 Node 启动产物后的 `/config`、`/config/raw`、创建、顺序写盘与 `/config/save`）、`tests/quotas-view.test.ts`（`logoFor` 五步图标解析链与 `icon` 解码）、`tests/panel-bundle.test.ts`（面板产物断言）、`tests/panel-host.test.ts`（顶部设置触发器与弹窗、面板配置与配置代码双视图、键名气泡与 `cardOrder` 图标按钮、帮助链接与校验结果卡片、保存与立即生效、冲突与创建流程、读取失败状态与面板时序）。
 
 ## 测试
 
@@ -145,12 +145,12 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 | `tests/i18n.test.ts` | 注册表合法性、键齐全、占位符一致、CLDR 复数类别（en 的 `one/other`、zh-CN 的 `other`）、插值/回退、`resolveLocale` 的精确匹配与 unsupported 标记；阿拉伯语 `test` 夹具是 RTL 但绝不是运行时匹配。 |
 | `tests/format.test.ts` | 数字/成本/积分/百分比/时间格式化，命中率分母为 0，窗口百分比回退链，金额行优先级。 |
 | `tests/quotas-view.test.ts` | pool 分组与分层折叠（Antigravity 3 行、9 个分层隐藏）、时长排序、无 pool 窗口共用一行、剩余口径金额行、余额拆分、最紧剩余、`logoFor` 五步图标解析链（`providerIcons` → 网关卡片 `icon` → 生成映射 → id 同名打包文件 → `generic`）与兜底，以及配额载荷中的 `icon` 解码。 |
-| `tests/icons-parse.test.ts` | 图标同步工具 `tools/icons/` 的解析：Go/JSON 五源的解析夹具（`tests/fixtures/icons/`），外加 `plugin_usage.go`（`movedCards`）与 `providericons.js`（`MORE_ICONS`）的内联夹具、Contents API 单目录 1,000 项截断时切换到 `git/trees/<sha>?recursive=1`（失败回退 codeload 快照）、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 404 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、同步可复现。 |
+| `tests/icons-parse.test.ts` | 图标同步工具 `tools/icons/` 的解析：Go/JSON 五源的解析夹具（`tests/fixtures/icons/`），外加 `plugin_usage.go`（`movedCards`）与 `providericons.js`（`MORE_ICONS`）的内联夹具、包级与跨包字符串常量解析（`parseStringConstants`）及跨文件 `internal/agent/*.go` 辅助结构体/工厂函数/字段赋值解析（`parsePackageAgentIcons`）、Contents API 单目录 1,000 项截断时切换到 `git/trees/<sha>?recursive=1`（失败回退 codeload 快照）、HTTP 与归档安全上限（`DEFAULT_FETCH_MAX_BYTES` 16 MiB、`MAX_ARCHIVE_UNCOMPRESSED_BYTES` 32 MiB、`MAX_TAR_ENTRIES` 10,000、`MAX_TAR_ENTRY_BYTES` 8 MiB）、缓存/ETag/未变跳过/失败回退、并发文件锁、SVG 404 转 PNG、来源数量阈值、生成物变更后的构建与原子回滚、同步可复现。 |
 | `tests/icons-release.test.ts` | `tools/icons/release.ts` 在内存运行时 + 注入假 `runIconSync` 下的测试：两个生成物解析、语义 diff（忽略 `SOURCE_SHA`；新增/变更/移除渠道与图标逐项报告）、`bumpSemver`（仅 `X.Y.Z`，1.0.0→1.0.1 / 1.2.9→1.3.0）、列出 sha 与版本的双语说明、失败/锁占用/无语义变化时恢复快照、`--dry-run`、语义变化路径（递增版本、重建、写输出）、构建失败回滚、`--bump minor`。不联网、不碰真实文件。 |
 | `tests/service.test.ts` | Bearer 校验、`/health` 契约、`/config` 回报（路径、端点、不含密钥的 `apiKeyConfigured`、`fontScale`/`fontScaleInvalid`、`providerIcons`、`validity`、`recovery`、旧 `config.json` 被忽略、BOM 前缀文件保留端点/密钥）、`GET /config/raw`（返回 `rawText`、`revision`、含 `apiKey` 的 `values` 与损坏恢复值）、改文件即时生效、方法与路径组合 405/404；`POST /config/create`（双语七字段模板、空体、显式顺序、已有文件原样保留、坏体、拒绝非普通路径）；`POST /config/order`（只改 `cardOrder`、保留未知键与权限、保留 BOM 与数组外注释、缺失时新建、原地重建且无 `.bak`、BOM 文件重建保留 BOM 并注释去 BOM 的旧正文、字段错误不重建、拒绝坏体与超大体积、并发写入、401）；`POST /config/save`（`mode: 'form'` 就地编辑与损坏重建、`mode: 'raw'` 校验与原文本写入、256 KiB 请求体上限、`expectedRevision` / `expectedText` 含 `null` 缺失基线与 409 `config-conflict`、变更 `baseUrl` / `apiKey` 时清空额度缓存）。全部在 Bun 下从 `src/` 加载服务模块。 |
 | `tests/service-bundle.test.ts` | 磁盘产物 `service/main.js` 的真实 Node 回归：把 bundle 复制到没有 `node_modules` 的隔离临时目录，用 `PATH` 上的真实 Node 子进程（绝不用 Bun 的 `process.execPath`）启动，覆盖 Bearer 鉴权、`/health` 契约、文件缺失回退、`POST /config/create` 的双语模板、`config.jsonc` 字段到达 `/config`、`GET /config/raw`、usage/quotas 经真实 HTTP 转发到假网关、`POST /config/order` 与 `POST /config/save` 保存后保留注释与未知键。仍解析 `./impl/*` 的 bundle 会在这里失败而不是只在宿主上失败。找不到 Node 时测试直接失败，不跳过。 |
 | `tests/usage.test.ts` | 周期与密钥转发、缺省周期、非法周期、缺失字段不产生 NaN、401/403/500/超时/连不上/非 JSON/结构不符。 |
-| `tests/quotas.test.ts` | 全部卡片变体、`kept`/`refresh` 转发、节流、空缓存回退、跨源重定向拒绝、同源重定向跟随。 |
+| `tests/quotas.test.ts` | 全部卡片变体、`kept`/`refresh` 转发、节流、并发请求单飞合并（含配置变更时的旧在途响应隔离）、空缓存回退、跨源重定向拒绝、同源重定向跟随。 |
 | `tests/secret.test.ts` | 密钥不出现在 `/config`、`/v1/magpie/*`、日志与构建产物；源码无密钥字面量（`/config/raw` 与 `/config/save` 为授权设置接口，按设计携带密钥供设置弹窗编辑，由服务测试覆盖）。 |
 | `tests/panel-bundle.test.ts` | 面板是 classic IIFE、无 fetch/XHR、不用 `localStorage`/`sessionStorage`/IndexedDB/cookie 且只用宿主实例存储保存首开标记与 Token 口径（绝不存配置、路径、密钥、顺序或折叠状态）、只用 `--oc-*`、控件不在 `onReady` 内挂载且只挂一次、图标以 data URI 内联、包体积不超 1.5 MiB（`1536 * 1024` 字节）上限、两列网格与容器查询存在。 |
 | `tests/panel-host.test.ts` | 用 fake host 挂载面板：首屏 `/config`、usage、`kept=1` 请求与 KPI/额度卡；Token 口径的含缓存与不含缓存数值及其保存的选择；`HostRequestError` 各 code、服务错误词汇表、非 JSON 与响应形状错误且不回显上游原文；周期切换只重拉 usage；手动刷新带 `refresh=1`；throttled/stale 文案；键盘排序写入 `/config/order`、写失败显示 `order not saved`、展开/折叠；重复 `onReady` 不重复挂载、`serviceStatus` 四种徽章；`language` 与宿主 locale 的选择、回退与 `languageInvalid`；阿拉伯语回退英文且 `dir=ltr`；重复 ready 后的根字号；无效 `fontScale` 提示；图表标签：MM-DD 与 HH 文本、固定数量、各标签所在格，以及与 `fontScale` 无关；顶部设置齿轮触发器（含提示圆点）与模态设置弹窗（替换旧版底部配置卡、状态头只看文件有效性、路径复制按钮的成功与失败反馈、恢复详情、面板配置与配置代码双视图切换（面板配置用键名气泡标注 7 个字段并用图标按钮控制 `cardOrder` 上移/下移/移除、排版精简；配置代码视图上方提供通过 `host.openUrl` 打开的 GitHub 帮助链接与「校验」按钮并在最下方弹出通过/完整错误结果卡片，附简洁复制/粘贴引导）、掩码 `apiKey` 显示/隐藏/清除并在关闭/取消/保存/销毁时清零、底部仅保留保存与取消按钮、`expectedRevision` 与 409 冲突提示、保存后立即生效且端点/密钥变化时重拉）；配置创建（首开只创建一次并记住、已有文件绝不覆盖、存储失败既不自动创建也不挡住手动按钮、确认/取消流程只发意图与顺序、创建失败可重试、标记写入失败绝不回滚文件）；配置读取失败（`/config` 失败或结构异常时状态显示 `Unable to check`/`无法检查` 而不是 `Invalid`/`Checking`，`config.loadFailed` 显示原因且不回显上游原文，下一轮读取成功后恢复真实有效性，usage/quotas 失败不会把有效配置变成 `Unable to check`，失败期间不写存储、不触发创建）。 |
@@ -189,7 +189,7 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
 - 真实 Electron 右侧栏外壳、权限批准弹窗、`--oc-*` 深色主题矩阵与 `1.0.0` 实机交互未做全量实机检查。
 - 上游图标发版工作流（`.github/workflows/upstream-icon-release.yml`）尚未在 GitHub Actions 上端到端实跑验证（schedule、`repository_dispatch`、`workflow_dispatch`、打 tag、推送与 `gh release create`）；只有 `tools/icons/release.ts` 在离线 `tests/icons-release.test.ts` 夹具与本地 `bun run check` 中得到验证。新图标链（含 `toneCheck` 在 Electron 中的效果）的真实 OpenChamber 侧栏外观未验证，`docs/images/` 截图未重截。
 - 其他 magpie 版本的窗口命名与 `kept=1` 语义、Windows 超时行为、以及跨进程同时写入（读取与 `rename` 之间）的竞态未验证。
-- 图标同步的未解决风险：锁崩溃后 PID 被无关活进程复用可能让 `.cache/magpie-icons/` 锁持续 locked（确认无同步进程后手动清理）；codeload 快照无压缩/解压硬上限，pax 头 sha 格式不可证时安全保留旧生成物。
+- 图标同步的未解决风险：锁崩溃后 PID 被无关活进程复用可能让 `.cache/magpie-icons/` 锁持续 locked（确认无同步进程后手动清理）；pax 头 sha 格式不可证时安全保留旧生成物。
 
 ## 调试
 
@@ -204,10 +204,10 @@ CI 与 `main` 同步：上游图标更新会让这条 diff 变红。处理顺序
   - `GET /health`：返回 `{ ok, name, apiVersion }`。
   - `GET /config`：返回当前配置、`validity`、`issues`、`recovery` 与 `apiKeyConfigured`（绝不返回密钥）。
   - `GET /config/raw`：返回 `rawText`、`revision` 与含 `apiKey` 的 `values`。
-  - `POST /config/create`、`POST /config/order`、`POST /config/save`（`256 KiB` 上限）；其余组合返回 `404` / `405`。
+  - `POST /config/create`、`POST /config/order`、`POST /config/save`（`256 KiB` 上限）；Bearer 鉴权通过后，非法请求 URL 返回 `400 bad-request`，其余组合返回 `404` / `405`。
 - 环回上游可直接探测：`GET http://127.0.0.1:3425/v1/magpie/usage?period=today` 与 `/v1/magpie/quotas`。
 
-服务每个请求重读 `config.jsonc`；勿在日志、issue 或提交中粘贴 token 或密钥。
+服务每次请求先检查 `config.jsonc` 的 `stat`（`lstat`）元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），未变更时复用内存 LRU 缓存（上限 `64` 条），检测到变更即热重载，无需重启服务或应用；勿在日志、issue 或提交中粘贴 token 或密钥。
 
 ## 安装、版本、CI
 
@@ -333,7 +333,7 @@ import zhCN from '../../panel/locales/zh-CN.json';
 
 `language` 为 `auto`、`en` 或 `zh-CN`。大小写敏感，必须等于 `index.json` 中非 `test` 的 `code`；标了 `test` 的条目（如 `ar`）不是运行时语言。`auto` 跟随宿主 locale 的精确匹配（`zh-CN` 显示简体中文）；其他宿主 locale 都显示英文——包括 `ar`，它解析为英文、`dir=ltr`。文字用宿主字体栈渲染，动态数据里显示什么，取决于宿主字体支持什么。
 
-服务每次请求都读文件，并在 `GET /config` 返回 `language` 与 `languageInvalid`。在设置弹窗保存会立即应用新语言；手动修改磁盘文件则会在面板下一轮刷新（默认 60 秒）重读 `/config` 时生效，不用重启服务或应用。
+服务每次请求先检查文件的 `stat` 元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），未变更时复用内存 LRU 缓存，检测到变化即重新加载，并在 `GET /config` 返回 `language` 与 `languageInvalid`。在设置弹窗保存会立即应用新语言；手动修改磁盘文件则会在面板下一轮刷新（默认 60 秒）重读 `/config` 时生效，不用重启服务或应用。
 
 | 情况 | 行为 |
 | --- | --- |
