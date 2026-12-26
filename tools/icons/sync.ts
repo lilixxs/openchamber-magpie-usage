@@ -702,7 +702,6 @@ const createBundleTarExtractor = (options: ArchiveStreamOptions = {}) => {
  * comment), so the archive cannot silently mix two commits.
  */
 export const bundleFromArchive = (
-  _repo: string,
   bytes: Uint8Array,
   maxUncompressedBytes = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
 ): SourceBundle => {

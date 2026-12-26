@@ -85,7 +85,6 @@ const makeRuntime = (
     spawnCalls,
     cwd: '/repo',
     env: {},
-    platform: 'linux',
     now: () => clock,
     async readText(path) {
       const bytes = files.get(path);
@@ -119,7 +118,7 @@ const makeRuntime = (
     },
     async stat(path) {
       const bytes = files.get(path);
-      return bytes === undefined ? null : { mtimeMs: clock, size: bytes.length };
+      return bytes === undefined ? null : { mtimeMs: clock };
     },
     async createExclusive(path, value) {
       if (files.has(path)) return false;
@@ -204,12 +203,6 @@ const semanticPanel = shaOnlyPanel
     '\n\nconst LOGO_4: GeneratedLogo = { color: true, svg: "<svg><title>Gamma</title></svg>" };\n\nexport const GENERATED_LOGOS',
   )
   .replace('  "claude-color": LOGO_3,\n', '  "claude-color": LOGO_3,\n  "gamma-color": LOGO_4,\n');
-
-const semanticAfter = (): Record<string, string | Uint8Array> => ({
-  ...seed(),
-  [SHARED]: semanticShared,
-  [PANEL]: semanticPanel,
-});
 
 /* ------------------------------------------------------------------ parsers */
 

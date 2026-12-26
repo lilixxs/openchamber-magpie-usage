@@ -559,7 +559,6 @@ export type ReleaseResult = {
   changed: boolean;
   status: SyncStatus;
   version?: string;
-  previousVersion?: string;
   tag?: string;
   sha?: string;
   diff?: GeneratedIconsDiff;
@@ -691,7 +690,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
       changed: false,
       status: 'failed',
       dryRun,
-      previousVersion,
       reason: `release failed: ${(error as Error).message}`,
       warnings: [],
     };
@@ -713,7 +711,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
       changed: false,
       status: errors.length > 0 ? 'failed' : (extra.status ?? 'failed'),
       dryRun,
-      previousVersion,
       sha: extra.sha,
       diff: extra.diff,
       reason: fullReason,
@@ -774,7 +771,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
           changed: false,
           status: 'failed',
           dryRun,
-          previousVersion,
           version: previousVersion,
           sha,
           diff,
@@ -795,7 +791,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
         changed: false,
         status: syncResult.status,
         dryRun,
-        previousVersion,
         version: previousVersion,
         sha,
         diff,
@@ -818,7 +813,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
           changed: false,
           status: 'failed',
           dryRun,
-          previousVersion,
           sha,
           diff,
           reason: `dry run rollback failed: ${errors.join('; ')}`,
@@ -839,7 +833,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
         changed: true,
         status: syncResult.status,
         dryRun,
-        previousVersion,
         version: nextVersion,
         tag,
         sha,
@@ -882,7 +875,6 @@ export const runIconRelease = async (options: ReleaseOptions = {}): Promise<Rele
       changed: true,
       status: 'updated',
       dryRun,
-      previousVersion,
       version: nextVersion,
       tag,
       sha,
