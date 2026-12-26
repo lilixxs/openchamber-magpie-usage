@@ -206,7 +206,7 @@ var parseConfigMap = (value, spec) => {
       break;
     if (key === "" || key.length > spec.maxKeyLength)
       continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key))
+    if (!Object.hasOwn(value, key))
       continue;
     const parsed = spec.parseValue(value[key]);
     if (parsed === undefined)
@@ -2161,6 +2161,32 @@ var inspectConfigDocument = (text) => {
     return { state: "duplicate", keys };
   return { state: "ok", value: getNodeValue2(tree), tree };
 };
+var describeDocumentInspectionError = (inspection) => {
+  if (inspection.state === "syntax") {
+    const first = inspection.details[0];
+    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
+    return {
+      kind: "invalid-json",
+      code: "config.syntax",
+      ...first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {},
+      message: `The config file is not valid JSONC${detail}.`
+    };
+  }
+  if (inspection.state === "duplicate") {
+    const keys = inspection.keys.join(", ");
+    return {
+      kind: "duplicate-key",
+      code: "config.duplicateKey",
+      params: { keys },
+      message: `The config file repeats top-level keys: ${keys}.`
+    };
+  }
+  return {
+    kind: "invalid",
+    code: "config.notObject",
+    message: "The config file must hold a JSON object."
+  };
+};
 var invalidConfig = (issue, message) => ({
   config: {
     ...fallbackConfig(),
@@ -2251,37 +2277,9 @@ var provedConfigMap = (property, body, spec) => {
 };
 var parseConfigText = (text) => {
   const inspection = inspectConfigDocument(text);
-  if (inspection.state === "syntax") {
-    const first = inspection.details[0];
-    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
-    const message = `The config file is not valid JSONC${detail}.`;
-    return invalidConfig({
-      field: "document",
-      kind: "invalid-json",
-      code: "config.syntax",
-      ...first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {},
-      message
-    }, message);
-  }
-  if (inspection.state === "duplicate") {
-    const keys = inspection.keys.join(", ");
-    const message = `The config file repeats top-level keys: ${keys}.`;
-    return invalidConfig({
-      field: "document",
-      kind: "duplicate-key",
-      code: "config.duplicateKey",
-      params: { keys },
-      message
-    }, message);
-  }
-  if (inspection.state === "non-object") {
-    const message = "The config file must hold a JSON object.";
-    return invalidConfig({
-      field: "document",
-      kind: "invalid",
-      code: "config.notObject",
-      message
-    }, message);
+  if (inspection.state !== "ok") {
+    const error = describeDocumentInspectionError(inspection);
+    return invalidConfig({ field: "document", ...error }, error.message);
   }
   const parsed = parseConfigObject(inspection.value);
   if (!parsed.ok) {
@@ -2570,6 +2568,12 @@ var validateConfigMapNode = (node, spec) => {
   }
   return { ok: true, value: result };
 };
+var validateRootConfigMap = (tree, fallback, spec) => {
+  const property = findRootProperty(tree, spec.field);
+  if (!property)
+    return { ok: true, value: fallback };
+  return validateConfigMapNode(property.children?.[1], spec);
+};
 var setConfigValuesText = (text, values, inspection) => {
   const { body, bom } = splitLeadingBom(text);
   const checked = inspection ?? inspectConfigDocument(text);
@@ -2616,27 +2620,9 @@ var readCardOrderLenient = (text) => {
 };
 var validateRawConfigDocument = (text, defaultBaseUrl) => {
   const inspection = inspectConfigDocument(text);
-  if (inspection.state === "syntax") {
-    const first = inspection.details[0];
-    const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
-    return {
-      ok: false,
-      code: "config.syntax",
-      ...first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {},
-      message: `The config file is not valid JSONC${detail}.`
-    };
-  }
-  if (inspection.state === "duplicate") {
-    const keys = inspection.keys.join(", ");
-    return {
-      ok: false,
-      code: "config.duplicateKey",
-      params: { keys },
-      message: `The config file repeats top-level keys: ${keys}.`
-    };
-  }
-  if (inspection.state === "non-object") {
-    return { ok: false, code: "config.notObject", message: "The config file must hold a JSON object." };
+  if (inspection.state !== "ok") {
+    const { kind: _kind, ...error } = describeDocumentInspectionError(inspection);
+    return { ok: false, ...error };
   }
   const raw = inspection.value;
   const ownOrDefault = (key, fallback) => Object.hasOwn(raw, key) ? raw[key] : fallback;
@@ -2659,35 +2645,20 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
       message: validated.message
     };
   }
-  let providerIcons = validated.value.providerIcons;
-  const property = findRootProperty(inspection.tree, "providerIcons");
-  if (property) {
-    const strict = validateConfigMapNode(property.children?.[1], PROVIDER_ICONS_AST_SPEC);
-    if (!strict.ok) {
-      return {
-        ok: false,
-        code: strict.code,
-        ...strict.params ? { params: strict.params } : {},
-        message: strict.message
-      };
+  const providerIcons = validateRootConfigMap(inspection.tree, validated.value.providerIcons, PROVIDER_ICONS_AST_SPEC);
+  if (!providerIcons.ok)
+    return providerIcons;
+  const lowQuotaThresholds = validateRootConfigMap(inspection.tree, validated.value.lowQuotaThresholds, LOW_QUOTA_THRESHOLDS_AST_SPEC);
+  if (!lowQuotaThresholds.ok)
+    return lowQuotaThresholds;
+  return {
+    ok: true,
+    values: {
+      ...validated.value,
+      providerIcons: providerIcons.value,
+      lowQuotaThresholds: lowQuotaThresholds.value
     }
-    providerIcons = strict.value;
-  }
-  let lowQuotaThresholds = validated.value.lowQuotaThresholds;
-  const thresholdProperty = findRootProperty(inspection.tree, "lowQuotaThresholds");
-  if (thresholdProperty) {
-    const strict = validateConfigMapNode(thresholdProperty.children?.[1], LOW_QUOTA_THRESHOLDS_AST_SPEC);
-    if (!strict.ok) {
-      return {
-        ok: false,
-        code: strict.code,
-        ...strict.params ? { params: strict.params } : {},
-        message: strict.message
-      };
-    }
-    lowQuotaThresholds = strict.value;
-  }
-  return { ok: true, values: { ...validated.value, providerIcons, lowQuotaThresholds } };
+  };
 };
 var validateRawConfigText = (text) => validateRawConfigDocument(text, DEFAULT_BASE_URL);
 
@@ -2727,13 +2698,34 @@ var modeOf = async (path) => {
     return 384;
   }
 };
-var unreadable = (present, message, code, params) => ({
-  ...fallbackConfig(),
-  present,
-  validity: "unreadable",
-  issue: { kind: "unreadable", code, ...params ? { params } : {}, message },
-  issues: [{ field: "document", kind: "unreadable", code, ...params ? { params } : {}, message }]
-});
+var describeConfigFileFailure = (failure) => {
+  const isNotRegular = failure.kind === "not-regular";
+  const errorCode = isNotRegular ? null : failure.code;
+  const code = isNotRegular ? "config.fileNotRegular" : errorCode ? "config.fileUnreadableCode" : "config.fileUnreadable";
+  const params = errorCode ? { errorCode } : undefined;
+  const message = isNotRegular ? "The config path is not a regular file." : `The config file could not be read (${errorCode ?? "unknown error"}).`;
+  const issue = {
+    kind: "unreadable",
+    code,
+    ...params ? { params } : {},
+    message
+  };
+  return {
+    message,
+    issue,
+    issues: [{ field: "document", ...issue }]
+  };
+};
+var unreadableConfig = (failure) => {
+  const { issue, issues } = describeConfigFileFailure(failure);
+  return {
+    ...fallbackConfig(),
+    present: false,
+    validity: "unreadable",
+    issue,
+    issues
+  };
+};
 var MAX_CONFIG_CACHE_ENTRIES = 64;
 var configCache = new Map;
 var setCachedConfig = (path, entry) => {
@@ -2756,14 +2748,14 @@ var readConfig = async (path) => {
       return { config: fallbackConfig(), path };
     }
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
+      config: unreadableConfig({ kind: "unreadable", code: code ?? null }),
       path
     };
   }
   if (!info.isFile()) {
     configCache.delete(path);
     return {
-      config: unreadable(false, "The config path is not a regular file.", "config.fileNotRegular"),
+      config: unreadableConfig({ kind: "not-regular" }),
       path
     };
   }
@@ -2780,7 +2772,7 @@ var readConfig = async (path) => {
     configCache.delete(path);
     const code = error.code ?? null;
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
+      config: unreadableConfig({ kind: "unreadable", code }),
       path
     };
   }
@@ -3194,10 +3186,7 @@ var writeAtomic = async (path, text, mode, options) => {
 var assertReadable = (file) => {
   if (file.kind === "ok" || file.kind === "missing")
     return file;
-  if (file.kind === "not-regular") {
-    throw new ConfigWriteError("not-regular", "The config path is not a regular file.");
-  }
-  throw new ConfigWriteError("unreadable", `The config file could not be read (${file.code ?? "unknown error"}).`);
+  throw new ConfigWriteError(file.kind, describeConfigFileFailure(file).message);
 };
 var createOnce = async (path, order) => {
   const existing = assertReadable(await readConfigFile(path));
@@ -3905,25 +3894,13 @@ var createService = (options) => {
         writeJson(response, 200, report);
         return;
       }
-      const isNotRegular = file.kind === "not-regular";
-      const errorCode = isNotRegular ? null : file.code;
-      const issueCode = isNotRegular ? "config.fileNotRegular" : errorCode ? "config.fileUnreadableCode" : "config.fileUnreadable";
-      const issueParams = errorCode ? { errorCode } : undefined;
-      const message = isNotRegular ? "The config path is not a regular file." : `The config file could not be read (${errorCode ?? "unknown error"}).`;
+      const { issue, issues } = describeConfigFileFailure(file);
       const report = {
         configPath,
         present: false,
         validity: "unreadable",
-        issue: { kind: "unreadable", code: issueCode, ...issueParams ? { params: issueParams } : {}, message },
-        issues: [
-          {
-            field: "document",
-            kind: "unreadable",
-            code: issueCode,
-            ...issueParams ? { params: issueParams } : {},
-            message
-          }
-        ],
+        issue,
+        issues,
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,

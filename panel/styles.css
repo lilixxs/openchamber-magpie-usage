@@ -9,6 +9,7 @@
   --oc-panel-shadow-drag: 0 6px 16px color-mix(in srgb, black 28%, transparent);
   --oc-panel-shadow-modal: 0 14px 40px color-mix(in srgb, black 34%, transparent);
   --oc-panel-shadow-toast: 0 5px 18px color-mix(in srgb, black 26%, transparent);
+  --oc-panel-shadow-tooltip: 0 4px 12px color-mix(in srgb, black 22%, transparent);
 }
 
 html {
@@ -509,7 +510,7 @@ body .oc-sdk-badge[data-tone] {
   color: var(--oc-fg);
   font: 0.75rem/1.35 var(--oc-mono);
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--oc-fg) 14%, transparent);
+  box-shadow: var(--oc-panel-shadow-tooltip);
   overflow-wrap: anywhere;
 }
 

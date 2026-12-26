@@ -2,7 +2,6 @@
  * Locale registry and bundle loading. `panel/locales/index.json` is the list;
  * `panel/locales/<code>.json` holds flat dot-separated keys.
  */
-import type { Messages } from './messages.ts';
 
 export type LocaleDirection = 'ltr' | 'rtl';
 

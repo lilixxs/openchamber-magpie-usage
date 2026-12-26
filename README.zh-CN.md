@@ -102,7 +102,8 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 ### 额度卡
 
-- **卡片头部**：显示厂商标识（拖拽手柄）、名称、套餐标签与最紧剩余百分比；点击头部或箭头展开/收起（默认展开前 2 张，会话内记忆；**错误卡始终展开**）。
+- **区块头部**：状态栏在存在触发低配额阈值的非错误卡时追加 `{count} 张低配额`（英文为 `{count} low`）摘要，并提供 `.quota-toggle` 全局展开/收起按钮（**全部展开** / **全部折叠**），支持一键展开或收起全部可折叠卡片并将结果持久化到 `openchamber-magpie-usage:v1:open-cards`。
+- **卡片头部**：显示厂商标识（拖拽手柄）、名称、套餐标签与最紧剩余百分比；点击头部或箭头展开/收起（默认展开前 2 张，已展开卡片键集合通过宿主实例存储键 `openchamber-magpie-usage:v1:open-cards` 持久化，读写失败时静默回退默认展开前 2 张且不阻塞面板；**错误卡始终展开**）。当卡片最紧剩余百分比小于等于该供应商的 `lowQuotaThresholds` 阈值（默认 `10%`）时，摘要数字标记 `data-low="true"`、追加可见 `.quo-low` 徽章，并写入带剩余百分比的 `aria-description`。
 - **图标解析**：按 `config.jsonc` 中的 `providerIcons` → 网关卡片自带的 `icon`（仅当产物打包了该名字才生效，尾随 `.svg` 忽略；未打包名如 `file:...` 静默跳过）→ 上游图标映射 → 同名打包图标（`id`、`id-color`、`id.png`）→ `generic` 顺序匹配；自定义渠道可通过 `providerIcons` 指定图标。同步时会自动为缺少 `viewBox` 且具备正数 `width`/`height` 的 SVG 补齐 `viewBox`，图标以 `rem` 随 `fontScale` 缩放；近黑/近白的单色彩色图标经 24×24 canvas 亮度检测后原地转为 `currentColor` 遮罩，浅/深色主题下均可辨认。
 - **窗口布局**：按上游 `pool` 分组，单 `pool` 一行两列（卡片宽度 `< 260px` 自动切换单列）；同 `pool` 内尾缀为 `(High)` / `(Low)` / `(Medium)` 的分层模型自动折叠（无时长窗口时保留用量最高的一层）。
 - **窗口格内容**：
@@ -279,7 +280,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
   "language": "auto",
   // 新建模板仅包含 "~keys"；下面 "openai-mm" 为自定义映射示例。
   "providerIcons": { "~keys": "magpie", "openai-mm": "openai" },
-  // 按供应商配置的低额度警告阈值（剩余百分比 0–100，默认 0.5）。
+  // 按供应商配置的低额度警告阈值（剩余百分比 0–100，默认 10）。
   "lowQuotaThresholds": { "claude": 20 }
 }
 ```
@@ -304,7 +305,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **热读取**：服务在读盘前先经 `lstat` 检查配置文件元数据（`mtimeMs`、`ctimeMs`、`size`、`ino`），并维护容量上限为 `64` 条的内存 LRU 缓存；四项元数据均未变化时直接复用已解析结果而不重复读盘解析，文件变动后仍无需重启即可在下一次请求热生效。
 - **排序键格式**：`cardOrder` 条目为 `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)`（同三元组多张卡追加 `#2`、`#3`）；失效键忽略，新卡排在末尾。
 - **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。追加前会通过 `redactApiKeysInText` 将旧原文中的明文 `apiKey` 字符串替换为 `"[REDACTED]"`，同时保留 `null` 与 `apiKeyEnv`。字段值错误不触发重建。
-- **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录两个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized` 与 Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache`。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
+- **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录三个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized`、Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache` 与已展开额度卡键集合 `openchamber-magpie-usage:v1:open-cards`（仅保存展开的卡片键集合，绝不存储配置内容、路径、API 密钥或卡片排序；读写失败时静默回退默认展开前 2 张卡片，不阻塞面板使用）。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
 - **密钥驻留边界**：`apiKey` 仅在设置弹窗打开期间存于弹窗内存，关闭、取消、保存或销毁时立即清除；在「配置代码」视图复制原文时会包含已配置的密钥。
 - **后台轮询节流与延迟重绘**：当 `document.hidden` 为 `true` 时，面板将自动轮询间隔节流为 `Math.max(refreshSeconds * 5, 300)` 秒（原周期的 5 倍且至少 `300` 秒），后台轮询仍继续更新内存快照（`config`、`usage` 与 `quotas`），但跳过并延迟 DOM 重绘；当 `visibilitychange` 恢复可见时，立即从内存缓存补刷待渲染视图、恢复原 `refreshSeconds` 轮询周期，并仅在尚未完成首刷或距上次刷新已超过 `refreshSeconds` 时补发一次自动刷新（`kept=1`）。
 
