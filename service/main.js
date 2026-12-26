@@ -206,7 +206,7 @@ var parseConfigMap = (value, spec) => {
       break;
     if (key === "" || key.length > spec.maxKeyLength)
       continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key))
+    if (!Object.hasOwn(value, key))
       continue;
     const parsed = spec.parseValue(value[key]);
     if (parsed === undefined)

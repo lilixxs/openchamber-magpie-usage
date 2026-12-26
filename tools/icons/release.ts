@@ -398,6 +398,94 @@ export type ReleaseNotesOptions = {
 const bulletList = (lines: readonly string[]): string[] =>
   lines.length === 0 ? ['- (none)'] : lines.map((line) => `- ${line}`);
 
+type ReleaseNotesSectionKey =
+  | 'addedChannels'
+  | 'changedChannels'
+  | 'removedChannels'
+  | 'addedIcons'
+  | 'changedIcons'
+  | 'removedIcons';
+
+type ReleaseNotesLocale = {
+  readonly heading: string;
+  readonly intro: string;
+  readonly empty: string;
+  readonly formatCount: (label: string, count: number) => string;
+  readonly labels: Readonly<Record<ReleaseNotesSectionKey, string>>;
+};
+
+const RELEASE_NOTES_SECTIONS: readonly {
+  readonly key: ReleaseNotesSectionKey;
+  readonly items: (diff: GeneratedIconsDiff) => readonly string[];
+}[] = [
+  {
+    key: 'addedChannels',
+    items: (diff) => diff.addedChannels.map((id) => {
+      const icon = diff.channelIcons?.[id];
+      return icon ? `${id} -> ${icon}` : id;
+    }),
+  },
+  {
+    key: 'changedChannels',
+    items: (diff) =>
+      diff.changedChannels.map((entry) => `${entry.id}: ${entry.before} -> ${entry.after}`),
+  },
+  { key: 'removedChannels', items: (diff) => diff.removedChannels },
+  { key: 'addedIcons', items: (diff) => diff.addedIcons },
+  { key: 'changedIcons', items: (diff) => diff.changedIcons },
+  { key: 'removedIcons', items: (diff) => diff.removedIcons },
+];
+
+const RELEASE_NOTES_LOCALES: readonly ReleaseNotesLocale[] = [
+  {
+    heading: '### English',
+    intro: 'Icon changes:',
+    empty: '- (none)',
+    formatCount: (label, count) => `${label} (${count})`,
+    labels: {
+      addedChannels: 'New channels',
+      changedChannels: 'Changed channel icons',
+      removedChannels: 'Removed channels',
+      addedIcons: 'New icons',
+      changedIcons: 'Changed icons',
+      removedIcons: 'Removed icons',
+    },
+  },
+  {
+    heading: '### 中文',
+    intro: '图标变更：',
+    empty: '- 无',
+    formatCount: (label, count) => `${label}（${count}）`,
+    labels: {
+      addedChannels: '新增渠道',
+      changedChannels: '渠道图标变更',
+      removedChannels: '移除渠道',
+      addedIcons: '新增图标',
+      changedIcons: '图标变更',
+      removedIcons: '移除图标',
+    },
+  },
+];
+
+const formatLocaleSection = (
+  diff: GeneratedIconsDiff,
+  locale: ReleaseNotesLocale,
+): string[] => {
+  const lines: string[] = [locale.heading, '', locale.intro];
+  if (!diff.hasChanges) {
+    lines.push(locale.empty);
+    return lines;
+  }
+  for (const section of RELEASE_NOTES_SECTIONS) {
+    const items = section.items(diff);
+    if (items.length === 0) continue;
+    lines.push('');
+    lines.push(locale.formatCount(locale.labels[section.key], items.length));
+    lines.push(...bulletList(items));
+  }
+  return lines;
+};
+
 /**
  * English first, Chinese second. The upstream sha (and optional release tag) is
  * always present so a release can be traced back to one magpie commit.
@@ -415,91 +503,9 @@ export const formatReleaseNotes = (
   if (options.upstreamRelease) {
     lines.push(`Upstream release: yetone/magpie-releases ${options.upstreamRelease}`);
   }
-  lines.push('');
-  lines.push('### English');
-  lines.push('');
-  lines.push('Icon changes:');
-  if (!diff.hasChanges) {
-    lines.push('- (none)');
-  } else {
-    if (diff.addedChannels.length > 0) {
-      lines.push('');
-      lines.push(`New channels (${diff.addedChannels.length})`);
-      lines.push(...bulletList(diff.addedChannels.map((id) => {
-        const icon = diff.channelIcons?.[id];
-        return icon ? `${id} -> ${icon}` : id;
-      })));
-    }
-    if (diff.changedChannels.length > 0) {
-      lines.push('');
-      lines.push(`Changed channel icons (${diff.changedChannels.length})`);
-      lines.push(...bulletList(
-        diff.changedChannels.map((entry) => `${entry.id}: ${entry.before} -> ${entry.after}`),
-      ));
-    }
-    if (diff.removedChannels.length > 0) {
-      lines.push('');
-      lines.push(`Removed channels (${diff.removedChannels.length})`);
-      lines.push(...bulletList(diff.removedChannels));
-    }
-    if (diff.addedIcons.length > 0) {
-      lines.push('');
-      lines.push(`New icons (${diff.addedIcons.length})`);
-      lines.push(...bulletList(diff.addedIcons));
-    }
-    if (diff.changedIcons.length > 0) {
-      lines.push('');
-      lines.push(`Changed icons (${diff.changedIcons.length})`);
-      lines.push(...bulletList(diff.changedIcons));
-    }
-    if (diff.removedIcons.length > 0) {
-      lines.push('');
-      lines.push(`Removed icons (${diff.removedIcons.length})`);
-      lines.push(...bulletList(diff.removedIcons));
-    }
-  }
-  lines.push('');
-  lines.push('### 中文');
-  lines.push('');
-  lines.push('图标变更：');
-  if (!diff.hasChanges) {
-    lines.push('- 无');
-  } else {
-    if (diff.addedChannels.length > 0) {
-      lines.push('');
-      lines.push(`新增渠道（${diff.addedChannels.length}）`);
-      lines.push(...bulletList(diff.addedChannels.map((id) => {
-        const icon = diff.channelIcons?.[id];
-        return icon ? `${id} -> ${icon}` : id;
-      })));
-    }
-    if (diff.changedChannels.length > 0) {
-      lines.push('');
-      lines.push(`渠道图标变更（${diff.changedChannels.length}）`);
-      lines.push(...bulletList(
-        diff.changedChannels.map((entry) => `${entry.id}: ${entry.before} -> ${entry.after}`),
-      ));
-    }
-    if (diff.removedChannels.length > 0) {
-      lines.push('');
-      lines.push(`移除渠道（${diff.removedChannels.length}）`);
-      lines.push(...bulletList(diff.removedChannels));
-    }
-    if (diff.addedIcons.length > 0) {
-      lines.push('');
-      lines.push(`新增图标（${diff.addedIcons.length}）`);
-      lines.push(...bulletList(diff.addedIcons));
-    }
-    if (diff.changedIcons.length > 0) {
-      lines.push('');
-      lines.push(`图标变更（${diff.changedIcons.length}）`);
-      lines.push(...bulletList(diff.changedIcons));
-    }
-    if (diff.removedIcons.length > 0) {
-      lines.push('');
-      lines.push(`移除图标（${diff.removedIcons.length}）`);
-      lines.push(...bulletList(diff.removedIcons));
-    }
+  for (const locale of RELEASE_NOTES_LOCALES) {
+    lines.push('');
+    lines.push(...formatLocaleSection(diff, locale));
   }
   lines.push('');
   return lines.join('\n');
