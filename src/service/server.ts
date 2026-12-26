@@ -565,16 +565,31 @@ export const createService = (options: ServiceOptions): LocalService => {
 
       // Not a regular file or not readable: the same safe issue `config.ts`
       // reports, built from this read instead of a second one.
-      const message =
-        file.kind === 'not-regular'
-          ? 'The config path is not a regular file.'
-          : `The config file could not be read (${file.code ?? 'unknown error'}).`;
+      const isNotRegular = file.kind === 'not-regular';
+      const errorCode = isNotRegular ? null : file.code;
+      const issueCode = isNotRegular
+        ? ('config.fileNotRegular' as const)
+        : errorCode
+          ? ('config.fileUnreadableCode' as const)
+          : ('config.fileUnreadable' as const);
+      const issueParams = errorCode ? { errorCode } : undefined;
+      const message = isNotRegular
+        ? 'The config path is not a regular file.'
+        : `The config file could not be read (${errorCode ?? 'unknown error'}).`;
       const report: ConfigRawReport = {
         configPath,
         present: false,
         validity: 'unreadable',
-        issue: { kind: 'unreadable', message },
-        issues: [{ field: 'document', kind: 'unreadable', message }],
+        issue: { kind: 'unreadable', code: issueCode, ...(issueParams ? { params: issueParams } : {}), message },
+        issues: [
+          {
+            field: 'document',
+            kind: 'unreadable',
+            code: issueCode,
+            ...(issueParams ? { params: issueParams } : {}),
+            message,
+          },
+        ],
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,
