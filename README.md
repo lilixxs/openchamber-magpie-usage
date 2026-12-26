@@ -107,7 +107,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 - **Window layout**: grouped by upstream `pool` in a two-column grid per row (switching to one column below `260px` card width); within a pool, layered model names ending in `(High)`, `(Low)`, or `(Medium)` fold away (keeping the most-used layer if no duration window exists).
 - **Window cell details**:
   - Window name and `N% left`
-  - 4px remaining progress bar (warning colour at or below the provider's `lowQuotaThresholds` percentage; defaults to `0.5%`)
+  - 4px remaining progress bar (`role="progressbar"` with `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` and low-quota `aria-valuetext`; at or below the provider's `lowQuotaThresholds` percentage — defaulting to `0.5%` — the bar uses the warning colour and a visible text badge `.q-win-low` is also rendered)
   - `remaining / limit unit` (`limit − amount`, or upstream `display` as-is)
   - `resets …`, `runs out …`, and `pool …`
 
@@ -193,7 +193,7 @@ Upstream failures render individual error cards showing category, status code, a
 ### Typography
 
 - **Font stack**: uses the host `--oc-font` and `--oc-mono` stacks; for families bundled by OpenChamber (such as Inter, Noto Sans, Fira Code), `src/panel/fonts.ts` loads the Latin WOFF2 from the declared `https://cdn.jsdelivr.net` origin, while custom/system families fall back locally. No font files or font licences are bundled.
-- **Type scale**: all panel type sizes are in `rem`, with root font-size set to `14px × fontScale / 100` (default `100` renders `14px`); invalid `fontScale` values fall back to `100` with a notice without affecting endpoint or key. Chart label counts remain fixed.
+- **Type scale**: all panel type sizes are in `rem`, with root font-size set to `87.5% × fontScale / 100` (default `100` equals `14px` at the `16px` browser default and scales proportionally with browser font-size settings); invalid `fontScale` values fall back to `100` with a notice without affecting endpoint or key. Chart label counts remain fixed.
 
 ### Configuration and language
 
@@ -289,7 +289,7 @@ Language support and apply timing:
 | `baseUrl` | No | Absolute http(s) URL without credentials, query strings, or fragments; non-loopback hosts require `https`; path prefixes allowed (default `http://127.0.0.1:3425`). |
 | `apiKey` | No | Non-empty string without whitespace or control characters, or `null`; sent only as `Authorization: Bearer`, never in URLs. |
 | `refreshSeconds` | No | Integer `5–3600` (default `60`). |
-| `fontScale` | No | Integer `50–200`, default `100` (root font-size `14px × fontScale / 100`); invalid values fall back to `100` with a notice without degrading endpoint or key. |
+| `fontScale` | No | Integer `50–200`, default `100` (root font-size `87.5% × fontScale / 100`; `100` equals `14px` at the `16px` browser default and scales with browser font-size settings); invalid values fall back to `100` with a notice without degrading endpoint or key. |
 | `cardOrder` | No | String array up to `500` items (`1–200` chars each); parsed leniently with invalid entries dropped silently. |
 | `language` | No | `auto` (default), `en`, or `zh-CN` (case-sensitive); invalid or non-runtime values fall back to `auto` with a notice without degrading endpoint or key. |
 | `providerIcons` | No | Maps the provider suffix after the last `/` to a bundled icon name, up to `200` entries (`≤ 80` chars per key/value); invalid entries and unknown icon names are ignored silently without making config `invalid`. New templates default to `{ "~keys": "magpie" }`. |
