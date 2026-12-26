@@ -3478,7 +3478,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (event.key !== 'Tab') return;
     const focusable = [
       ...settingsModal.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        'a[href]:not([tabindex="-1"]), button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
       ),
     ].filter((node) => node.closest('[hidden]') === null && node.closest('[inert]') === null);
     if (focusable.length === 0) {
