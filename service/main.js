@@ -2316,24 +2316,65 @@ var unreadable = (present, message) => ({
   issue: { kind: "unreadable", message },
   issues: [{ field: "document", kind: "unreadable", message }]
 });
-var readConfig = async (path) => {
-  const file = await readConfigFile(path);
-  if (file.kind === "missing") {
-    return { config: fallbackConfig(), path };
+var MAX_CONFIG_CACHE_ENTRIES = 64;
+var configCache = new Map;
+var setCachedConfig = (path, entry) => {
+  configCache.delete(path);
+  if (configCache.size >= MAX_CONFIG_CACHE_ENTRIES) {
+    const oldest = configCache.keys().next().value;
+    if (oldest !== undefined)
+      configCache.delete(oldest);
   }
-  if (file.kind === "not-regular") {
+  configCache.set(path, entry);
+};
+var readConfig = async (path) => {
+  let info;
+  try {
+    info = await lstat(path);
+  } catch (error) {
+    configCache.delete(path);
+    const code = error.code;
+    if (code === "ENOENT") {
+      return { config: fallbackConfig(), path };
+    }
+    return {
+      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`),
+      path
+    };
+  }
+  if (!info.isFile()) {
+    configCache.delete(path);
     return {
       config: unreadable(false, "The config path is not a regular file."),
       path
     };
   }
-  if (file.kind === "unreadable") {
+  const cached = configCache.get(path);
+  if (cached !== undefined && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs && cached.size === info.size && cached.ino === info.ino) {
+    configCache.delete(path);
+    configCache.set(path, cached);
+    return { config: cached.config, path };
+  }
+  let text;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    configCache.delete(path);
+    const code = error.code ?? null;
     return {
-      config: unreadable(false, `The config file could not be read (${file.code ?? "unknown error"}).`),
+      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`),
       path
     };
   }
-  return { config: parseConfigText(file.text).config, path };
+  const config = parseConfigText(text).config;
+  setCachedConfig(path, {
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.ctimeMs,
+    size: info.size,
+    ino: info.ino,
+    config
+  });
+  return { config, path };
 };
 
 // src/service/config-template.ts
@@ -3216,8 +3257,7 @@ var createService = (options) => {
           }
           const before = await loadConfig();
           saved = await saveConfigForm(configPath, validated.value, { expectedText, expectedRevision, hooks });
-          const after = await loadConfig();
-          if (after.config.baseUrl !== before.config.baseUrl || after.config.apiKey !== before.config.apiKey) {
+          if (validated.value.baseUrl !== before.config.baseUrl || validated.value.apiKey !== before.config.apiKey) {
             lastGoodCards = null;
             lastGoodAt = null;
             lastFreshAt = null;
@@ -3234,8 +3274,7 @@ var createService = (options) => {
           }
           const before = await loadConfig();
           saved = await saveConfigRaw(configPath, value.text, { expectedText, expectedRevision, hooks });
-          const after = await loadConfig();
-          if (after.config.baseUrl !== before.config.baseUrl || after.config.apiKey !== before.config.apiKey) {
+          if (validated.values.baseUrl !== before.config.baseUrl || validated.values.apiKey !== before.config.apiKey) {
             lastGoodCards = null;
             lastGoodAt = null;
             lastFreshAt = null;
