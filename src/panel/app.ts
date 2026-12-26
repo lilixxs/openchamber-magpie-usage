@@ -3507,7 +3507,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     iconLabel: HTMLElement;
     remove: HTMLButtonElement;
   };
-  let mappingRows: MappingRow[] = [];
+  const mappingRows: MappingRow[] = [];
 
   type ThresholdRow = {
     row: HTMLElement;
@@ -3517,7 +3517,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     thresholdLabel: HTMLElement;
     remove: HTMLButtonElement;
   };
-  let thresholdRows: ThresholdRow[] = [];
+  const thresholdRows: ThresholdRow[] = [];
 
   const settingsBusy = (): boolean => settingsLoading || settingsSaving || settingsCreating;
   const isDirty = (): boolean => rawEdited || formEdited;
@@ -3780,11 +3780,18 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     preview.append(markNode(name.trim() === '' ? 'generic' : name.trim()));
   };
 
-  const updateMappingEmpty = (): void => {
-    mappingEmpty.hidden = mappingRows.length > 0;
+  const syncProviderRowsEmpty = (emptyEl: HTMLElement, rows: readonly unknown[]): void => {
+    emptyEl.hidden = rows.length > 0;
   };
 
   type ProviderRowLabelPrefix = 'settings.providerIcons' | 'settings.lowQuotaThresholds';
+
+  type ProviderRowBase = {
+    row: HTMLElement;
+    provider: HTMLInputElement;
+    providerLabel: HTMLElement;
+    remove: HTMLButtonElement;
+  };
 
   const setProviderRowRemoveLabel = (
     entry: { provider: HTMLInputElement; remove: HTMLButtonElement },
@@ -3816,89 +3823,124 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     });
   };
 
-  const addMappingRow = (provider = '', icon = 'generic', focus = false): void => {
-    if (mappingRows.length >= MAX_PROVIDER_ICONS) {
-      setActionStatus(t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS }), 'error');
+  const addProviderEntryRow = <Row extends ProviderRowBase>(options: {
+    rows: Row[];
+    maxCount: number;
+    limitErrorKey: 'settings.error.providerIcons.count' | 'settings.error.lowQuotaThresholds.count';
+    prefix: ProviderRowLabelPrefix;
+    valueKey: 'icon' | 'threshold';
+    rowClass: string;
+    provider: string;
+    providerMaxLength: number;
+    providerListId?: string;
+    listEl: HTMLElement;
+    emptyEl: HTMLElement;
+    addButton: HTMLButtonElement;
+    focus: boolean;
+    buildValueControl: () => { control: HTMLElement; input: HTMLInputElement; onInput?: () => void };
+    createEntry: (base: ProviderRowBase, value: HTMLInputElement, valueLabel: HTMLElement) => Row;
+    getValueLabel: (entry: Row) => HTMLElement;
+  }): void => {
+    const { rows, prefix, valueKey } = options;
+    if (rows.length >= options.maxCount) {
+      setActionStatus(t(options.limitErrorKey, { max: options.maxCount }), 'error');
       return;
     }
-    const row = el('div', 'mapping-row');
+    const row = el('div', options.rowClass);
     const providerField = el('label', 'mapping-field mapping-provider');
-    const providerSpan = el('span', '', t('settings.providerIcons.provider'));
-    providerField.append(providerSpan);
+    const providerSpan = el('span', '', t(`${prefix}.provider`));
     const providerInput = el('input', 'mapping-input');
     providerInput.type = 'text';
-    providerInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
+    providerInput.maxLength = options.providerMaxLength;
     providerInput.autocomplete = 'off';
     providerInput.spellcheck = false;
-    providerField.append(providerInput);
-    const iconField = el('label', 'mapping-field mapping-icon');
-    const iconSpan = el('span', '', t('settings.providerIcons.icon'));
-    iconField.append(iconSpan);
-    const iconWrap = el('span', 'icon-input-wrap');
-    const iconInput = el('input', 'mapping-input');
-    iconInput.type = 'text';
-    iconInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
-    iconInput.autocomplete = 'off';
-    iconInput.spellcheck = false;
-    iconInput.setAttribute('list', iconDatalist.id);
-    const preview = el('span', 'icon-preview');
-    preview.setAttribute('aria-hidden', 'true');
-    iconWrap.append(iconInput, preview);
-    iconField.append(iconWrap);
-    const removeButton = el(
-      'button',
-      'small-button secondary delete-row',
-      t('settings.providerIcons.remove'),
-    );
-    removeButton.type = 'button';
-    row.append(providerField, iconField, removeButton);
-    providerInput.value = provider;
-    iconInput.value = icon;
-    renderIconPreview(preview, icon);
+    if (options.providerListId !== undefined) providerInput.setAttribute('list', options.providerListId);
+    providerField.append(providerSpan, providerInput);
 
-    const entry: MappingRow = {
-      row,
-      provider: providerInput,
-      providerLabel: providerSpan,
-      icon: iconInput,
-      iconLabel: iconSpan,
-      remove: removeButton,
-    };
+    const valueField = el('label', `mapping-field mapping-${valueKey}`);
+    const valueSpan = el('span', '', t(`${prefix}.${valueKey}`));
+    const { control, input: valueInput, onInput } = options.buildValueControl();
+    valueField.append(valueSpan, control);
+
+    const removeButton = el('button', 'small-button secondary delete-row', t(`${prefix}.remove`));
+    removeButton.type = 'button';
+    row.append(providerField, valueField, removeButton);
+    providerInput.value = options.provider;
+
+    const entry = options.createEntry(
+      { row, provider: providerInput, providerLabel: providerSpan, remove: removeButton },
+      valueInput,
+      valueSpan,
+    );
 
     providerInput.addEventListener('input', () => {
       formEdited = true;
       updateDirtyLabel();
-      const index = mappingRows.indexOf(entry);
-      if (index !== -1) setProviderRowRemoveLabel(entry, index, 'settings.providerIcons');
+      const index = rows.indexOf(entry);
+      if (index !== -1) setProviderRowRemoveLabel(entry, index, prefix);
     });
-    iconInput.addEventListener('input', () => {
+    valueInput.addEventListener('input', () => {
       formEdited = true;
       updateDirtyLabel();
-      renderIconPreview(preview, iconInput.value);
+      onInput?.();
     });
     removeButton.addEventListener('click', () => {
-      const index = mappingRows.findIndex((item) => item.row === row);
-      if (index !== -1) mappingRows.splice(index, 1);
+      const index = rows.findIndex((item) => item.row === row);
+      if (index !== -1) rows.splice(index, 1);
       row.remove();
       formEdited = true;
       updateDirtyLabel();
-      updateMappingEmpty();
-      updateProviderRowLabels(mappingRows, 'settings.providerIcons', 'icon', (item) => item.iconLabel);
-      addMappingButton.focus();
+      syncProviderRowsEmpty(options.emptyEl, rows);
+      updateProviderRowLabels(rows, prefix, valueKey, options.getValueLabel);
+      options.addButton.focus();
     });
 
-    mappingRows.push(entry);
-    setProviderRowRemoveLabel(entry, mappingRows.length - 1, 'settings.providerIcons');
-    mappingList.append(row);
-    updateMappingEmpty();
-    if (focus) providerInput.focus();
+    rows.push(entry);
+    setProviderRowRemoveLabel(entry, rows.length - 1, prefix);
+    options.listEl.append(row);
+    syncProviderRowsEmpty(options.emptyEl, rows);
+    if (options.focus) providerInput.focus();
+  };
+
+  const addMappingRow = (provider = '', icon = 'generic', focus = false): void => {
+    addProviderEntryRow<MappingRow>({
+      rows: mappingRows,
+      maxCount: MAX_PROVIDER_ICONS,
+      limitErrorKey: 'settings.error.providerIcons.count',
+      prefix: 'settings.providerIcons',
+      valueKey: 'icon',
+      rowClass: 'mapping-row',
+      provider,
+      providerMaxLength: MAX_PROVIDER_ICON_LENGTH,
+      listEl: mappingList,
+      emptyEl: mappingEmpty,
+      addButton: addMappingButton,
+      focus,
+      buildValueControl: () => {
+        const iconWrap = el('span', 'icon-input-wrap');
+        const iconInput = el('input', 'mapping-input');
+        iconInput.type = 'text';
+        iconInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
+        iconInput.autocomplete = 'off';
+        iconInput.spellcheck = false;
+        iconInput.setAttribute('list', iconDatalist.id);
+        const preview = el('span', 'icon-preview');
+        preview.setAttribute('aria-hidden', 'true');
+        iconWrap.append(iconInput, preview);
+        iconInput.value = icon;
+        renderIconPreview(preview, icon);
+        return { control: iconWrap, input: iconInput, onInput: () => renderIconPreview(preview, iconInput.value) };
+      },
+      createEntry: (base, iconInput, iconLabel) => ({ ...base, icon: iconInput, iconLabel }),
+      getValueLabel: (item) => item.iconLabel,
+    });
   };
 
   const renderMappingRows = (icons: Record<string, string>): void => {
-    mappingRows = [];
+    mappingRows.length = 0;
     clear(mappingList);
     for (const key of Object.keys(icons)) addMappingRow(key, icons[key] ?? '', false);
-    updateMappingEmpty();
+    syncProviderRowsEmpty(mappingEmpty, mappingRows);
   };
 
   const refreshThresholdProviderOptions = (): void => {
@@ -3915,105 +3957,52 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     }
   };
 
-  const updateThresholdEmpty = (): void => {
-    thresholdEmpty.hidden = thresholdRows.length > 0;
-  };
-
   const addThresholdRow = (
     provider = '',
     threshold: number | string = DEFAULT_LOW_QUOTA_THRESHOLD,
     focus = false,
   ): void => {
-    if (thresholdRows.length >= MAX_LOW_QUOTA_THRESHOLDS) {
-      setActionStatus(
-        t('settings.error.lowQuotaThresholds.count', { max: MAX_LOW_QUOTA_THRESHOLDS }),
-        'error',
-      );
-      return;
-    }
-    const row = el('div', 'threshold-row');
-    const providerField = el('label', 'mapping-field mapping-provider');
-    const providerSpan = el('span', '', t('settings.lowQuotaThresholds.provider'));
-    providerField.append(providerSpan);
-    const providerInput = el('input', 'mapping-input');
-    providerInput.type = 'text';
-    providerInput.maxLength = MAX_LOW_QUOTA_PROVIDER_LENGTH;
-    providerInput.autocomplete = 'off';
-    providerInput.spellcheck = false;
-    providerInput.setAttribute('list', thresholdProviderDatalist.id);
-    providerField.append(providerInput);
-
-    const thresholdField = el('label', 'mapping-field mapping-threshold');
-    const thresholdSpan = el('span', '', t('settings.lowQuotaThresholds.threshold'));
-    thresholdField.append(thresholdSpan);
-    const thresholdWrap = el('div', 'input-with-unit');
-    const thresholdInput = el('input', 'number-input');
-    thresholdInput.type = 'number';
-    thresholdInput.min = String(MIN_LOW_QUOTA_THRESHOLD);
-    thresholdInput.max = String(MAX_LOW_QUOTA_THRESHOLD);
-    thresholdInput.step = 'any';
-    thresholdInput.inputMode = 'decimal';
-    thresholdInput.placeholder = `${MIN_LOW_QUOTA_THRESHOLD}–${MAX_LOW_QUOTA_THRESHOLD}`;
-    const thresholdUnit = el('span', 'input-unit', '%');
-    thresholdWrap.append(thresholdInput, thresholdUnit);
-    thresholdField.append(thresholdWrap);
-
-    const removeButton = el(
-      'button',
-      'small-button secondary delete-row',
-      t('settings.lowQuotaThresholds.remove'),
-    );
-    removeButton.type = 'button';
-    row.append(providerField, thresholdField, removeButton);
-    providerInput.value = provider;
-    thresholdInput.value = String(threshold);
-
-    const entry: ThresholdRow = {
-      row,
-      provider: providerInput,
-      providerLabel: providerSpan,
-      threshold: thresholdInput,
-      thresholdLabel: thresholdSpan,
-      remove: removeButton,
-    };
-
-    providerInput.addEventListener('input', () => {
-      formEdited = true;
-      updateDirtyLabel();
-      const index = thresholdRows.indexOf(entry);
-      if (index !== -1) setProviderRowRemoveLabel(entry, index, 'settings.lowQuotaThresholds');
+    addProviderEntryRow<ThresholdRow>({
+      rows: thresholdRows,
+      maxCount: MAX_LOW_QUOTA_THRESHOLDS,
+      limitErrorKey: 'settings.error.lowQuotaThresholds.count',
+      prefix: 'settings.lowQuotaThresholds',
+      valueKey: 'threshold',
+      rowClass: 'threshold-row',
+      provider,
+      providerMaxLength: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+      providerListId: thresholdProviderDatalist.id,
+      listEl: thresholdList,
+      emptyEl: thresholdEmpty,
+      addButton: addThresholdButton,
+      focus,
+      buildValueControl: () => {
+        const thresholdWrap = el('div', 'input-with-unit');
+        const thresholdInput = el('input', 'number-input');
+        thresholdInput.type = 'number';
+        thresholdInput.min = String(MIN_LOW_QUOTA_THRESHOLD);
+        thresholdInput.max = String(MAX_LOW_QUOTA_THRESHOLD);
+        thresholdInput.step = 'any';
+        thresholdInput.inputMode = 'decimal';
+        thresholdInput.placeholder = `${MIN_LOW_QUOTA_THRESHOLD}–${MAX_LOW_QUOTA_THRESHOLD}`;
+        thresholdWrap.append(thresholdInput, el('span', 'input-unit', '%'));
+        thresholdInput.value = String(threshold);
+        return { control: thresholdWrap, input: thresholdInput };
+      },
+      createEntry: (base, thresholdInput, thresholdLabel) => ({ ...base, threshold: thresholdInput, thresholdLabel }),
+      getValueLabel: (r) => r.thresholdLabel,
     });
-    thresholdInput.addEventListener('input', () => {
-      formEdited = true;
-      updateDirtyLabel();
-    });
-    removeButton.addEventListener('click', () => {
-      const index = thresholdRows.findIndex((item) => item.row === row);
-      if (index !== -1) thresholdRows.splice(index, 1);
-      row.remove();
-      formEdited = true;
-      updateDirtyLabel();
-      updateThresholdEmpty();
-      updateProviderRowLabels(thresholdRows, 'settings.lowQuotaThresholds', 'threshold', (r) => r.thresholdLabel);
-      addThresholdButton.focus();
-    });
-
-    thresholdRows.push(entry);
-    setProviderRowRemoveLabel(entry, thresholdRows.length - 1, 'settings.lowQuotaThresholds');
-    thresholdList.append(row);
-    updateThresholdEmpty();
-    if (focus) providerInput.focus();
   };
 
   const renderThresholdRows = (thresholds: Record<string, number>): void => {
     refreshThresholdProviderOptions();
-    thresholdRows = [];
+    thresholdRows.length = 0;
     clear(thresholdList);
     for (const key of Object.keys(thresholds)) {
       const value = thresholds[key];
       if (value !== undefined) addThresholdRow(key, value, false);
     }
-    updateThresholdEmpty();
+    syncProviderRowsEmpty(thresholdEmpty, thresholdRows);
   };
 
   /**
