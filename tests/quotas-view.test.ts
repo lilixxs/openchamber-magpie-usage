@@ -298,6 +298,26 @@ describe('logo mapping', () => {
     // A provider with no known mark and an unshipped icon stays generic.
     expect(logoFor({ provider: 'r-magpie/my-relay', icon: '__missing-icon__' })).toBe(GENERIC_LOGO);
   });
+
+  test('factory, cross-file, and post-construction built-in agents resolve with or without gateway icon', () => {
+    const expected: readonly [string, string][] = [
+      ['opencode', 'opencode'],
+      ['mimocode', 'mimocode'],
+      ['deveco', 'deveco-color'],
+      ['pi', 'pi'],
+      ['omo', 'omo'],
+      ['prime-agent', 'prime-agent'],
+      ['mu', 'mu'],
+      ['feynman', 'feynman'],
+      ['kigi', 'kigi'],
+      ['dsh', 'deepseek-color'],
+    ];
+    for (const [id, icon] of expected) {
+      expect(logoFor(`r-magpie/${id}`)).toBe(icon);
+      expect(logoFor({ provider: `r-magpie/${id}`, icon: null })).toBe(icon);
+      expect(logoFor({ provider: `r-magpie/${id}`, icon })).toBe(icon);
+    }
+  });
 });
 
 describe('the live payload decodes into rows', () => {

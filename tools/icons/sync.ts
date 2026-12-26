@@ -16,11 +16,11 @@ import {
   iconFileCandidates,
   mergeProviderIcons,
   parseAccountCardIcons,
-  parseAgentIcons,
   parseGoogleAppIcons,
   parseMarketIcons,
   parseMoreIcons,
   parseMovedCardIcons,
+  parsePackageAgentIcons,
   parsePresetIcons,
   parseStringConstants,
   type IconPair,
@@ -1343,7 +1343,7 @@ const fullSync = async (args: {
   const providerConstants = parseStringConstants(providerSources, gatewayConstants);
   const agentConstants = parseStringConstants(agentSources, gatewayConstants);
   const presets = parsePresetIcons(presetSource, providerConstants);
-  const agents = agentSources.flatMap((source) => parseAgentIcons(source, agentConstants));
+  const agents = parsePackageAgentIcons(agentSources, agentConstants);
   const googleApps = providerSources.flatMap((source) => parseGoogleAppIcons(source));
   const accountCards = providerSources.flatMap((source) => parseAccountCardIcons(source));
   const movedCards = providerSources.flatMap((source) =>
