@@ -88,6 +88,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 - Draws one bar per upstream `series` bucket, split into **input (including cache)** and **output**.
 - Displays fixed horizontal labels independent of `fontScale`: 7 labels (`MM-DD`) for 30 days and 6 labels (`HH`) for 24 hours, with edge labels aligned to the outer bars and middle labels centred.
+- **Keyboard accessibility**: non-empty charts expose a single Tab stop (`role="listbox"`, `aria-orientation="horizontal"`, `tabIndex = 0`) with each bar marked `role="option"` and linked via `aria-activedescendant` and `aria-describedby` to the accessible tooltip; use <kbd>ArrowLeft</kbd>, <kbd>ArrowRight</kbd>, <kbd>Home</kbd>, and <kbd>End</kbd> to move between buckets and <kbd>Escape</kbd> to dismiss the tooltip.
 
 <table>
 <tr>
@@ -325,7 +326,7 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 | `POST /config/save` | Body `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }` (`256 KiB` cap); rejects stale baselines with `409 config-conflict` and clears cached quota cards when `baseUrl`, `apiKey`, or `apiKeyEnv` changes. |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | Normalised usage summary. |
 | `GET /v1/magpie/quotas?kept=1` | Reads upstream cache first. |
-| `GET /v1/magpie/quotas?refresh=1` | Fetches fresh quota readings (requests inside `30s` return `throttled`). |
+| `GET /v1/magpie/quotas?refresh=1` | Fetches fresh quota readings (requests inside the `30s` throttle window return `throttled`, `stale`, and the remaining cooldown `retryAfterSeconds` for the panel countdown). |
 | `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | Reads config once and fetches usage and quotas in parallel, returning a `SnapshotReport` (`{ config, usage, quotas }`); `period` defaults to `today` (invalid values return `400 bad-request`, non-`GET` returns `405`). |
 
 - **Snapshot contract and panel fallback**: in `SnapshotReport`, `config` matches `GET /config` (exposes `apiKeyConfigured`, `apiKeyEnv`, `apiKeySource`, and `apiKeyEnvPresent`, and never returns `apiKey` or environment variable values), while `usage` and `quotas` are each wrapped as `SnapshotResult<T>` (`{ ok: true, value }` or `{ ok: false, error }`) so a failure in one section never blocks the rest of the response. For initial load, periodic refreshes, manual refreshes, and post-save refreshes that need fresh data, the panel calls `/v1/magpie/snapshot` by default (`kept=1` for automatic refreshes, `refresh=1` for manual and post-save refreshes), falling back to `/config`, `/v1/magpie/usage`, and `/v1/magpie/quotas` only when an older service returns `404`.
@@ -340,6 +341,7 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 ```text
 upstream-unauthorized (401)
 upstream-forbidden (403)
+upstream-rate-limited (429, parses Retry-After into retryAfterSeconds)
 upstream-status (other status)
 upstream-timeout (504)
 upstream-network (connection failed)
@@ -348,6 +350,8 @@ upstream-schema (shape mismatch)
 upstream-redirect (cross-origin redirect rejected)
 upstream-too-large (502, exceeds 4 MiB; localized in panel)
 ```
+
+- **Rate-limit backoff and stale-while-error recovery**: on upstream HTTP `429`, the service parses the `Retry-After` header (integer seconds or HTTP-date) into `retryAfterSeconds` and forwards it with `upstream-rate-limited`; the panel pauses automatic refreshes for that backoff window while still allowing manual retries. Whenever a request fails while previously cached usage or quota data is already loaded, the panel keeps the cached data visible with stale notices, displays a `warning`-tone banner, and switches the host `serviceStatus` badge to `degraded` (`badge.degraded`) until a subsequent fetch succeeds.
 
 ## Boundaries and security
 
