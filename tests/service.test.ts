@@ -2471,6 +2471,12 @@ describe('POST /config/test', () => {
       return { status: 200, body: JSON.stringify(sampleUsage) };
     });
     const errorGateway = await startGateway(() => ({ status: 500, body: JSON.stringify({ error: 'boom' }) }));
+    const badGateway = await startGateway(() => ({ status: 502, body: JSON.stringify({ error: 'bad gateway' }) }));
+    const rateLimitedGateway = await startGateway(() => ({
+      status: 429,
+      headers: { 'retry-after': '30' },
+      body: JSON.stringify({ error: 'too many requests' }),
+    }));
     const configPath = writeConfig(tempDir(), { baseUrl: deadUrl });
     const service = await startService({ configPath, upstreamTimeoutMs: 60 });
 
@@ -2483,6 +2489,17 @@ describe('POST /config/test', () => {
     const upstreamErr = JSON.parse((await post(service.url, '/config/test', { baseUrl: errorGateway.url })).body);
     expect(upstreamErr.status).toBe('upstream-error');
     expect(upstreamErr.httpStatus).toBe(500);
+    expect(upstreamErr.errorKind).toBe('upstream-status');
+
+    const upstream502 = JSON.parse((await post(service.url, '/config/test', { baseUrl: badGateway.url })).body);
+    expect(upstream502.status).toBe('upstream-error');
+    expect(upstream502.httpStatus).toBe(502);
+    expect(upstream502.errorKind).toBe('upstream-status');
+
+    const rateLimited = JSON.parse((await post(service.url, '/config/test', { baseUrl: rateLimitedGateway.url })).body);
+    expect(rateLimited.status).toBe('upstream-error');
+    expect(rateLimited.httpStatus).toBe(429);
+    expect(rateLimited.errorKind).toBe('upstream-rate-limited');
 
     const badUrl = await post(service.url, '/config/test', { baseUrl: 'http://remote.example.com' });
     expect(badUrl.status).toBe(400);

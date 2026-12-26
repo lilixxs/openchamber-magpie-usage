@@ -993,6 +993,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     | {
         ok: false;
         error: PanelError;
+        aborted?: boolean;
       };
 
   const normalizeRetryAfter = (value: unknown): number | undefined =>
@@ -1087,11 +1088,43 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     request: Parameters<HostClient['serviceRequest']>[0],
     includeStatus: boolean,
     mapServiceError: (error: ServiceErrorBody['error'], status: number) => Extract<Fetched, { ok: false }>,
+    signal?: AbortSignal,
   ): Promise<Fetched> => {
+    const abortedAnswer = (): Extract<Fetched, { ok: false }> => ({
+      ok: false,
+      error: { descriptor: { source: 'raw', text: '' } },
+      aborted: true,
+    });
+    if (signal?.aborted) {
+      return abortedAnswer();
+    }
     let result: { status: number; body: string };
     try {
-      result = await host.serviceRequest(request);
+      const requestPromise = host.serviceRequest(request);
+      if (signal) {
+        // Prevent unhandled rejections if the local abort wins the race.
+        requestPromise.catch(() => undefined);
+        let onAbort: (() => void) | undefined;
+        const abortPromise = new Promise<null>((resolve) => {
+          onAbort = () => resolve(null);
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+          const raced = await Promise.race([requestPromise, abortPromise]);
+          if (raced === null || signal.aborted) {
+            return abortedAnswer();
+          }
+          result = raced;
+        } finally {
+          if (onAbort) signal.removeEventListener('abort', onAbort);
+        }
+      } else {
+        result = await requestPromise;
+      }
     } catch (error) {
+      if (signal?.aborted) {
+        return abortedAnswer();
+      }
       return { ok: false, error: { descriptor: errorDescriptorFromHost(error) } };
     }
 
@@ -1134,7 +1167,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       }),
     );
 
-  const postJson = (path: string, body: unknown): Promise<Fetched> =>
+  const postJson = (path: string, body: unknown, signal?: AbortSignal): Promise<Fetched> =>
     requestJson(
       { method: 'POST', path, body: JSON.stringify(body) },
       false,
@@ -1157,6 +1190,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
           },
         };
       },
+      signal,
     );
 
   const recordRateLimit = (error: PanelError): void => {
@@ -3775,8 +3809,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   let settingsCreating = false;
   let settingsTesting = false;
   let settingsTestSeq = 0;
+  let settingsTestController: AbortController | null = null;
   let lastTestReport: ConnectionTestReport | null = null;
   let lastTestRequestError: ErrorDescriptor | null = null;
+  let actionStatusSource: 'general' | 'test-validation' = 'general';
   /** Observed presence of env var names in the service environment (never their values). */
   const knownEnvPresence = new Map<string, boolean>();
   let settingsCreateConfirm = false;
@@ -3860,12 +3896,18 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     actionStatus.dataset.tone = tone;
   };
 
-  const setActionStatus = (message = '', tone: 'neutral' | 'success' | 'error' = 'neutral'): void => {
+  const setActionStatus = (
+    message = '',
+    tone: 'neutral' | 'success' | 'error' = 'neutral',
+    source: 'general' | 'test-validation' = 'general',
+  ): void => {
+    actionStatusSource = message === '' ? 'general' : source;
     actionStatusState = message === '' ? null : { tone, text: message };
     renderActionStatus();
   };
 
   const setActionErrorStatus = (error: ErrorDescriptor, wrapperKey?: string): void => {
+    actionStatusSource = 'general';
     actionStatusState =
       wrapperKey === undefined ? { tone: 'error', error } : { tone: 'error', error, wrapperKey };
     renderActionStatus();
@@ -4063,7 +4105,21 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       titleText = t('settings.test.unreachable');
     } else {
       tone = 'error';
-      titleText = report.errorKind ? serviceErrorText(report.errorKind) : t('settings.test.upstreamError');
+      const base =
+        report.errorKind === 'upstream-rate-limited'
+          ? t('settings.test.rateLimited')
+          : report.errorKind
+            ? serviceErrorText(report.errorKind)
+            : t('settings.test.upstreamError');
+      const httpStatus =
+        typeof report.httpStatus === 'number' && Number.isFinite(report.httpStatus)
+          ? report.httpStatus
+          : undefined;
+      const statusIncluded = httpStatus !== undefined && base.includes(`HTTP ${httpStatus}`);
+      titleText =
+        httpStatus === undefined || statusIncluded
+          ? base
+          : t('settings.test.upstreamErrorWithStatus', { message: base, status: httpStatus });
     }
     testResultCard.dataset.tone = tone;
     testResultCard.append(
@@ -4072,12 +4128,23 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     );
   };
 
+  const hasConnectionTestState = (): boolean =>
+    settingsTesting || lastTestReport !== null || lastTestRequestError !== null;
+
   const resetConnectionTest = (): void => {
+    if (settingsTestController !== null) {
+      settingsTestController.abort();
+      settingsTestController = null;
+    }
     settingsTestSeq += 1;
     settingsTesting = false;
     lastTestReport = null;
     lastTestRequestError = null;
+    if (actionStatusSource === 'test-validation') {
+      setActionStatus('');
+    }
     renderConnectionTestResult();
+    renderSettingsControls();
   };
 
   const updateBaseUrlHint = (): void => {
@@ -4655,7 +4722,11 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     return issues;
   };
 
-  const showFormIssues = (issues: FormIssue[]): void => {
+  const showFormIssues = (
+    issues: FormIssue[],
+    statusMessage = t('settings.validation'),
+    statusSource: 'general' | 'test-validation' = 'general',
+  ): void => {
     clearFormErrors();
     const map: Record<FormField, HTMLElement> = {
       baseUrl: baseUrlError,
@@ -4690,7 +4761,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       if (issues.some((issue) => issue.field === field)) node.setAttribute('aria-invalid', 'true');
     }
     issues[0]?.focus.focus();
-    setActionStatus(t('settings.validation'), 'error');
+    setActionStatus(statusMessage, 'error', statusSource);
   };
 
   /**
@@ -4793,6 +4864,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     }
     draft = cloneValues(checked.values);
     setFormValues(draft);
+    resetConnectionTest();
     hideRawValidation();
     rawEditor.removeAttribute('aria-invalid');
     // The form now shows exactly what the raw text says: nothing is pending.
@@ -5299,6 +5371,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     settingsConflict = false;
     settingsRebuildNotice = false;
     settingsCreateConfirm = false;
+    resetConnectionTest();
     renderSettingsSurface();
 
     const answer = await fetchJson('/config/raw');
@@ -5574,14 +5647,22 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (settingsBusy() || settingsTesting || settingsRaw === null || settingsLoadError !== null) return;
     const issues = validateConnectionFields();
     if (issues.length > 0) {
-      showFormIssues(issues);
+      showFormIssues(issues, t('settings.test.validation'), 'test-validation');
       return;
     }
     clearFormErrors();
+    if (actionStatusSource === 'test-validation') {
+      setActionStatus('');
+    }
     const endpoint = normaliseBaseUrl(baseUrlInput.value);
     const keyValue = apiKeyInput.value.trim() === '' ? null : apiKeyInput.value;
     const keyEnvValue = apiKeyEnvInput.value.trim() === '' ? null : apiKeyEnvInput.value.trim();
 
+    if (settingsTestController !== null) {
+      settingsTestController.abort();
+    }
+    const controller = new AbortController();
+    settingsTestController = controller;
     const sessionSeq = settingsSessionSeq;
     const testSeq = ++settingsTestSeq;
     settingsTesting = true;
@@ -5590,13 +5671,26 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     renderConnectionTestResult();
     renderSettingsControls();
 
-    const answer = await postJson('/config/test', {
-      baseUrl: endpoint.ok ? endpoint.baseUrl : baseUrlInput.value,
-      apiKey: keyValue,
-      apiKeyEnv: keyEnvValue,
-    });
-    if (disposed || !settingsOpen || sessionSeq !== settingsSessionSeq || testSeq !== settingsTestSeq) {
+    const answer = await postJson(
+      '/config/test',
+      {
+        baseUrl: endpoint.ok ? endpoint.baseUrl : baseUrlInput.value,
+        apiKey: keyValue,
+        apiKeyEnv: keyEnvValue,
+      },
+      controller.signal,
+    );
+    if (
+      controller.signal.aborted ||
+      disposed ||
+      !settingsOpen ||
+      sessionSeq !== settingsSessionSeq ||
+      testSeq !== settingsTestSeq
+    ) {
       return;
+    }
+    if (settingsTestController === controller) {
+      settingsTestController = null;
     }
     settingsTesting = false;
     if (!answer.ok) {
@@ -5660,26 +5754,26 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     formEdited = true;
     updateDirtyLabel();
     updateBaseUrlHint();
-    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
+    if (hasConnectionTestState()) resetConnectionTest();
   });
   apiKeyInput.addEventListener('input', () => {
     formEdited = true;
     updateDirtyLabel();
     updateApiKeyIndicator();
-    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
+    if (hasConnectionTestState()) resetConnectionTest();
   });
   apiKeyEnvInput.addEventListener('input', () => {
     formEdited = true;
     updateDirtyLabel();
     updateApiKeyIndicator();
-    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
+    if (hasConnectionTestState()) resetConnectionTest();
   });
   apiKeyEnvClear.addEventListener('click', () => {
     apiKeyEnvInput.value = '';
     formEdited = true;
     updateDirtyLabel();
     updateApiKeyIndicator();
-    if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
+    if (hasConnectionTestState()) resetConnectionTest();
     apiKeyEnvInput.focus();
   });
   apiKeyToggle.addEventListener('click', () => {
@@ -5694,6 +5788,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     formEdited = true;
     updateDirtyLabel();
     updateApiKeyIndicator();
+    if (hasConnectionTestState()) resetConnectionTest();
     apiKeyInput.focus();
   });
   refreshInput.addEventListener('input', () => {
@@ -5721,6 +5816,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     // CRLF file stays CRLF and an untouched draft still equals the baseline.
     const text = rawEditor.value;
     draftRaw = settingsLineEnding === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text;
+    if (settingsTesting) resetConnectionTest();
     rawEdited = draftRaw !== settingsBaselineText;
     updateDirtyLabel();
     hideRawValidation();
@@ -5866,6 +5962,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       // Wipe any open plaintext `apiKey` from the DOM and the draft closures;
       // a disposed panel must not keep the key in memory.
       closeSettings(true, false);
+      resetConnectionTest();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('keydown', onDocumentKeyDown);
       clearTooltipCloseTimer();

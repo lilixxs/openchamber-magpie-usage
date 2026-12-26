@@ -5734,6 +5734,285 @@ describe('settings modal: apiKeyEnv, active key source, and connection test', ()
     }
   });
 
+  test('connection test clears result on apiKeyClear and on Config code -> Form tab sync', async () => {
+    const host = makeHost((req) => {
+      if (req.method === 'POST' && req.path === '/config/test') {
+        return json({
+          ok: true,
+          status: 'ok',
+          endpoint: 'https://magpie.example.com',
+          keySource: 'config',
+          apiKeyEnv: null,
+          envMissing: false,
+          message: 'Connected.',
+        });
+      }
+      return respondOk(req);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const testBtn = root.querySelector('#settings-test-connection') as HTMLButtonElement;
+    const resultCard = root.querySelector('#settings-test-result') as HTMLElement;
+    const keyInput = formInput('#settings-api-key');
+    const apiKeyClear = keyInput.parentElement?.querySelectorAll('button')[1] as HTMLButtonElement;
+    expect(apiKeyClear).toBeDefined();
+
+    // 1. Run test -> green card appears; clicking apiKeyClear immediately hides it.
+    testBtn.click();
+    await drain();
+    expect(resultCard.hidden).toBe(false);
+    expect(resultCard.dataset.tone).toBe('success');
+
+    apiKeyClear.click();
+    await tick();
+    expect(keyInput.value).toBe('');
+    expect(resultCard.hidden).toBe(true);
+
+    // 2. Run test again -> switch to Config code tab, change baseUrl, switch back to Form -> card hides.
+    testBtn.click();
+    await drain();
+    expect(resultCard.hidden).toBe(false);
+
+    (root.querySelector('#settings-raw-tab') as HTMLButtonElement).click();
+    await tick();
+    const rawEditor = root.querySelector('#settings-raw-editor') as HTMLTextAreaElement;
+    setAndFire(rawEditor, rawEditor.value.replace('https://magpie.test', 'https://other.example.com'));
+    await tick();
+
+    (root.querySelector('#settings-form-tab') as HTMLButtonElement).click();
+    await tick();
+    expect(formInput('#settings-base-url').value).toBe('https://other.example.com');
+    expect(resultCard.hidden).toBe(true);
+  });
+
+  test('in-flight connection test aborts on credential edit/clear/close and never pollutes knownEnvPresence', async () => {
+    let resolveTest: ((reply: Reply) => void) | null = null;
+    const host = makeHost((req) => {
+      if (req.method === 'POST' && req.path === '/config/test') {
+        return new Promise<Reply>((resolve) => {
+          resolveTest = resolve;
+        });
+      }
+      return respondOk(req);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const testBtn = root.querySelector('#settings-test-connection') as HTMLButtonElement;
+    const resultCard = root.querySelector('#settings-test-result') as HTMLElement;
+    const envInput = formInput('#settings-api-key-env');
+    const sourceEl = root.querySelector('#settings-key-source') as HTMLElement;
+
+    // Set an unseen env var name and start a slow test.
+    setAndFire(envInput, 'SLOW_ENV_KEY');
+    await tick();
+    expect(sourceEl.dataset.source).toBe('draft');
+
+    testBtn.click();
+    await tick();
+    expect(testBtn.disabled).toBe(true);
+    expect(text(testBtn)).toBe('Testing…');
+    expect(resultCard.hidden).toBe(false);
+    expect(resolveTest).not.toBeNull();
+
+    // Edit credentials while the test is still in-flight: button unlocks immediately and card hides.
+    setAndFire(envInput, 'NEW_ENV_KEY');
+    await tick();
+    expect(testBtn.disabled).toBe(false);
+    expect(text(testBtn)).toBe('Test connection');
+    expect(resultCard.hidden).toBe(true);
+
+    // Resolve the stale in-flight test claiming SLOW_ENV_KEY is present.
+    const staleResolve = resolveTest as unknown as (reply: Reply) => void;
+    resolveTest = null;
+    staleResolve(
+      json({
+        ok: true,
+        status: 'ok',
+        endpoint: 'https://magpie.example.com',
+        keySource: 'env',
+        apiKeyEnv: 'SLOW_ENV_KEY',
+        envMissing: false,
+        message: 'Connected.',
+      }),
+    );
+    await drain();
+
+    // Stale response must be ignored: result card remains hidden and SLOW_ENV_KEY is still unknown (draft).
+    expect(resultCard.hidden).toBe(true);
+    setAndFire(envInput, 'SLOW_ENV_KEY');
+    await tick();
+    expect(sourceEl.dataset.source).toBe('draft');
+
+    // Start another in-flight test, then close the modal before it settles.
+    testBtn.click();
+    await tick();
+    expect(testBtn.disabled).toBe(true);
+    expect(resolveTest).not.toBeNull();
+
+    (root.querySelector('.settings-close') as HTMLButtonElement).click();
+    await tick();
+    const lateCloseResolve = resolveTest as unknown as (reply: Reply) => void;
+    resolveTest = null;
+    lateCloseResolve(
+      json({
+        ok: true,
+        status: 'ok',
+        endpoint: 'https://magpie.example.com',
+        keySource: 'env',
+        apiKeyEnv: 'SLOW_ENV_KEY',
+        envMissing: false,
+        message: 'Connected.',
+      }),
+    );
+    await drain();
+    expect(resultCard.hidden).toBe(true);
+  });
+
+  test('connection test validation error avoids save copy and clears when re-tested cleanly', async () => {
+    const host = makeHost((req) => {
+      if (req.method === 'POST' && req.path === '/config/test') {
+        return json({
+          ok: true,
+          status: 'ok',
+          endpoint: 'https://magpie.example.com',
+          keySource: 'config',
+          apiKeyEnv: null,
+          envMissing: false,
+          message: 'Connected.',
+        });
+      }
+      return respondOk(req);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const testBtn = root.querySelector('#settings-test-connection') as HTMLButtonElement;
+    const resultCard = root.querySelector('#settings-test-result') as HTMLElement;
+    const baseUrlInput = formInput('#settings-base-url');
+
+    // Invalid baseUrl -> footer shows test-specific validation copy, NOT "nothing was saved".
+    setAndFire(baseUrlInput, 'http://remote.example.com');
+    await tick();
+    testBtn.click();
+    await tick();
+    expect(actionStatusText()).toContain('Fix the highlighted connection fields before testing.');
+    expect(actionStatusText()).not.toContain('nothing was saved');
+    expect(resultCard.hidden).toBe(true);
+
+    // Fix baseUrl and re-test -> stale validation status clears and green success card renders.
+    setAndFire(baseUrlInput, 'https://magpie.example.com');
+    await tick();
+    testBtn.click();
+    await drain();
+    expect(actionStatusText()).toBe('');
+    expect(resultCard.hidden).toBe(false);
+    expect(resultCard.dataset.tone).toBe('success');
+  });
+
+  test('connection test renders upstream HTTP status without duplication and dedicated 429 copy', async () => {
+    let nextReply: Reply = json({
+      ok: false,
+      status: 'upstream-error',
+      endpoint: 'https://magpie.example.com',
+      keySource: 'config',
+      apiKeyEnv: null,
+      envMissing: false,
+      httpStatus: 500,
+      errorKind: 'upstream-status',
+      message: 'Gateway returned HTTP 500.',
+    });
+    const host = makeHost((req) => {
+      if (req.method === 'POST' && req.path === '/config/test') return nextReply;
+      return respondOk(req);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const testBtn = root.querySelector('#settings-test-connection') as HTMLButtonElement;
+    const resultCard = root.querySelector('#settings-test-result') as HTMLElement;
+
+    // 1. Upstream HTTP 500 renders HTTP 500 once.
+    testBtn.click();
+    await drain();
+    expect(resultCard.hidden).toBe(false);
+    expect(resultCard.dataset.tone).toBe('error');
+    const title500 = text(resultCard.querySelector('.connection-test-title'));
+    expect(title500).toContain('HTTP 500');
+    expect(title500.match(/HTTP 500/g)?.length).toBe(1);
+
+    // 2. Upstream HTTP 429 renders manual-test rate-limit copy (no auto-refresh pause mention, single HTTP 429).
+    nextReply = json({
+      ok: false,
+      status: 'upstream-error',
+      endpoint: 'https://magpie.example.com',
+      keySource: 'config',
+      apiKeyEnv: null,
+      envMissing: false,
+      httpStatus: 429,
+      errorKind: 'upstream-rate-limited',
+      message: 'Rate limited.',
+    });
+    testBtn.click();
+    await drain();
+    const title429 = text(resultCard.querySelector('.connection-test-title'));
+    expect(title429).toContain('HTTP 429');
+    expect(title429.match(/HTTP 429/g)?.length).toBe(1);
+    expect(title429.toLowerCase()).not.toContain('auto-refresh');
+  });
+
+  test('connection test in zh-CN renders dedicated 429 copy and HTTP 502 status without duplication', async () => {
+    let nextReply: Reply = json({
+      ok: false,
+      status: 'upstream-error',
+      endpoint: 'https://magpie.example.com',
+      keySource: 'config',
+      apiKeyEnv: null,
+      envMissing: false,
+      httpStatus: 429,
+      errorKind: 'upstream-rate-limited',
+      message: 'Rate limited.',
+    });
+    const host = makeHost((req) => {
+      if (req.method === 'POST' && req.path === '/config/test') return nextReply;
+      return respondOk(req);
+    });
+    start(host, { locale: 'zh-CN' });
+    await drain();
+    await openSettings();
+
+    const zhTestBtn = root.querySelector('#settings-test-connection') as HTMLButtonElement;
+    const zhResultCard = root.querySelector('#settings-test-result') as HTMLElement;
+
+    zhTestBtn.click();
+    await drain();
+    const zhTitle429 = text(zhResultCard.querySelector('.connection-test-title'));
+    expect(zhTitle429).toContain('HTTP 429');
+    expect(zhTitle429).not.toContain('自动刷新');
+
+    nextReply = json({
+      ok: false,
+      status: 'upstream-error',
+      endpoint: 'https://magpie.example.com',
+      keySource: 'config',
+      apiKeyEnv: null,
+      envMissing: false,
+      httpStatus: 502,
+      errorKind: 'upstream-status',
+      message: 'Bad Gateway.',
+    });
+    zhTestBtn.click();
+    await drain();
+    const zhTitle502 = text(zhResultCard.querySelector('.connection-test-title'));
+    expect(zhTitle502).toContain('HTTP 502');
+    expect(zhTitle502.match(/HTTP 502/g)?.length).toBe(1);
+  });
+
   test('zh-CN localizes unreadable file notices and unavailable host.storage', async () => {
     const unreadableConfig = configReport({
       present: false,
