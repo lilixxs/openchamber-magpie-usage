@@ -150,66 +150,85 @@ var parseLanguageValue = (raw) => {
   }
   return { ok: true, value: raw };
 };
-var MAX_PROVIDER_ICONS = 200;
-var MAX_PROVIDER_ICON_LENGTH = 80;
-var DEFAULT_PROVIDER_ICONS = Object.freeze({ "~keys": "magpie" });
-var parseProviderIcons = (value) => {
-  const icons = {};
+var defineOwnProperty = (target, key, value) => {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+};
+var parseConfigMap = (value, spec) => {
+  const result = {};
   if (!isRecord(value))
-    return icons;
+    return result;
   let count = 0;
   for (const key of Object.keys(value)) {
-    if (count >= MAX_PROVIDER_ICONS)
+    if (count >= spec.maxEntries)
       break;
-    if (key === "" || key.length > MAX_PROVIDER_ICON_LENGTH)
+    if (key === "" || key.length > spec.maxKeyLength)
       continue;
     if (!Object.prototype.hasOwnProperty.call(value, key))
       continue;
-    const raw = value[key];
-    if (typeof raw !== "string" || raw === "" || raw.length > MAX_PROVIDER_ICON_LENGTH)
+    const parsed = spec.parseValue(value[key]);
+    if (parsed === undefined)
       continue;
-    Object.defineProperty(icons, key, {
-      value: raw,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    defineOwnProperty(result, key, parsed);
     count += 1;
   }
-  return icons;
+  return result;
 };
+var validateConfigMap = (raw, spec) => {
+  const result = {};
+  if (raw === undefined)
+    return { ok: true, value: result };
+  if (!isRecord(raw)) {
+    return { ok: false, message: `${spec.field} must be a JSON object.` };
+  }
+  const names = Object.keys(raw);
+  if (names.length > spec.maxEntries) {
+    return { ok: false, message: `${spec.field} must have at most ${spec.maxEntries} entries.` };
+  }
+  for (const name of names) {
+    if (name.length === 0 || name.length > spec.maxKeyLength) {
+      return {
+        ok: false,
+        message: `${spec.field} keys must be non-empty strings of at most ${spec.maxKeyLength} characters.`
+      };
+    }
+    const parsed = spec.parseValue(raw[name]);
+    if (parsed === undefined) {
+      return { ok: false, message: spec.valueError };
+    }
+    defineOwnProperty(result, name, parsed);
+  }
+  return { ok: true, value: result };
+};
+var MAX_PROVIDER_ICONS = 200;
+var MAX_PROVIDER_ICON_LENGTH = 80;
+var DEFAULT_PROVIDER_ICONS = Object.freeze({ "~keys": "magpie" });
+var PROVIDER_ICONS_SPEC = {
+  field: "providerIcons",
+  maxEntries: MAX_PROVIDER_ICONS,
+  maxKeyLength: MAX_PROVIDER_ICON_LENGTH,
+  parseValue: (raw) => typeof raw === "string" && raw.length > 0 && raw.length <= MAX_PROVIDER_ICON_LENGTH ? raw : undefined,
+  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+};
+var parseProviderIcons = (value) => parseConfigMap(value, PROVIDER_ICONS_SPEC);
 var DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
 var MIN_LOW_QUOTA_THRESHOLD = 0;
 var MAX_LOW_QUOTA_THRESHOLD = 100;
 var MAX_LOW_QUOTA_THRESHOLDS = 200;
 var MAX_LOW_QUOTA_PROVIDER_LENGTH = 80;
 var DEFAULT_LOW_QUOTA_THRESHOLDS = Object.freeze({});
-var parseLowQuotaThresholds = (value) => {
-  const thresholds = {};
-  if (!isRecord(value))
-    return thresholds;
-  let count = 0;
-  for (const key of Object.keys(value)) {
-    if (count >= MAX_LOW_QUOTA_THRESHOLDS)
-      break;
-    if (key === "" || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH)
-      continue;
-    if (!Object.prototype.hasOwnProperty.call(value, key))
-      continue;
-    const raw = value[key];
-    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < MIN_LOW_QUOTA_THRESHOLD || raw > MAX_LOW_QUOTA_THRESHOLD) {
-      continue;
-    }
-    Object.defineProperty(thresholds, key, {
-      value: raw === 0 ? 0 : raw,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
-    count += 1;
-  }
-  return thresholds;
+var LOW_QUOTA_THRESHOLDS_SPEC = {
+  field: "lowQuotaThresholds",
+  maxEntries: MAX_LOW_QUOTA_THRESHOLDS,
+  maxKeyLength: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+  parseValue: (raw) => typeof raw === "number" && Number.isFinite(raw) && raw >= MIN_LOW_QUOTA_THRESHOLD && raw <= MAX_LOW_QUOTA_THRESHOLD ? raw === 0 ? 0 : raw : undefined,
+  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
 };
+var parseLowQuotaThresholds = (value) => parseConfigMap(value, LOW_QUOTA_THRESHOLDS_SPEC);
 var parseCardOrderDetailed = (value) => {
   if (value === undefined)
     return { order: [], invalid: false, message: null };
@@ -277,71 +296,12 @@ var validateConfigSettingsValues = (raw) => {
       cardOrder.push(entry);
     }
   }
-  const providerIcons = {};
-  if (raw.providerIcons !== undefined) {
-    if (!isRecord(raw.providerIcons)) {
-      return { ok: false, message: "providerIcons must be a JSON object." };
-    }
-    const names = Object.keys(raw.providerIcons);
-    if (names.length > MAX_PROVIDER_ICONS) {
-      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
-    }
-    for (const name of names) {
-      if (name.length === 0 || name.length > MAX_PROVIDER_ICON_LENGTH) {
-        return {
-          ok: false,
-          message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
-        };
-      }
-      const value = raw.providerIcons[name];
-      if (typeof value !== "string" || value.length === 0 || value.length > MAX_PROVIDER_ICON_LENGTH) {
-        return {
-          ok: false,
-          message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
-        };
-      }
-      Object.defineProperty(providerIcons, name, {
-        value,
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
-    }
-  }
-  const lowQuotaThresholds = {};
-  if (raw.lowQuotaThresholds !== undefined) {
-    if (!isRecord(raw.lowQuotaThresholds)) {
-      return { ok: false, message: "lowQuotaThresholds must be a JSON object." };
-    }
-    const names = Object.keys(raw.lowQuotaThresholds);
-    if (names.length > MAX_LOW_QUOTA_THRESHOLDS) {
-      return {
-        ok: false,
-        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`
-      };
-    }
-    for (const name of names) {
-      if (name.length === 0 || name.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
-        return {
-          ok: false,
-          message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`
-        };
-      }
-      const value = raw.lowQuotaThresholds[name];
-      if (typeof value !== "number" || !Number.isFinite(value) || value < MIN_LOW_QUOTA_THRESHOLD || value > MAX_LOW_QUOTA_THRESHOLD) {
-        return {
-          ok: false,
-          message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
-        };
-      }
-      Object.defineProperty(lowQuotaThresholds, name, {
-        value: value === 0 ? 0 : value,
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
-    }
-  }
+  const providerIcons = validateConfigMap(raw.providerIcons, PROVIDER_ICONS_SPEC);
+  if (!providerIcons.ok)
+    return { ok: false, message: providerIcons.message };
+  const lowQuotaThresholds = validateConfigMap(raw.lowQuotaThresholds, LOW_QUOTA_THRESHOLDS_SPEC);
+  if (!lowQuotaThresholds.ok)
+    return { ok: false, message: lowQuotaThresholds.message };
   return {
     ok: true,
     value: {
@@ -352,8 +312,8 @@ var validateConfigSettingsValues = (raw) => {
       fontScale: fontScale.value,
       language: language.value,
       cardOrder,
-      providerIcons,
-      lowQuotaThresholds
+      providerIcons: providerIcons.value,
+      lowQuotaThresholds: lowQuotaThresholds.value
     }
   };
 };
@@ -2025,7 +1985,45 @@ var invalidConfig = (issue, message) => ({
     issues: [issue]
   }
 });
-var materialiseIconMap = (node) => {
+var defineOwnProperty2 = (target, key, value) => {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+};
+var findRootProperty = (tree, key) => {
+  if (!tree || tree.type !== "object" || !tree.children)
+    return;
+  let found;
+  for (const child of tree.children) {
+    if (child.type !== "property")
+      continue;
+    if (child.children?.[0]?.value === key)
+      found = child;
+  }
+  return found;
+};
+var PROVIDER_ICONS_AST_SPEC = {
+  field: "providerIcons",
+  maxEntries: MAX_PROVIDER_ICONS,
+  maxKeyLength: MAX_PROVIDER_ICON_LENGTH,
+  extractNodeValue: (valueNode) => valueNode.type === "string" ? valueNode.value : null,
+  parseMap: parseProviderIcons,
+  validateValueNode: (valueNode) => valueNode && valueNode.type === "string" && typeof valueNode.value === "string" && valueNode.value.length > 0 && valueNode.value.length <= MAX_PROVIDER_ICON_LENGTH ? valueNode.value : undefined,
+  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+};
+var LOW_QUOTA_THRESHOLDS_AST_SPEC = {
+  field: "lowQuotaThresholds",
+  maxEntries: MAX_LOW_QUOTA_THRESHOLDS,
+  maxKeyLength: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+  extractNodeValue: (valueNode) => valueNode.type === "number" && typeof valueNode.value === "number" ? valueNode.value : null,
+  parseMap: parseLowQuotaThresholds,
+  validateValueNode: (valueNode) => valueNode && valueNode.type === "number" && typeof valueNode.value === "number" && Number.isFinite(valueNode.value) && valueNode.value >= MIN_LOW_QUOTA_THRESHOLD && valueNode.value <= MAX_LOW_QUOTA_THRESHOLD ? valueNode.value === 0 ? 0 : valueNode.value : undefined,
+  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
+};
+var materialiseConfigMap = (node, spec) => {
   const bag = {};
   if (node.type !== "object" || !node.children)
     return bag;
@@ -2036,33 +2034,19 @@ var materialiseIconMap = (node) => {
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== "string" || !valueNode)
       continue;
-    Object.defineProperty(bag, keyNode.value, {
-      value: valueNode.type === "string" ? valueNode.value : null,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
+    defineOwnProperty2(bag, keyNode.value, spec.extractNodeValue(valueNode));
   }
   return bag;
 };
-var providerIconsFromTree = (tree) => {
-  if (!tree || tree.type !== "object" || !tree.children)
-    return null;
-  let valueNode;
-  for (const child of tree.children) {
-    if (child.type !== "property")
-      continue;
-    const key = child.children?.[0]?.value;
-    if (key === "providerIcons")
-      valueNode = child.children?.[1];
-  }
+var configMapFromTree = (tree, spec) => {
+  const valueNode = findRootProperty(tree, spec.field)?.children?.[1];
   if (!valueNode)
     return null;
   if (valueNode.type !== "object")
     return {};
-  return parseProviderIcons(materialiseIconMap(valueNode));
+  return spec.parseMap(materialiseConfigMap(valueNode, spec));
 };
-var provedProviderIcons = (property, body) => {
+var provedConfigMap = (property, body, spec) => {
   const valueNode = property.children?.[1];
   if (!valueNode || valueNode.length <= 0)
     return null;
@@ -2076,60 +2060,7 @@ var provedProviderIcons = (property, body) => {
   const node = parseTree2(slice, [], JSONC_PARSE_OPTIONS);
   if (!node || node.type !== "object")
     return null;
-  return parseProviderIcons(materialiseIconMap(node));
-};
-var materialiseThresholdMap = (node) => {
-  const bag = {};
-  if (node.type !== "object" || !node.children)
-    return bag;
-  for (const child of node.children) {
-    if (child.type !== "property")
-      continue;
-    const keyNode = child.children?.[0];
-    const valueNode = child.children?.[1];
-    if (!keyNode || typeof keyNode.value !== "string" || !valueNode)
-      continue;
-    Object.defineProperty(bag, keyNode.value, {
-      value: valueNode.type === "number" && typeof valueNode.value === "number" ? valueNode.value : null,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
-  }
-  return bag;
-};
-var lowQuotaThresholdsFromTree = (tree) => {
-  if (!tree || tree.type !== "object" || !tree.children)
-    return null;
-  let valueNode;
-  for (const child of tree.children) {
-    if (child.type !== "property")
-      continue;
-    const key = child.children?.[0]?.value;
-    if (key === "lowQuotaThresholds")
-      valueNode = child.children?.[1];
-  }
-  if (!valueNode)
-    return null;
-  if (valueNode.type !== "object")
-    return {};
-  return parseLowQuotaThresholds(materialiseThresholdMap(valueNode));
-};
-var provedLowQuotaThresholds = (property, body) => {
-  const valueNode = property.children?.[1];
-  if (!valueNode || valueNode.length <= 0)
-    return null;
-  const slice = body.slice(valueNode.offset, valueNode.offset + valueNode.length);
-  if (slice.trim() === "")
-    return null;
-  const errors = [];
-  parse2(slice, errors, JSONC_PARSE_OPTIONS);
-  if (errors.length > 0)
-    return null;
-  const node = parseTree2(slice, [], JSONC_PARSE_OPTIONS);
-  if (!node || node.type !== "object")
-    return null;
-  return parseLowQuotaThresholds(materialiseThresholdMap(node));
+  return spec.parseMap(materialiseConfigMap(node, spec));
 };
 var parseConfigText = (text) => {
   const inspection = inspectConfigDocument(text);
@@ -2150,10 +2081,10 @@ var parseConfigText = (text) => {
   if (!parsed.ok) {
     return invalidConfig({ field: parsed.field, kind: "invalid", message: parsed.message }, parsed.message);
   }
-  const icons = providerIconsFromTree(inspection.tree);
+  const icons = configMapFromTree(inspection.tree, PROVIDER_ICONS_AST_SPEC);
   if (icons !== null)
     parsed.config.providerIcons = icons;
-  const thresholds = lowQuotaThresholdsFromTree(inspection.tree);
+  const thresholds = configMapFromTree(inspection.tree, LOW_QUOTA_THRESHOLDS_AST_SPEC);
   if (thresholds !== null)
     parsed.config.lowQuotaThresholds = thresholds;
   return { config: parsed.config };
@@ -2301,7 +2232,7 @@ var recoverConfigValues = (text) => {
     defaulted.add("providerIcons");
   } else {
     const property = uniqueProperty("providerIcons");
-    const proved = property ? provedProviderIcons(property, body) : null;
+    const proved = property ? provedConfigMap(property, body, PROVIDER_ICONS_AST_SPEC) : null;
     if (proved !== null) {
       result.values.providerIcons = proved;
       restored.add("providerIcons");
@@ -2313,7 +2244,7 @@ var recoverConfigValues = (text) => {
     defaulted.add("lowQuotaThresholds");
   } else {
     const property = uniqueProperty("lowQuotaThresholds");
-    const proved = property ? provedLowQuotaThresholds(property, body) : null;
+    const proved = property ? provedConfigMap(property, body, LOW_QUOTA_THRESHOLDS_AST_SPEC) : null;
     if (proved !== null) {
       result.values.lowQuotaThresholds = proved;
       restored.add("lowQuotaThresholds");
@@ -2373,23 +2304,11 @@ var setCardOrderText = (text, order, inspection) => {
     return null;
   return applyCardOrderToTree(body, bom, checked.tree, order);
 };
-var findRootProperty = (tree, key) => {
-  if (!tree || tree.type !== "object" || !tree.children)
-    return;
-  let found;
-  for (const child of tree.children) {
-    if (child.type !== "property")
-      continue;
-    if (child.children?.[0]?.value === key)
-      found = child;
-  }
-  return found;
-};
-var validateProviderIconsNode = (node) => {
+var validateConfigMapNode = (node, spec) => {
   if (!node || node.type !== "object" || !node.children) {
-    return { ok: false, message: "providerIcons must be a JSON object." };
+    return { ok: false, message: `${spec.field} must be a JSON object.` };
   }
-  const icons = {};
+  const result = {};
   let count = 0;
   for (const child of node.children) {
     if (child.type !== "property")
@@ -2397,78 +2316,27 @@ var validateProviderIconsNode = (node) => {
     const keyNode = child.children?.[0];
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== "string") {
-      return { ok: false, message: "providerIcons keys must be strings." };
+      return { ok: false, message: `${spec.field} keys must be strings.` };
     }
     const key = keyNode.value;
-    if (key.length === 0 || key.length > MAX_PROVIDER_ICON_LENGTH) {
+    if (key.length === 0 || key.length > spec.maxKeyLength) {
       return {
         ok: false,
-        message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+        message: `${spec.field} keys must be non-empty strings of at most ${spec.maxKeyLength} characters.`
       };
     }
-    if (!valueNode || valueNode.type !== "string" || typeof valueNode.value !== "string" || valueNode.value.length === 0 || valueNode.value.length > MAX_PROVIDER_ICON_LENGTH) {
-      return {
-        ok: false,
-        message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
-      };
+    const value = spec.validateValueNode(valueNode);
+    if (value === undefined) {
+      return { ok: false, message: spec.valueError };
     }
-    if (!Object.hasOwn(icons, key))
+    if (!Object.hasOwn(result, key))
       count += 1;
-    Object.defineProperty(icons, key, {
-      value: valueNode.value,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
-    if (count > MAX_PROVIDER_ICONS) {
-      return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
+    defineOwnProperty2(result, key, value);
+    if (count > spec.maxEntries) {
+      return { ok: false, message: `${spec.field} must have at most ${spec.maxEntries} entries.` };
     }
   }
-  return { ok: true, value: icons };
-};
-var validateLowQuotaThresholdsNode = (node) => {
-  if (!node || node.type !== "object" || !node.children) {
-    return { ok: false, message: "lowQuotaThresholds must be a JSON object." };
-  }
-  const thresholds = {};
-  let count = 0;
-  for (const child of node.children) {
-    if (child.type !== "property")
-      continue;
-    const keyNode = child.children?.[0];
-    const valueNode = child.children?.[1];
-    if (!keyNode || typeof keyNode.value !== "string") {
-      return { ok: false, message: "lowQuotaThresholds keys must be strings." };
-    }
-    const key = keyNode.value;
-    if (key.length === 0 || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
-      return {
-        ok: false,
-        message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`
-      };
-    }
-    if (!valueNode || valueNode.type !== "number" || typeof valueNode.value !== "number" || !Number.isFinite(valueNode.value) || valueNode.value < MIN_LOW_QUOTA_THRESHOLD || valueNode.value > MAX_LOW_QUOTA_THRESHOLD) {
-      return {
-        ok: false,
-        message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
-      };
-    }
-    if (!Object.hasOwn(thresholds, key))
-      count += 1;
-    Object.defineProperty(thresholds, key, {
-      value: valueNode.value === 0 ? 0 : valueNode.value,
-      enumerable: true,
-      writable: true,
-      configurable: true
-    });
-    if (count > MAX_LOW_QUOTA_THRESHOLDS) {
-      return {
-        ok: false,
-        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`
-      };
-    }
-  }
-  return { ok: true, value: thresholds };
+  return { ok: true, value: result };
 };
 var setConfigValuesText = (text, values, inspection) => {
   const { body, bom } = splitLeadingBom(text);
@@ -2544,7 +2412,7 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
   let providerIcons = validated.value.providerIcons;
   const property = findRootProperty(inspection.tree, "providerIcons");
   if (property) {
-    const strict = validateProviderIconsNode(property.children?.[1]);
+    const strict = validateConfigMapNode(property.children?.[1], PROVIDER_ICONS_AST_SPEC);
     if (!strict.ok)
       return { ok: false, message: strict.message };
     providerIcons = strict.value;
@@ -2552,7 +2420,7 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
   let lowQuotaThresholds = validated.value.lowQuotaThresholds;
   const thresholdProperty = findRootProperty(inspection.tree, "lowQuotaThresholds");
   if (thresholdProperty) {
-    const strict = validateLowQuotaThresholdsNode(thresholdProperty.children?.[1]);
+    const strict = validateConfigMapNode(thresholdProperty.children?.[1], LOW_QUOTA_THRESHOLDS_AST_SPEC);
     if (!strict.ok)
       return { ok: false, message: strict.message };
     lowQuotaThresholds = strict.value;
