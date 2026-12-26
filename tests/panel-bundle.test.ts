@@ -226,7 +226,7 @@ describe('panel bundle', () => {
     expect(quoMask).toContain('height: 1.2143rem;');
 
     const iconPreview = rule('.icon-preview');
-    expect(iconPreview).toContain('width: 2.1429rem;');
+    expect(iconPreview).toContain('width: 2.2857rem;');
     expect(iconPreview).toContain('height: 2.2857rem;');
 
     const previewMark = rule('.icon-preview .quo-mark,\n.icon-preview .quo-mask');

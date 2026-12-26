@@ -6,6 +6,8 @@ import { logoDataUri, type LogoEntry } from '../src/panel/logos.ts';
 import {
   DEFAULT_LOW_QUOTA_THRESHOLD,
   decodeQuotas,
+  describeServiceError,
+  isServiceError,
   type QuotaCard,
   type QuotaWindow,
 } from '../src/shared/magpie.ts';
@@ -14,6 +16,7 @@ import {
   GENERIC_LOGO,
   balanceParts,
   groupWindows,
+  isLowQuota,
   isTierWindow,
   logoFor,
   lowQuotaThresholdFor,
@@ -355,7 +358,7 @@ describe('low-quota thresholds', () => {
     expect(providerKey('')).toBe('');
   });
 
-  test('lowQuotaThresholdFor matches by provider suffix and falls back to 0.5%', () => {
+  test('lowQuotaThresholdFor matches by provider suffix and falls back to 10%', () => {
     const thresholds = { claude: 20, codex: 0, gemini: 100, 'openai-mm': 12.5 };
     expect(lowQuotaThresholdFor('r-magpie/claude', thresholds)).toBe(20);
     expect(lowQuotaThresholdFor({ provider: 'r-magpie/codex' }, thresholds)).toBe(0);
@@ -365,6 +368,7 @@ describe('low-quota thresholds', () => {
     expect(lowQuotaThresholdFor(null, thresholds)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
     expect(lowQuotaThresholdFor('', thresholds)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
     expect(lowQuotaThresholdFor('r-magpie/claude')).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(DEFAULT_LOW_QUOTA_THRESHOLD).toBe(10);
   });
 
   test('ignores out-of-range or inherited prototype thresholds', () => {
@@ -384,6 +388,18 @@ describe('low-quota thresholds', () => {
     const ownProto = JSON.parse('{"__proto__":15,"constructor":5}') as Record<string, number>;
     expect(lowQuotaThresholdFor('r-magpie/__proto__', ownProto)).toBe(15);
     expect(lowQuotaThresholdFor('r-magpie/constructor', ownProto)).toBe(5);
+  });
+
+  test('isLowQuota compares remaining percent against the resolved threshold', () => {
+    const thresholds = { claude: 20, codex: 0, gemini: 100 };
+    expect(isLowQuota(null, 'r-magpie/claude', thresholds)).toBe(false);
+    expect(isLowQuota(20, 'r-magpie/claude', thresholds)).toBe(true);
+    expect(isLowQuota(20.1, 'r-magpie/claude', thresholds)).toBe(false);
+    expect(isLowQuota(0, 'r-magpie/codex', thresholds)).toBe(true);
+    expect(isLowQuota(0.1, 'r-magpie/codex', thresholds)).toBe(false);
+    expect(isLowQuota(100, 'r-magpie/gemini', thresholds)).toBe(true);
+    expect(isLowQuota(10, 'r-magpie/other', thresholds)).toBe(true);
+    expect(isLowQuota(10.1, 'r-magpie/other', thresholds)).toBe(false);
   });
 });
 
@@ -435,5 +451,19 @@ describe('logoDataUri caching', () => {
     } finally {
       globalThis.encodeURIComponent = originalEncode;
     }
+  });
+});
+
+describe('quota error contract', () => {
+  test('recognises upstream-rate-limited with retryAfterSeconds and endpoint', () => {
+    const err = {
+      kind: 'upstream-rate-limited' as const,
+      message: describeServiceError('upstream-rate-limited'),
+      status: 429,
+      retryAfterSeconds: 45,
+      endpoint: 'https://gateway.example',
+    };
+    expect(isServiceError(err)).toBe(true);
+    expect(err.message).toContain('HTTP 429');
   });
 });
