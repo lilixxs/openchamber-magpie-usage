@@ -298,7 +298,7 @@ Language support and apply timing:
 ### Behaviour and first open
 
 - **Default fallback**: when missing, invalid, or unreadable, the service defaults to `http://127.0.0.1:3425` with no key so the panel stays usable; unreadable or non-regular paths report `unreadable` and are never overwritten.
-- **Live reload**: the service re-reads the config file on every request with no restart required.
+- **Live reload**: before reading from disk, the service checks the config file's `lstat` metadata (`mtimeMs`, `ctimeMs`, `size`, and `ino`) against an in-memory LRU cache (up to `64` entries). When all four fields are unchanged, the cached parsed config is reused without re-reading or re-parsing; any file change still takes effect on the next request with no restart required.
 - **Order key format**: `cardOrder` entries use `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)` (duplicate triples append `#2`, `#3`); missing cards are ignored and new ones append at the end.
 - **In-place edit vs. structural rebuild**: valid files update target fields in place while preserving comments and unknown keys; structurally broken files (syntax errors, duplicate top-level keys, non-object root) are rebuilt in place on `cardOrder` or form save with old content appended as `//` comments (no `.bak` files). Field-value errors do not trigger rebuilds.
 - **First open and storage**: the panel never touches `localStorage`, `sessionStorage`, IndexedDB, or cookies; it stores only two instance-scoped host keys: the first-open marker (`openchamber-magpie-usage:v1:config-initialized`) and the token pick (`openchamber-magpie-usage:v1:tokens-with-cache`). When the config file is genuinely missing and no marker exists, it calls `POST /config/create` once; existing files are never overwritten, and deleted files are not auto-recreated afterward.
@@ -306,7 +306,7 @@ Language support and apply timing:
 
 ## Service API
 
-The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN` on every request; unmatched routes/methods return `404` / `405`.
+The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN` on every request; after Bearer authentication succeeds, malformed request URLs return `400 bad-request` and unmatched routes/methods return `404` / `405`.
 
 | Route | Purpose |
 | --- | --- |
@@ -323,6 +323,7 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 ### Write and upstream policy
 
 - **Serialised atomic writes**: writes in one service process run sequentially on a single promise chain, write to a temp file preserving original permissions, re-verify the baseline before publishing, and `rename` atomically; initial creation is exclusive.
+- **Single-flight quota coalescing**: concurrent `GET /v1/magpie/quotas` requests sharing the same mode (`refresh`, `kept`, or `plain`), upstream `baseUrl`, and `apiKey` SHA-256 digest (`none` when no key is configured) coalesce onto a single in-flight upstream fetch. When a config change clears the quota cache, the cache generation increments so stale in-flight responses cannot pollute the new cache or throttle state.
 - **Empty cache fallback**: if upstream returns an empty array for `?kept=1`, the service falls back to the last good reading (`stale`) or runs one normal fetch if no prior reading exists.
 - **Safe redirects, size cap, and error mapping**: upstream fetches use `redirect: "manual"`, allow up to 3 same-origin redirects, reject cross-origin redirects, enforce a default `4 MiB` response body cap (`Content-Length` pre-check and streaming truncation, cancelling bodies on `3xx`, non-`2xx`, or oversized responses), and return only error categories (never upstream response bodies) over HTTP `502`/`504`:
 
