@@ -541,6 +541,86 @@ export const parseLanguageValue = (raw: unknown): FieldParse<string> => {
   return { ok: true, value: raw };
 };
 
+type ConfigMapSpec<T> = {
+  field: 'providerIcons' | 'lowQuotaThresholds';
+  maxEntries: number;
+  maxKeyLength: number;
+  parseValue: (raw: unknown) => T | undefined;
+  valueError: string;
+  valueErrorParams: ConfigErrorParams;
+};
+
+/**
+ * Reads a config mapping leniently. Only a plain object is considered; anything
+ * else yields `{}`. Own enumerable string keys of `1..maxKeyLength` characters
+ * and values accepted by `spec.parseValue` are kept, up to `spec.maxEntries`
+ * entries. Bad entries are dropped silently.
+ *
+ * Every name is kept as an own data property through `defineProperty`, so
+ * `__proto__`, `constructor`, and `prototype` stay ordinary mappings instead
+ * of reaching through the prototype chain.
+ */
+const parseConfigMap = <T>(value: unknown, spec: ConfigMapSpec<T>): Record<string, T> => {
+  const result: Record<string, T> = {};
+  if (!isRecord(value)) return result;
+
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    if (count >= spec.maxEntries) break;
+    if (key === '' || key.length > spec.maxKeyLength) continue;
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    const parsed = spec.parseValue(value[key]);
+    if (parsed === undefined) continue;
+    setOwn(result, key, parsed);
+    count += 1;
+  }
+
+  return result;
+};
+
+/**
+ * Strict validation for a config mapping in form-mode saves. Rebuilds the
+ * mapping on a fresh `{}` with `defineProperty` so prototype key names stay
+ * ordinary own properties.
+ */
+const validateConfigMap = <T>(raw: unknown, spec: ConfigMapSpec<T>): FieldParse<Record<string, T>> => {
+  const result: Record<string, T> = {};
+  if (raw === undefined) return { ok: true, value: result };
+  if (!isRecord(raw)) {
+    return { ok: false, code: `config.${spec.field}.notObject`, message: `${spec.field} must be a JSON object.` };
+  }
+  const names = Object.keys(raw);
+  if (names.length > spec.maxEntries) {
+    return {
+      ok: false,
+      code: `config.${spec.field}.tooMany`,
+      params: { max: spec.maxEntries },
+      message: `${spec.field} must have at most ${spec.maxEntries} entries.`,
+    };
+  }
+  for (const name of names) {
+    if (name.length === 0 || name.length > spec.maxKeyLength) {
+      return {
+        ok: false,
+        code: `config.${spec.field}.invalidKey`,
+        params: { max: spec.maxKeyLength },
+        message: `${spec.field} keys must be non-empty strings of at most ${spec.maxKeyLength} characters.`,
+      };
+    }
+    const parsed = spec.parseValue(raw[name]);
+    if (parsed === undefined) {
+      return {
+        ok: false,
+        code: `config.${spec.field}.invalidValue`,
+        params: spec.valueErrorParams,
+        message: spec.valueError,
+      };
+    }
+    setOwn(result, name, parsed);
+  }
+  return { ok: true, value: result };
+};
+
 /**
  * Ceilings for `providerIcons`: a mapping, not a data store. The key is the
  * last segment of a provider name, the value is a bundled icon name. Unknown
@@ -552,6 +632,16 @@ export const MAX_PROVIDER_ICON_LENGTH = 80;
 
 /** The template's own default: only the `~keys` bucket is overridden. */
 export const DEFAULT_PROVIDER_ICONS: Readonly<Record<string, string>> = Object.freeze({ '~keys': 'magpie' });
+
+const PROVIDER_ICONS_SPEC: ConfigMapSpec<string> = {
+  field: 'providerIcons',
+  maxEntries: MAX_PROVIDER_ICONS,
+  maxKeyLength: MAX_PROVIDER_ICON_LENGTH,
+  parseValue: (raw) =>
+    typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_PROVIDER_ICON_LENGTH ? raw : undefined,
+  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+  valueErrorParams: { max: MAX_PROVIDER_ICON_LENGTH },
+};
 
 /**
  * Reads `providerIcons` leniently. Only a root-level object is considered;
@@ -565,22 +655,8 @@ export const DEFAULT_PROVIDER_ICONS: Readonly<Record<string, string>> = Object.f
  * of reaching through the prototype chain. The result is a plain `{}`, so it
  * serialises and compares like any other mapping.
  */
-export const parseProviderIcons = (value: unknown): Record<string, string> => {
-  const icons: Record<string, string> = {};
-  if (!isRecord(value)) return icons;
-
-  let count = 0;
-  for (const key of Object.keys(value)) {
-    if (count >= MAX_PROVIDER_ICONS) break;
-    if (key === '' || key.length > MAX_PROVIDER_ICON_LENGTH) continue;
-    const raw = value[key];
-    if (typeof raw !== 'string' || raw === '' || raw.length > MAX_PROVIDER_ICON_LENGTH) continue;
-    setOwn(icons, key, raw);
-    count += 1;
-  }
-
-  return icons;
-};
+export const parseProviderIcons = (value: unknown): Record<string, string> =>
+  parseConfigMap(value, PROVIDER_ICONS_SPEC);
 
 /**
  * Per-provider low-quota warning thresholds: remaining quota percentage at or
@@ -596,6 +672,23 @@ export const MAX_LOW_QUOTA_PROVIDER_LENGTH = 80;
 /** The template's own default: no per-provider overrides (all providers use 10%). */
 export const DEFAULT_LOW_QUOTA_THRESHOLDS: Readonly<Record<string, number>> = Object.freeze({});
 
+const LOW_QUOTA_THRESHOLDS_SPEC: ConfigMapSpec<number> = {
+  field: 'lowQuotaThresholds',
+  maxEntries: MAX_LOW_QUOTA_THRESHOLDS,
+  maxKeyLength: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+  parseValue: (raw) =>
+    typeof raw === 'number' &&
+    Number.isFinite(raw) &&
+    raw >= MIN_LOW_QUOTA_THRESHOLD &&
+    raw <= MAX_LOW_QUOTA_THRESHOLD
+      ? raw === 0
+        ? 0
+        : raw
+      : undefined,
+  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
+  valueErrorParams: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD },
+};
+
 /**
  * Reads `lowQuotaThresholds` leniently. Only a root-level object is considered;
  * anything else yields `{}`. Own enumerable string keys of 1..80 characters and
@@ -607,29 +700,8 @@ export const DEFAULT_LOW_QUOTA_THRESHOLDS: Readonly<Record<string, number>> = Ob
  * `__proto__`, `constructor`, and `prototype` stay ordinary mappings instead
  * of reaching through the prototype chain.
  */
-export const parseLowQuotaThresholds = (value: unknown): Record<string, number> => {
-  const thresholds: Record<string, number> = {};
-  if (!isRecord(value)) return thresholds;
-
-  let count = 0;
-  for (const key of Object.keys(value)) {
-    if (count >= MAX_LOW_QUOTA_THRESHOLDS) break;
-    if (key === '' || key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) continue;
-    const raw = value[key];
-    if (
-      typeof raw !== 'number' ||
-      !Number.isFinite(raw) ||
-      raw < MIN_LOW_QUOTA_THRESHOLD ||
-      raw > MAX_LOW_QUOTA_THRESHOLD
-    ) {
-      continue;
-    }
-    setOwn(thresholds, key, raw === 0 ? 0 : raw);
-    count += 1;
-  }
-
-  return thresholds;
-};
+export const parseLowQuotaThresholds = (value: unknown): Record<string, number> =>
+  parseConfigMap(value, LOW_QUOTA_THRESHOLDS_SPEC);
 
 export type CardOrderParse = {
   order: string[];
@@ -784,85 +856,24 @@ export const validateConfigSettingsValues = (
     }
   }
 
-  const providerIcons: Record<string, string> = {};
-  if (raw.providerIcons !== undefined) {
-    if (!isRecord(raw.providerIcons)) {
-      return { ok: false, code: 'config.providerIcons.notObject', message: 'providerIcons must be a JSON object.' };
-    }
-    const names = Object.keys(raw.providerIcons);
-    if (names.length > MAX_PROVIDER_ICONS) {
-      return {
-        ok: false,
-        code: 'config.providerIcons.tooMany',
-        params: { max: MAX_PROVIDER_ICONS },
-        message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.`,
-      };
-    }
-    for (const name of names) {
-      if (name.length === 0 || name.length > MAX_PROVIDER_ICON_LENGTH) {
-        return {
-          ok: false,
-          code: 'config.providerIcons.invalidKey',
-          params: { max: MAX_PROVIDER_ICON_LENGTH },
-          message: `providerIcons keys must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
-        };
-      }
-      const value = raw.providerIcons[name];
-      if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PROVIDER_ICON_LENGTH) {
-        return {
-          ok: false,
-          code: 'config.providerIcons.invalidValue',
-          params: { max: MAX_PROVIDER_ICON_LENGTH },
-          message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
-        };
-      }
-      setOwn(providerIcons, name, value);
-    }
+  const providerIcons = validateConfigMap(raw.providerIcons, PROVIDER_ICONS_SPEC);
+  if (!providerIcons.ok) {
+    return {
+      ok: false,
+      code: providerIcons.code,
+      ...(providerIcons.params ? { params: providerIcons.params } : {}),
+      message: providerIcons.message,
+    };
   }
 
-  const lowQuotaThresholds: Record<string, number> = {};
-  if (raw.lowQuotaThresholds !== undefined) {
-    if (!isRecord(raw.lowQuotaThresholds)) {
-      return {
-        ok: false,
-        code: 'config.lowQuotaThresholds.notObject',
-        message: 'lowQuotaThresholds must be a JSON object.',
-      };
-    }
-    const names = Object.keys(raw.lowQuotaThresholds);
-    if (names.length > MAX_LOW_QUOTA_THRESHOLDS) {
-      return {
-        ok: false,
-        code: 'config.lowQuotaThresholds.tooMany',
-        params: { max: MAX_LOW_QUOTA_THRESHOLDS },
-        message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`,
-      };
-    }
-    for (const name of names) {
-      if (name.length === 0 || name.length > MAX_LOW_QUOTA_PROVIDER_LENGTH) {
-        return {
-          ok: false,
-          code: 'config.lowQuotaThresholds.invalidKey',
-          params: { max: MAX_LOW_QUOTA_PROVIDER_LENGTH },
-          message: `lowQuotaThresholds keys must be non-empty strings of at most ${MAX_LOW_QUOTA_PROVIDER_LENGTH} characters.`,
-        };
-      }
-      const value = raw.lowQuotaThresholds[name];
-      if (
-        typeof value !== 'number' ||
-        !Number.isFinite(value) ||
-        value < MIN_LOW_QUOTA_THRESHOLD ||
-        value > MAX_LOW_QUOTA_THRESHOLD
-      ) {
-        return {
-          ok: false,
-          code: 'config.lowQuotaThresholds.invalidValue',
-          params: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD },
-          message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
-        };
-      }
-      setOwn(lowQuotaThresholds, name, value === 0 ? 0 : value);
-    }
+  const lowQuotaThresholds = validateConfigMap(raw.lowQuotaThresholds, LOW_QUOTA_THRESHOLDS_SPEC);
+  if (!lowQuotaThresholds.ok) {
+    return {
+      ok: false,
+      code: lowQuotaThresholds.code,
+      ...(lowQuotaThresholds.params ? { params: lowQuotaThresholds.params } : {}),
+      message: lowQuotaThresholds.message,
+    };
   }
 
   return {
@@ -875,8 +886,8 @@ export const validateConfigSettingsValues = (
       fontScale: fontScale.value,
       language: language.value,
       cardOrder,
-      providerIcons,
-      lowQuotaThresholds,
+      providerIcons: providerIcons.value,
+      lowQuotaThresholds: lowQuotaThresholds.value,
     },
   };
 };
