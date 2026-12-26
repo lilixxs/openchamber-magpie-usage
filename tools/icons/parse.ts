@@ -314,12 +314,17 @@ const readObject = (
           // field key/colon and let the loop balance any nested delimiters.
           i += 2;
         }
-      } else if (value?.kind === 'ident' && tokens[i + 3]?.kind === 'punct' && tokens[i + 3]?.value === '(') {
-        // Function call like `agentKey("alma")`: not a constant reference.
-        i += 2;
       } else if (value && (value.kind === 'string' || value.kind === 'ident' || value.kind === 'number')) {
-        if (!fields.has(key)) fields.set(key, { value: value.value, kind: value.kind });
-        i += 3;
+        const after = tokens[i + 3];
+        if (after?.kind === 'punct' && (after.value === ',' || after.value === '}')) {
+          if (!fields.has(key)) fields.set(key, { value: value.value, kind: value.kind });
+          i += 3;
+        } else {
+          // A function call or compound expression like `"hermes#" + name` or
+          // `agentKey("alma")`: skip the field key/colon and let the loop
+          // balance any nested delimiters.
+          i += 2;
+        }
       } else {
         // The value is a nested literal: let the loop below see its opening
         // token so depth stays balanced. Skipping it here would make every
@@ -375,12 +380,57 @@ const findPackageName = (tokens: readonly Token[]): string | undefined => {
   return undefined;
 };
 
+const STRING_CONST_CONTINUATIONS = new Set(['+', '[', '=', '!', '<', '>']);
+const IDENT_CONST_CONTINUATIONS = new Set([
+  '(', '[', '.', '+', '-', '*', '/', '%', '&', '|', '^', '=', '!', '<', '>',
+]);
+
+type ConstRhs =
+  | { kind: 'string'; value: string; next: number }
+  | { kind: 'alias'; target: string; next: number }
+  | { kind: 'skip'; next: number };
+
+const readConstRhs = (tokens: readonly Token[], eqIndex: number): ConstRhs => {
+  const rhs = tokens[eqIndex + 1];
+  if (rhs?.kind === 'string') {
+    const after = tokens[eqIndex + 2];
+    if (after?.kind === 'punct' && STRING_CONST_CONTINUATIONS.has(after.value)) {
+      return { kind: 'skip', next: eqIndex + 2 };
+    }
+    return { kind: 'string', value: rhs.value, next: eqIndex + 2 };
+  }
+  if (rhs?.kind === 'ident') {
+    if (
+      tokens[eqIndex + 2]?.kind === 'punct' &&
+      tokens[eqIndex + 2]?.value === '.' &&
+      tokens[eqIndex + 3]?.kind === 'ident'
+    ) {
+      const after = tokens[eqIndex + 4];
+      if (after?.kind === 'punct' && IDENT_CONST_CONTINUATIONS.has(after.value)) {
+        return { kind: 'skip', next: eqIndex + 4 };
+      }
+      return {
+        kind: 'alias',
+        target: `${rhs.value}.${tokens[eqIndex + 3]!.value}`,
+        next: eqIndex + 4,
+      };
+    }
+    const after = tokens[eqIndex + 2];
+    if (after?.kind === 'punct' && IDENT_CONST_CONTINUATIONS.has(after.value)) {
+      return { kind: 'skip', next: eqIndex + 2 };
+    }
+    return { kind: 'alias', target: rhs.value, next: eqIndex + 2 };
+  }
+  return { kind: 'skip', next: eqIndex + 1 };
+};
+
 /**
- * String constants in a package: `const X = "..."`, entries of `const (...)`
- * blocks, and constant aliases (`const X = Y` / `const X = pkg.Y`). Exported
- * constants are also indexed under `pkg.Name` so cross-package references such
- * as `gateway.ScienceID` resolve without leaking unexported names across
- * packages.
+ * Package-level string constants: `const X = "..."`, entries of `const (...)`
+ * blocks, and constant aliases (`const X = Y` / `const X = pkg.Y`). Function-
+ * local `const` declarations (brace depth > 0) are ignored so local names such
+ * as `id` never leak into package constants. Exported constants are also
+ * indexed under `pkg.Name` so cross-package references such as
+ * `gateway.ScienceID` resolve without leaking unexported names across packages.
  */
 export const parseStringConstants = (
   sources: readonly string[],
@@ -399,34 +449,34 @@ export const parseStringConstants = (
     eqIndex: number,
     pkg: string | undefined,
   ): number => {
-    const rhs = tokens[eqIndex + 1];
-    if (rhs?.kind === 'string') {
-      constants.set(name, rhs.value);
-      if (pkg && isExportedGoIdent(name)) constants.set(`${pkg}.${name}`, rhs.value);
-      return eqIndex + 2;
+    const parsed = readConstRhs(tokens, eqIndex);
+    if (parsed.kind === 'string') {
+      constants.set(name, parsed.value);
+      if (pkg && isExportedGoIdent(name)) constants.set(`${pkg}.${name}`, parsed.value);
+    } else if (parsed.kind === 'alias') {
+      aliases.push({ name, pkg, target: parsed.target });
     }
-    if (rhs?.kind === 'ident') {
-      if (
-        tokens[eqIndex + 2]?.kind === 'punct' &&
-        tokens[eqIndex + 2]?.value === '.' &&
-        tokens[eqIndex + 3]?.kind === 'ident'
-      ) {
-        aliases.push({ name, pkg, target: `${rhs.value}.${tokens[eqIndex + 3]!.value}` });
-        return eqIndex + 4;
-      }
-      if (tokens[eqIndex + 2]?.kind !== 'punct' || tokens[eqIndex + 2]?.value !== '(') {
-        aliases.push({ name, pkg, target: rhs.value });
-        return eqIndex + 2;
-      }
-    }
-    return eqIndex + 1;
+    return parsed.next;
   };
 
   for (const source of sources) {
     const tokens = tokenizeGo(source);
     const pkg = findPackageName(tokens);
+    let braceDepth = 0;
     for (let i = 0; i < tokens.length; i += 1) {
-      if (tokens[i]?.kind !== 'ident' || tokens[i]?.value !== 'const') continue;
+      const token = tokens[i]!;
+      if (token.kind === 'punct') {
+        if (token.value === '{') {
+          braceDepth += 1;
+          continue;
+        }
+        if (token.value === '}') {
+          if (braceDepth > 0) braceDepth -= 1;
+          continue;
+        }
+      }
+      if (braceDepth !== 0) continue;
+      if (token.kind !== 'ident' || token.value !== 'const') continue;
       const next = tokens[i + 1];
       if (!next) continue;
       if (next.kind === 'ident') {
@@ -439,19 +489,31 @@ export const parseStringConstants = (
       }
       if (next.kind === 'punct' && next.value === '(') {
         let j = i + 2;
+        let parenDepth = 0;
         while (j < tokens.length) {
-          const name = tokens[j];
-          if (name?.kind === 'punct' && name.value === ')') break;
-          if (name?.kind === 'ident') {
+          const cur = tokens[j]!;
+          if (cur.kind === 'punct' && cur.value === '(') {
+            parenDepth += 1;
+            j += 1;
+            continue;
+          }
+          if (cur.kind === 'punct' && cur.value === ')') {
+            if (parenDepth === 0) break;
+            parenDepth -= 1;
+            j += 1;
+            continue;
+          }
+          if (parenDepth === 0 && cur.kind === 'ident') {
             let k = j + 1;
             if (tokens[k]?.kind === 'ident') k += 1;
             if (tokens[k]?.value === '=') {
-              j = recordConst(tokens, name.value, k, pkg);
+              j = recordConst(tokens, cur.value, k, pkg);
               continue;
             }
           }
           j += 1;
         }
+        i = j;
       }
     }
   }
@@ -827,6 +889,127 @@ const resolveEnclosingParamType = (
   return matchedType;
 };
 
+const findInnermostFuncScope = (
+  scopes: readonly FuncScope[],
+  tokenIndex: number,
+): FuncScope | undefined => {
+  let matched: FuncScope | undefined;
+  let smallestSpan = Number.POSITIVE_INFINITY;
+  for (const scope of scopes) {
+    if (scope.start < tokenIndex && tokenIndex < scope.end) {
+      const span = scope.end - scope.start;
+      if (span < smallestSpan) {
+        smallestSpan = span;
+        matched = scope;
+      }
+    }
+  }
+  return matched;
+};
+
+/**
+ * Collect local string `const` declarations visible at `targetIndex` within
+ * its innermost enclosing function body (`scope`), respecting lexical `{...}`
+ * block nesting and declaration order without crossing function boundaries.
+ * Returns `packageConstants` directly when no local constants are in scope.
+ */
+const resolveLocalStringConstants = (
+  tokens: readonly Token[],
+  scope: FuncScope,
+  targetIndex: number,
+  packageConstants: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> => {
+  const blockStack: Map<string, string>[] = [new Map()];
+
+  const lookup = (name: string): string | undefined => {
+    for (let b = blockStack.length - 1; b >= 0; b -= 1) {
+      const val = blockStack[b]!.get(name);
+      if (val !== undefined) return val;
+    }
+    return packageConstants.get(name);
+  };
+
+  const recordLocalConst = (name: string, eqIndex: number): number => {
+    const parsed = readConstRhs(tokens, eqIndex);
+    const active = blockStack[blockStack.length - 1]!;
+    if (parsed.kind === 'string') {
+      active.set(name, parsed.value);
+    } else if (parsed.kind === 'alias') {
+      const resolved = lookup(parsed.target);
+      if (resolved !== undefined) active.set(name, resolved);
+    }
+    return parsed.next;
+  };
+
+  for (let i = scope.start + 1; i < targetIndex; i += 1) {
+    const token = tokens[i]!;
+    if (token.kind === 'punct') {
+      if (token.value === '{') {
+        blockStack.push(new Map());
+        continue;
+      }
+      if (token.value === '}') {
+        if (blockStack.length > 1) blockStack.pop();
+        continue;
+      }
+    }
+    if (token.kind !== 'ident' || token.value !== 'const') continue;
+    const next = tokens[i + 1];
+    if (!next) continue;
+    if (next.kind === 'ident') {
+      let j = i + 2;
+      if (tokens[j]?.kind === 'ident') j += 1; // `const x string = "..."`.
+      if (tokens[j]?.value === '=') {
+        recordLocalConst(next.value, j);
+      }
+      continue;
+    }
+    if (next.kind === 'punct' && next.value === '(') {
+      let j = i + 2;
+      let parenDepth = 0;
+      while (j < targetIndex) {
+        const cur = tokens[j]!;
+        if (cur.kind === 'punct' && cur.value === '(') {
+          parenDepth += 1;
+          j += 1;
+          continue;
+        }
+        if (cur.kind === 'punct' && cur.value === ')') {
+          if (parenDepth === 0) break;
+          parenDepth -= 1;
+          j += 1;
+          continue;
+        }
+        if (parenDepth === 0 && cur.kind === 'ident') {
+          let k = j + 1;
+          if (tokens[k]?.kind === 'ident') k += 1;
+          if (tokens[k]?.value === '=') {
+            j = recordLocalConst(cur.value, k);
+            continue;
+          }
+        }
+        j += 1;
+      }
+      i = j;
+    }
+  }
+
+  let hasLocal = false;
+  for (const block of blockStack) {
+    if (block.size > 0) {
+      hasLocal = true;
+      break;
+    }
+  }
+  if (!hasLocal) return packageConstants;
+
+  const merged = new Map(packageConstants);
+  for (const block of blockStack) {
+    for (const [key, value] of block) merged.set(key, value);
+  }
+  return merged;
+};
+
 /**
  * `Agent{ID, Icon}` entries in agent/*.go. Typed literals (`&Agent{...}`) and
  * elements of a `[]*Agent` slice take the same shape, so every immediate
@@ -847,18 +1030,29 @@ export const parseAgentIcons = (
   for (let i = 0; i < tokens.length; i += 1) {
     if (tokens[i]?.kind !== 'punct' || tokens[i]?.value !== '{') continue;
     const { fields } = readObject(tokens, i);
-    const pair = pairFrom(fields, 'ID', 'Icon', constants);
+    const idField = fields.get('ID');
+    const iconField = fields.get('Icon');
+    if (!idField || !iconField) continue;
+
+    let scopedConstants = constants;
+    if (idField.kind === 'ident' || iconField.kind === 'ident') {
+      if (!funcScopes) funcScopes = parseFuncScopes(tokens);
+      const enclosing = findInnermostFuncScope(funcScopes, i);
+      if (enclosing) {
+        scopedConstants = resolveLocalStringConstants(tokens, enclosing, i, constants);
+      }
+    }
+
+    const pair = pairFrom(fields, 'ID', 'Icon', scopedConstants);
     if (pair) {
       pairs.push(pair);
       continue;
     }
 
-    const idField = fields.get('ID');
-    const iconField = fields.get('Icon');
-    if (idField?.kind !== 'selector' || !iconField) continue;
+    if (idField.kind !== 'selector') continue;
 
-    if (!funcScopes) {
-      funcScopes = parseFuncScopes(tokens);
+    if (!funcScopes) funcScopes = parseFuncScopes(tokens);
+    if (!structLiterals) {
       structLiterals = collectStructLiterals(
         tokens,
         new Set(funcScopes.map((scope) => scope.start)),
@@ -867,10 +1061,10 @@ export const parseAgentIcons = (
 
     const structType = resolveEnclosingParamType(funcScopes, i, idField.object);
     if (!structType) continue;
-    const instances = structLiterals?.get(structType);
+    const instances = structLiterals.get(structType);
     if (!instances || instances.length === 0) continue;
 
-    const fixedIcon = resolveFieldString(iconField, constants);
+    const fixedIcon = resolveFieldString(iconField, scopedConstants);
     const iconFieldName =
       iconField.kind === 'selector' && iconField.object === idField.object
         ? iconField.field
