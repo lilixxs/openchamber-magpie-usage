@@ -44,12 +44,13 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 `today` / `7d` / `30d` 切换上游统计周期：
 
-- **TOKEN**：输入 + 输出，或再加上缓存读取与写入。标签本身是一键切换，选择经宿主实例存储记住；默认含缓存。缓存流量在 **缓存命中** 中仍单独展示。
+- **TOKEN**：输入 + 输出，或再加上缓存读取与写入。标签本身是一键切换，选择经宿主实例存储键 `openchamber-magpie-usage:v1:tokens-with-cache` 持久化（默认含缓存），并同步更新趋势图的输入柱高度、图例（`输入（含缓存）` / `输入`）与柱提示框。缓存流量在 **缓存命中** 中仍单独展示。
 - **缓存命中**：`cache_read / (input + cache_read + cache_write)`，分母为 0 时显示 `—`。
 - **调用**：包含失败、重试与循环调用。
 - **成本（估算）** 与未计价调用数。
 - **积分** 与报告积分的调用数。
 - 上游给出的 `since` 统计起点。
+- **周期切换与首屏失败**：切换统计周期在途时，目标周期按钮标记加载态（`data-pending="true"`），用量卡进入加载/忙状态（`data-loading="true"`、`aria-busy="true"`）。若切换失败且已有缓存数据，面板会保留上一周期的用量与趋势，点击 **重试** 时直接重拉失败周期；若首次加载无缓存即失败，则在用量区渲染内联 `.usage-error` 卡片（标题 **用量不可用**，附带 **重试** 与 **打开设置** 按钮）。
 
 <table>
 <tr>
@@ -86,7 +87,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 ### 趋势
 
-- 按上游 `series` 分桶绘制柱状图，每根柱拆分为**输入（含缓存）**与**输出**。
+- 按上游 `series` 分桶绘制柱状图，每根柱拆分为**输入**与**输出**。输入柱高度、图表图例（`输入（含缓存）` / `输入`）与柱提示框均随 **TOKEN** 缓存开关与当前界面语言实时联动。
 - 横轴标签数量固定且不随 `fontScale` 缩放：30 天显示 7 个 `MM-DD` 标签，24 小时显示 6 个 `HH` 标签（首尾贴边，其余居中）。
 - **键盘无障碍交互**：非空趋势图采用单 Tab 聚焦（`role="listbox"`、`aria-orientation="horizontal"`、`tabIndex = 0`），每根柱子标记为 `role="option"` 并通过 `aria-activedescendant` 与 `aria-describedby` 联动可访问提示框；支持使用 <kbd>ArrowLeft</kbd>、<kbd>ArrowRight</kbd>、<kbd>Home</kbd>、<kbd>End</kbd> 切换分桶，并按 <kbd>Escape</kbd> 关闭提示框。
 
@@ -96,7 +97,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 <td width="50%"><img src="docs/images/trend-7d-magpie.png" alt="magpie 桌面端 7 天用量图：按模型堆叠的彩色柱，下方带 53 周热力图" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>OpenChamber</b>，7 天趋势（输入含缓存）。</sub></td>
+<td><sub><b>OpenChamber</b>，7 天趋势（示例为默认含缓存模式）。</sub></td>
 <td><sub><b>magpie 桌面端</b>，7 天用量图（按模型堆叠并附热力图；面板保留两段柱状视图）。</sub></td>
 </tr>
 </table>
@@ -186,7 +187,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 ### 错误卡
 
-上游失败时会单独生成错误卡，仅显示错误类别、状态码与端点（不透传上游响应体）。
+上游配额失败时会单独生成错误卡，仅显示错误类别、状态码与端点（不透传上游响应体）。当用量接口在首次加载无缓存时失败，用量区会渲染内联 `.usage-error` 卡片（标题 **用量不可用**，附带 **重试** 与 **打开设置** 按钮）；若已有缓存数据时切换统计周期失败，面板会保留上一周期数据并由 **重试** 直接重拉失败周期。
 
 <img src="docs/images/error-cards-openchamber.png" alt="OpenChamber 的 Our Free Model 与 OpenRouter 错误卡，显示错误文案与来源端点" width="860">
 
@@ -253,6 +254,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 - **运行时语言**：仅提供英文（`en`）与简体中文（`zh-CN`），`language` 默认为 `auto`（仅精确匹配宿主 `zh-CN` 时显示中文，其余或未知值回退英文、`dir=ltr`；`panel/locales/ar.json` 仅作仓库测试夹具）。
 - **生效方式**：通过设置弹窗保存立即生效；手动修改磁盘文件于下一次刷新重读 `/config` 时生效。
+- **实时重译**：切换宿主语言或在设置弹窗保存语言后，当前显示的各类错误横幅、内联 `.usage-error` 用量错误卡片、配置读取失败提示、配额与排序错误文案，以及趋势图图例与柱提示框均会基于结构化 `ErrorDescriptor` 与本地化键实时重译，无需刷新页面或重新拉取数据。
 
 <table>
 <tr>
@@ -350,7 +352,7 @@ upstream-redirect (跨源重定向被拒)
 upstream-too-large (502，超过 4 MiB，面板多语言提示)
 ```
 
-- **限流退避与陈旧数据降级恢复**：上游返回 HTTP `429` 时，服务解析 `Retry-After` 请求头（整数秒或 HTTP-date）得到 `retryAfterSeconds` 并随 `upstream-rate-limited` 透传给面板；面板按该退避窗口暂缓自动刷新，同时仍允许用户手动重试。当面板已缓存用量或额度数据且后续请求失败时，会保留已缓存数据并显示陈旧提示，同时展示 `warning` 级别横幅并将宿主 `serviceStatus` 徽章切换为 `degraded` 降级态（`badge.degraded`，即 stale-while-error 恢复），直至下一次拉取成功。
+- **限流退避与陈旧数据降级恢复**：上游返回 HTTP `429` 时，服务解析 `Retry-After` 请求头（整数秒或 HTTP-date）得到 `retryAfterSeconds` 并随 `upstream-rate-limited` 透传给面板；面板按该退避窗口暂缓自动刷新，同时仍允许用户手动重试。当面板已缓存用量或额度数据且后续请求失败时，会保留已缓存数据并显示陈旧提示，同时展示 `warning` 级别横幅并将宿主 `serviceStatus` 徽章切换为 `degraded` 降级态（`badge.degraded`，即 stale-while-error 恢复），直至下一次拉取成功。切换统计周期失败且已有缓存时，面板保留上一周期数据并由 **重试** 直接重拉失败周期；首次加载无缓存失败时，则在用量区渲染内联 `.usage-error` 卡片（标题 **用量不可用**，附带 **重试** 与 **打开设置** 按钮）。
 
 ## 边界与安全
 

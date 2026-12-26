@@ -44,12 +44,13 @@ All figures come from the local service for requests sent through this local gat
 
 The `today` / `7d` / `30d` switch selects the upstream period:
 
-- **TOKEN**: input + output, or with cache read and written counted on top. The label is a one-click pick between the two, kept through the host's instance storage; the default counts cache. Cache traffic is still shown on its own in **Cache hit**.
+- **TOKEN**: input + output, or with cache read and written counted on top. The label is a one-click pick between the two, persisted through host instance storage (`openchamber-magpie-usage:v1:tokens-with-cache`; defaults to counting cache), and synchronously updates the trend chart's input bar heights, legend (`in (incl. cache)` / `in`), and bar tooltips. Cache traffic is still shown on its own in **Cache hit**.
 - **Cache hit**: `cache_read / (input + cache_read + cache_write)`; shows `—` when the denominator is `0`.
 - **Calls**: includes failures, retries, and looped calls.
 - **Cost (est.)** and unpriced call count.
 - **Credits** and the number of calls reporting credits.
 - Upstream `since` start timestamp.
+- **Period switching and initial failure**: while a period switch is in flight, the target period button is marked pending (`data-pending="true"`) and the usage card enters a loading/busy state (`data-loading="true"`, `aria-busy="true"`). If switching fails while cached usage data is already loaded, the previous period stays visible and clicking **Retry** re-fetches the failed period directly. If the initial load fails with no cached usage data, the usage section renders an inline `.usage-error` card headed **Usage unavailable** with **Retry** and **Open settings** buttons.
 
 <table>
 <tr>
@@ -86,7 +87,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 ### Trend
 
-- Draws one bar per upstream `series` bucket, split into **input (including cache)** and **output**.
+- Draws one bar per upstream `series` bucket, split into **input** and **output**. Input bar heights, the chart legend (`in (incl. cache)` vs `in`), and bar tooltips all stay in sync with the **TOKEN** cache toggle and the active UI language.
 - Displays fixed horizontal labels independent of `fontScale`: 7 labels (`MM-DD`) for 30 days and 6 labels (`HH`) for 24 hours, with edge labels aligned to the outer bars and middle labels centred.
 - **Keyboard accessibility**: non-empty charts expose a single Tab stop (`role="listbox"`, `aria-orientation="horizontal"`, `tabIndex = 0`) with each bar marked `role="option"` and linked via `aria-activedescendant` and `aria-describedby` to the accessible tooltip; use <kbd>ArrowLeft</kbd>, <kbd>ArrowRight</kbd>, <kbd>Home</kbd>, and <kbd>End</kbd> to move between buckets and <kbd>Escape</kbd> to dismiss the tooltip.
 
@@ -96,7 +97,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 <td width="50%"><img src="docs/images/trend-7d-magpie.png" alt="Magpie desktop 7-day usage chart with stacked model colours and a weekly heat map below" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>OpenChamber</b>, 7-day trend (input includes cache).</sub></td>
+<td><sub><b>OpenChamber</b>, 7-day trend (shown in the default cache-inclusive mode).</sub></td>
 <td><sub><b>magpie desktop</b>, 7-day usage chart (stacked by model with a heat map; the panel keeps a two-series view).</sub></td>
 </tr>
 </table>
@@ -186,7 +187,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 
 ### Error cards
 
-Upstream failures render individual error cards showing category, status code, and endpoint (never passing through upstream response bodies).
+Upstream quota failures render individual error cards showing category, status code, and endpoint (never passing through upstream response bodies). When the usage endpoint fails on initial load with no cached data, the usage section renders an inline `.usage-error` card (**Usage unavailable**) with **Retry** and **Open settings** buttons; if a period switch fails while cached usage data is already present, the previous period stays visible and **Retry** re-fetches the failed period directly.
 
 <img src="docs/images/error-cards-en-openchamber.png" alt="OpenChamber error cards for Our Free Model and OpenRouter (English UI) with their messages and source endpoint" width="860">
 
@@ -253,6 +254,7 @@ Language support and apply timing:
 
 - **Runtime locales**: only English (`en`) and Simplified Chinese (`zh-CN`); `language` defaults to `auto` (resolves an exact `zh-CN` host locale to Chinese and all others, including the repository's `ar` test fixture, to English with `dir=ltr`).
 - **Apply timing**: saving in Settings applies immediately; manual disk edits apply on the next `/config` refresh cycle.
+- **Live re-translation**: switching the host locale or saving a new language in Settings immediately re-translates all visible error banners, the inline `.usage-error` card, config-read failure notices, quota and card-ordering error messages, as well as the trend chart legend and bar tooltips using structured `ErrorDescriptor` state and locale keys — without needing a reload or re-fetch.
 
 <table>
 <tr>
@@ -351,7 +353,7 @@ upstream-redirect (cross-origin redirect rejected)
 upstream-too-large (502, exceeds 4 MiB; localized in panel)
 ```
 
-- **Rate-limit backoff and stale-while-error recovery**: on upstream HTTP `429`, the service parses the `Retry-After` header (integer seconds or HTTP-date) into `retryAfterSeconds` and forwards it with `upstream-rate-limited`; the panel pauses automatic refreshes for that backoff window while still allowing manual retries. Whenever a request fails while previously cached usage or quota data is already loaded, the panel keeps the cached data visible with stale notices, displays a `warning`-tone banner, and switches the host `serviceStatus` badge to `degraded` (`badge.degraded`) until a subsequent fetch succeeds.
+- **Rate-limit backoff and stale-while-error recovery**: on upstream HTTP `429`, the service parses the `Retry-After` header (integer seconds or HTTP-date) into `retryAfterSeconds` and forwards it with `upstream-rate-limited`; the panel pauses automatic refreshes for that backoff window while still allowing manual retries. Whenever a request fails while previously cached usage or quota data is already loaded, the panel keeps the cached data visible with stale notices, displays a `warning`-tone banner, and switches the host `serviceStatus` badge to `degraded` (`badge.degraded`) until a subsequent fetch succeeds. For period switches that fail while cached usage data exists, the previous period remains displayed and **Retry** targets the failed period directly; when an initial usage load fails with no cached data, the panel renders the inline `.usage-error` card (**Usage unavailable**) with **Retry** and **Open settings** buttons.
 
 ## Boundaries and security
 
