@@ -225,22 +225,22 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-panel-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页：有效状态徽章、脱敏遮盖的 config.jsonc 路径按钮、带键名气泡的 baseUrl、掩码 apiKey（含显示与清除按钮）、refreshSeconds、fontScale 滑块与 language 选择器" width="420"></td>
-<td width="50%"><img src="docs/images/settings-order-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页下滚视图：带图标预览的 providerIcons 映射与使用上移/下移/移除图标按钮的 cardOrder 列表、填入当前配额卡/清空顺序按钮，以及取消/保存底部操作栏" width="420"></td>
+<td width="50%"><img src="docs/images/settings-panel-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页：有效状态徽章、脱敏遮盖的 config.jsonc 路径按钮、带键名气泡的 baseUrl、掩码 apiKey（含显示与清除按钮）、apiKeyEnv 环境变量输入框（含清除按钮）、当前密钥来源状态行与测试连接按钮、refreshSeconds、fontScale 滑块与 language 选择器" width="420"></td>
+<td width="50%"><img src="docs/images/settings-order-openchamber.png" alt="OpenChamber 设置弹窗「面板配置」标签页下滚视图：带图标预览的 providerIcons 映射、lowQuotaThresholds 低配额预警分组（含默认阈值说明与添加阈值按钮）、使用上移/下移/移除图标按钮的 cardOrder 列表、填入当前配额卡/清空顺序按钮，以及取消/保存底部操作栏" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>面板配置（基础设置）</b>：状态头、路径复制按钮、键名气泡、掩码密钥、字号与语言设置。</sub></td>
-<td><sub><b>面板配置（图标与顺序）</b>：带图标预览的 <code>providerIcons</code> 映射，以及图标化 <code>cardOrder</code> 排序控件。</sub></td>
+<td><sub><b>面板配置（基础设置）</b>：状态头、路径复制按钮、键名气泡、掩码密钥、<code>apiKeyEnv</code>、密钥来源状态、<b>测试连接</b>、刷新周期、字号与语言设置。</sub></td>
+<td><sub><b>面板配置（图标、预警与顺序）</b>：带图标预览的 <code>providerIcons</code> 映射、<code>lowQuotaThresholds</code> 低配额预警，以及图标化 <code>cardOrder</code> 排序控件。</sub></td>
 </tr>
 </table>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-code-valid-openchamber.png" alt="OpenChamber 设置弹窗「配置代码」标签页（校验通过）：复制粘贴导入导出提示、帮助链接、校验按钮、config.jsonc 原文编辑器与绿色底部校验通过卡片" width="420"></td>
+<td width="50%"><img src="docs/images/settings-code-valid-openchamber.png" alt="OpenChamber 设置弹窗「配置代码」标签页（校验通过）：复制粘贴导入导出提示、帮助链接、校验按钮、包含全部 9 个顶层字段（含 apiKeyEnv 与 lowQuotaThresholds）的 config.jsonc 原文编辑器与绿色底部校验通过卡片" width="420"></td>
 <td width="50%"><img src="docs/images/settings-code-error-openchamber.png" alt="OpenChamber 设置弹窗「配置代码」标签页（校验失败）：红色高亮编辑器与底部红色校验未通过卡片，完整显示 baseUrl 非绝对 URL 错误原因" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>配置代码（校验通过）</b>：编辑 JSONC 原文，通过复制/粘贴导入导出；上方提供 <b>帮助</b> 与 <b>校验</b>，底部展示通过卡片。</sub></td>
+<td><sub><b>配置代码（校验通过）</b>：编辑 9 字段 JSONC 原文（含 <code>apiKeyEnv</code> 与 <code>lowQuotaThresholds</code>），通过复制/粘贴导入导出；上方提供 <b>帮助</b> 与 <b>校验</b>，底部展示通过卡片。</sub></td>
 <td><sub><b>配置代码（校验失败）</b>：高亮异常编辑器，并在底部卡片中完整显示错误原因。</sub></td>
 </tr>
 </table>

@@ -225,22 +225,22 @@ The Settings modal includes:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-panel-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab: Valid status pill, redacted config.jsonc path button, pill key badges for baseUrl, masked apiKey with Show and Clear buttons, refreshSeconds, fontScale slider, and language selector" width="420"></td>
-<td width="50%"><img src="docs/images/settings-order-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab scrolled down: providerIcons mappings with icon previews and cardOrder entries with Up, Down, and Remove icon buttons, Fill from current cards, Clear all, and Cancel/Save footer" width="420"></td>
+<td width="50%"><img src="docs/images/settings-panel-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab: Valid status pill, redacted config.jsonc path button, pill key badges for baseUrl, masked apiKey with Show and Clear buttons, apiKeyEnv input with Clear button, active key source status line and Test connection button, refreshSeconds, fontScale slider, and language selector" width="420"></td>
+<td width="50%"><img src="docs/images/settings-order-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Panel tab scrolled down: providerIcons mapping with icon preview, lowQuotaThresholds Low-quota alerts section with default threshold note and Add threshold button, cardOrder entries with Up, Down, and Remove icon buttons, Fill from current cards, Clear all, and Cancel/Save footer" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>Panel (core settings)</b>: status header, path copy button, key badges, masked key, scale, and language controls.</sub></td>
-<td><sub><b>Panel (icons &amp; order)</b>: <code>providerIcons</code> previews and icon-driven <code>cardOrder</code> controls.</sub></td>
+<td><sub><b>Panel (core settings)</b>: status header, path copy button, key badges, masked key, <code>apiKeyEnv</code>, active key source, <b>Test connection</b>, refresh, scale, and language controls.</sub></td>
+<td><sub><b>Panel (icons, alerts &amp; order)</b>: <code>providerIcons</code> previews, <code>lowQuotaThresholds</code> alerts, and icon-driven <code>cardOrder</code> controls.</sub></td>
 </tr>
 </table>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/settings-code-valid-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with valid JSONC: copy/paste guidance banner, Help link, Validate button, config.jsonc editor, and green bottom validation passed card" width="420"></td>
+<td width="50%"><img src="docs/images/settings-code-valid-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with valid 9-field JSONC: copy/paste guidance banner, Help link, Validate button, config.jsonc editor showing baseUrl, apiKey, apiKeyEnv, refreshSeconds, fontScale, language, providerIcons, lowQuotaThresholds, and cardOrder, and green bottom validation passed card" width="420"></td>
 <td width="50%"><img src="docs/images/settings-code-error-en-openchamber.png" alt="OpenChamber Settings modal (English UI), Config code tab with invalid JSONC: red-bordered editor and bottom validation failed card showing baseUrl is not an absolute URL" width="420"></td>
 </tr>
 <tr>
-<td><sub><b>Config code (valid)</b>: edit raw JSONC, copy/paste to import or export, click <b>Help</b> or <b>Validate</b> for the bottom pass card.</sub></td>
+<td><sub><b>Config code (valid)</b>: edit raw 9-field JSONC (including <code>apiKeyEnv</code> and <code>lowQuotaThresholds</code>), copy/paste to import or export, click <b>Help</b> or <b>Validate</b> for the bottom pass card.</sub></td>
 <td><sub><b>Config code (error)</b>: highlights the editor and prints the complete error reason in the bottom card.</sub></td>
 </tr>
 </table>
