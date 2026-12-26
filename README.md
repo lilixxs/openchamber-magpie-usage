@@ -107,7 +107,7 @@ The `today` / `7d` / `30d` switch selects the upstream period:
 - **Window layout**: grouped by upstream `pool` in a two-column grid per row (switching to one column below `260px` card width); within a pool, layered model names ending in `(High)`, `(Low)`, or `(Medium)` fold away (keeping the most-used layer if no duration window exists).
 - **Window cell details**:
   - Window name and `N% left`
-  - 4px remaining progress bar (`role="progressbar"` with `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` and low-quota `aria-valuetext`; at or below the provider's `lowQuotaThresholds` percentage — defaulting to `0.5%` — the bar uses the warning colour and a visible text badge `.q-win-low` is also rendered)
+  - 4px remaining progress bar (`role="progressbar"` with `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` and low-quota `aria-valuetext`; at or below the provider's `lowQuotaThresholds` percentage — defaulting to `10%` — the bar uses the warning colour and a visible text badge `.q-win-low` is also rendered)
   - `remaining / limit unit` (`limit − amount`, or upstream `display` as-is)
   - `resets …`, `runs out …`, and `pool …`
 
@@ -203,14 +203,16 @@ The Settings modal includes:
 
 - **Status header and path**: displays file status (**Checking…**, **Unable to check**, **Not created**, **Valid**, **Invalid**, or **Unreadable** — reflecting file state only), an unsaved dirty indicator, and the full wrappable `configPath` copy button.
 - **Diagnostics, recovery, and creation**: shows validation issues and structural rebuild recovery details; when the file is missing, offers a **Create config file** button with confirm/cancel.
-- **Panel**: edits all eight settings (`baseUrl`, `apiKey`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) with pill key badges.
+- **Panel**: edits all nine settings (`baseUrl`, `apiKey`, `apiKeyEnv`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) with pill key badges.
   - `apiKey` is masked by default with show/hide and clear controls (leave empty when unconfigured).
-  - `lowQuotaThresholds` sets per-provider remaining-quota warning percentages (`0–100`, defaulting to `0.5%` when unconfigured).
+  - `apiKeyEnv` names an environment variable holding the gateway key; checked first, falling back to `apiKey` when unset or empty.
+  - **Key source and connection test**: shows an active key-source status bar (whether the effective key comes from an environment variable, the config file, or is unconfigured), a **Test connection** button, and an accessible result feedback card (`role="status"`, `aria-live="polite"`); testing submits the current saved or unsaved draft values via `POST /config/test` without returning or exposing the plaintext key.
+  - `lowQuotaThresholds` sets per-provider remaining-quota warning percentages (`0–100`, defaulting to `10%` when unconfigured).
   - `cardOrder` provides Up, Down, Remove, fill-from-current-cards, and clear icon buttons.
 - **Config code**: edits full `config.jsonc` JSONC text with copy/paste guidance for import/export.
   - Includes a **Help** link (opens GitHub docs) and a **Validate** button above the editor.
   - Clicking **Validate** opens a bottom validation card showing pass status or the complete error message.
-- **Save / Cancel**: saves with `expectedRevision` conflict protection (`409` preserves your draft) and applies all settings immediately; changing `baseUrl` or `apiKey` clears cached quota cards and re-fetches right away.
+- **Save / Cancel**: saves with `expectedRevision` conflict protection (`409` preserves your draft) and applies all settings immediately; changing `baseUrl`, `apiKey`, or `apiKeyEnv` clears cached quota cards and re-fetches right away.
 
 <table>
 <tr>
@@ -270,6 +272,7 @@ Language support and apply timing:
   // Comments are allowed; trailing commas are not.
   "baseUrl": "http://127.0.0.1:3425",
   "apiKey": null,
+  "apiKeyEnv": null,
   "refreshSeconds": 60,
   "fontScale": 100,
   "cardOrder": [],
@@ -288,19 +291,20 @@ Language support and apply timing:
 | --- | --- | --- |
 | `baseUrl` | No | Absolute http(s) URL without credentials, query strings, or fragments; non-loopback hosts require `https`; path prefixes allowed (default `http://127.0.0.1:3425`). |
 | `apiKey` | No | Non-empty string without whitespace or control characters, or `null`; sent only as `Authorization: Bearer`, never in URLs. |
+| `apiKeyEnv` | No | Valid environment variable name matching `/^[A-Za-z_][A-Za-z0-9_]*$/` (up to `128` characters), or `null` (default `null`); checked first (`env[apiKeyEnv]`), automatically falling back to `apiKey` when unset or empty. |
 | `refreshSeconds` | No | Integer `5–3600` (default `60`). Automatically throttled to `Math.max(refreshSeconds * 5, 300)` seconds while the panel document is hidden (`document.hidden`). |
 | `fontScale` | No | Integer `50–200`, default `100` (root font-size `87.5% × fontScale / 100`; `100` equals `14px` at the `16px` browser default and scales with browser font-size settings); invalid values fall back to `100` with a notice without degrading endpoint or key. |
 | `cardOrder` | No | String array up to `500` items (`1–200` chars each); parsed leniently with invalid entries dropped silently. |
 | `language` | No | `auto` (default), `en`, or `zh-CN` (case-sensitive); invalid or non-runtime values fall back to `auto` with a notice without degrading endpoint or key. |
 | `providerIcons` | No | Maps the provider suffix after the last `/` to a bundled icon name, up to `200` entries (`≤ 80` chars per key/value); invalid entries and unknown icon names are ignored silently without making config `invalid`. New templates default to `{ "~keys": "magpie" }`. |
-| `lowQuotaThresholds` | No | Maps the provider suffix after the last `/` to a remaining-quota warning percentage (`0–100`, decimals allowed), up to `200` entries (`≤ 80` chars per key); unconfigured providers default to `0.5%`. Invalid entries are ignored silently on lenient read and rejected in strict validation. New templates default to `{}`. |
+| `lowQuotaThresholds` | No | Maps the provider suffix after the last `/` to a remaining-quota warning percentage (`0–100`, decimals allowed), up to `200` entries (`≤ 80` chars per key); unconfigured providers default to `10%`. Invalid entries are ignored silently on lenient read and rejected in strict validation. New templates default to `{}`. |
 
 ### Behaviour and first open
 
 - **Default fallback**: when missing, invalid, or unreadable, the service defaults to `http://127.0.0.1:3425` with no key so the panel stays usable; unreadable or non-regular paths report `unreadable` and are never overwritten.
 - **Live reload**: before reading from disk, the service checks the config file's `lstat` metadata (`mtimeMs`, `ctimeMs`, `size`, and `ino`) against an in-memory LRU cache (up to `64` entries). When all four fields are unchanged, the cached parsed config is reused without re-reading or re-parsing; any file change still takes effect on the next request with no restart required.
 - **Order key format**: `cardOrder` entries use `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)` (duplicate triples append `#2`, `#3`); missing cards are ignored and new ones append at the end.
-- **In-place edit vs. structural rebuild**: valid files update target fields in place while preserving comments and unknown keys; structurally broken files (syntax errors, duplicate top-level keys, non-object root) are rebuilt in place on `cardOrder` or form save with old content appended as `//` comments (no `.bak` files). Field-value errors do not trigger rebuilds.
+- **In-place edit vs. structural rebuild**: valid files update target fields in place while preserving comments and unknown keys; structurally broken files (syntax errors, duplicate top-level keys, non-object root) are rebuilt in place on `cardOrder` or form save with old content appended as `//` comments (no `.bak` files). Before appending, `redactApiKeysInText` redacts plaintext `apiKey` string values to `"[REDACTED]"` while preserving `null` and `apiKeyEnv`. Field-value errors do not trigger rebuilds.
 - **First open and storage**: the panel never touches `localStorage`, `sessionStorage`, IndexedDB, or cookies; it stores only two instance-scoped host keys: the first-open marker (`openchamber-magpie-usage:v1:config-initialized`) and the token pick (`openchamber-magpie-usage:v1:tokens-with-cache`). When the config file is genuinely missing and no marker exists, it calls `POST /config/create` once; existing files are never overwritten, and deleted files are not auto-recreated afterward.
 - **Key boundary**: `apiKey` lives only in dialog memory while Settings is open and is cleared on close, cancel, save, or dispose; copying text in **Config code** includes a configured `apiKey`.
 - **Background polling throttling and deferred rendering**: while `document.hidden` is `true`, the panel throttles automatic polling to `Math.max(refreshSeconds * 5, 300)` seconds (`5×`, at least `300s`), continues updating in-memory snapshots (`config`, `usage`, and `quotas`), and defers DOM redraws. When `visibilitychange` restores visibility, pending DOM redraws flush immediately from the in-memory cache, polling returns to `refreshSeconds`, and an automatic catch-up refresh (`kept=1`) is triggered only if no initial refresh has completed yet or more than `refreshSeconds` have elapsed since the last refresh.
@@ -312,17 +316,18 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | Returns `{ ok, name, apiVersion }`. |
-| `GET /config` | Returns effective settings, path, `validity`, `issues`, `recovery`, and boolean `apiKeyConfigured` (never returns the key). |
-| `GET /config/raw` | Authorised Settings endpoint: returns `rawText`, `revision` (UTF-8 SHA-256 hex digest), and current `values` including `apiKey`. |
+| `GET /config` | Returns effective settings, path, `validity`, `issues`, `recovery`, boolean `apiKeyConfigured`, `apiKeyEnv`, `apiKeySource` (`env` \| `config` \| `none`), and `apiKeyEnvPresent` (never returns the plaintext key or environment variable value). |
+| `GET /config/raw` | Authorised Settings endpoint: returns `rawText`, `revision` (UTF-8 SHA-256 hex digest), `apiKeySource`, `apiKeyEnvPresent`, and the 9 current `values` including `apiKey` and `apiKeyEnv`. |
 | `POST /config/create` | Body `{}` or `{ "order"?: string[] }` (`64 KiB` cap); idempotently creates the template (`created: false` if already present). |
 | `POST /config/order` | Body `{ "order": string[] }` (`64 KiB` cap); updates `cardOrder` in place (or rebuilds structurally broken files). |
-| `POST /config/save` | Body `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }` (`256 KiB` cap); rejects stale baselines with `409 config-conflict` and clears cached quota cards when `baseUrl` or `apiKey` changes. |
+| `POST /config/test` | Body `{}` or JSON object with optional draft `baseUrl`, `apiKey`, `apiKeyEnv` (`64 KiB` cap); probes upstream `/v1/magpie/usage?period=today` and returns a redacted `ConnectionTestReport` (`status`: `ok` \| `env-missing` \| `auth-failed` \| `timeout` \| `unreachable` \| `upstream-error`), never returning plaintext secrets or upstream response bodies. |
+| `POST /config/save` | Body `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }` (`256 KiB` cap); rejects stale baselines with `409 config-conflict` and clears cached quota cards when `baseUrl`, `apiKey`, or `apiKeyEnv` changes. |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | Normalised usage summary. |
 | `GET /v1/magpie/quotas?kept=1` | Reads upstream cache first. |
 | `GET /v1/magpie/quotas?refresh=1` | Fetches fresh quota readings (requests inside `30s` return `throttled`). |
 | `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | Reads config once and fetches usage and quotas in parallel, returning a `SnapshotReport` (`{ config, usage, quotas }`); `period` defaults to `today` (invalid values return `400 bad-request`, non-`GET` returns `405`). |
 
-- **Snapshot contract and panel fallback**: in `SnapshotReport`, `config` matches `GET /config` (exposes boolean `apiKeyConfigured` and never returns `apiKey`), while `usage` and `quotas` are each wrapped as `SnapshotResult<T>` (`{ ok: true, value }` or `{ ok: false, error }`) so a failure in one section never blocks the rest of the response. For initial load, periodic refreshes, manual refreshes, and post-save refreshes that need fresh data, the panel calls `/v1/magpie/snapshot` by default (`kept=1` for automatic refreshes, `refresh=1` for manual and post-save refreshes), falling back to `/config`, `/v1/magpie/usage`, and `/v1/magpie/quotas` only when an older service returns `404`.
+- **Snapshot contract and panel fallback**: in `SnapshotReport`, `config` matches `GET /config` (exposes `apiKeyConfigured`, `apiKeyEnv`, `apiKeySource`, and `apiKeyEnvPresent`, and never returns `apiKey` or environment variable values), while `usage` and `quotas` are each wrapped as `SnapshotResult<T>` (`{ ok: true, value }` or `{ ok: false, error }`) so a failure in one section never blocks the rest of the response. For initial load, periodic refreshes, manual refreshes, and post-save refreshes that need fresh data, the panel calls `/v1/magpie/snapshot` by default (`kept=1` for automatic refreshes, `refresh=1` for manual and post-save refreshes), falling back to `/config`, `/v1/magpie/usage`, and `/v1/magpie/quotas` only when an older service returns `404`.
 
 ### Write and upstream policy
 
@@ -347,7 +352,7 @@ upstream-too-large (502, exceeds 4 MiB; localized in panel)
 
 - **Sandboxed panel**: runs as a classic IIFE inside a sandboxed iframe with no `fetch`, XHR, or browser storage; all API actions route through `host.serviceRequest` and styling uses `--oc-*` host variables only.
 - **Single mount**: host controls (status badge and refresh button) mount once at module load; repeated `onReady` snapshots only update state.
-- **Service isolation and key hygiene**: runs under the current user on `127.0.0.1` without logging tokens; Bearer authentication compares SHA-256 digests via `crypto.timingSafeEqual`; outside `/config/raw` and `/config/save`, no endpoint, log, bundle, or URL carries `apiKey`.
+- **Service isolation and key hygiene**: runs under the current user on `127.0.0.1` without logging tokens; Bearer authentication compares SHA-256 digests via `crypto.timingSafeEqual`; outside `/config/raw` and `/config/save`, no endpoint, log, bundle, or URL carries `apiKey` (`POST /config/test` is an authorised Settings draft-check endpoint that uses submitted draft credentials only for that single probe and never logs or echoes secrets).
 
 ## Contributing
 
