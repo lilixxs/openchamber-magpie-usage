@@ -3316,6 +3316,111 @@ describe('settings tabs and raw editor', () => {
     expect((card.querySelector('.raw-validation-body') as HTMLElement).hidden).toBe(true);
     expect(editor.hasAttribute('aria-invalid')).toBe(false);
   });
+
+  test('Tab and Shift+Tab reach the help link, validate button, editor, Cancel and Save in the Config code tab', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+
+    const closeBtn = root.querySelector('.settings-close') as HTMLButtonElement;
+    const pathBtn = root.querySelector('.settings-path') as HTMLButtonElement;
+    const rawTabBtn = buttonWith('Config code') as HTMLButtonElement;
+    const rawPanel = root.querySelector('#settings-raw-panel') as HTMLElement;
+    const helpLink = root.querySelector('.raw-help-link') as HTMLAnchorElement;
+    const validateBtn = root.querySelector('.raw-validate-btn') as HTMLButtonElement;
+    const editor = root.querySelector('#settings-raw-editor') as HTMLTextAreaElement;
+    const cancelBtn = root.querySelector('.settings-action-cancel') as HTMLButtonElement;
+    const saveBtn = buttonWith('Save') as HTMLButtonElement;
+
+    const tabOrder: HTMLElement[] = [
+      closeBtn,
+      pathBtn,
+      rawTabBtn,
+      rawPanel,
+      helpLink,
+      validateBtn,
+      editor,
+      cancelBtn,
+      saveBtn,
+    ];
+    for (const node of tabOrder) expect(node).toBeTruthy();
+
+    const stepTab = (shiftKey: boolean): KeyboardEvent => {
+      const current = dom.document.activeElement as unknown as HTMLElement;
+      const event = new dom.KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      current.dispatchEvent(event as unknown as Event);
+      if (!event.defaultPrevented) {
+        const index = tabOrder.findIndex((node) => same(node, current));
+        expect(index).toBeGreaterThanOrEqual(0);
+        const next = tabOrder[index + (shiftKey ? -1 : 1)];
+        expect(next).toBeDefined();
+        next?.focus();
+      }
+      return event as unknown as KeyboardEvent;
+    };
+
+    // Forward Tab traverses every Config code control and only wraps after Save.
+    closeBtn.focus();
+    const forwardVisited: HTMLElement[] = [closeBtn];
+    for (let step = 0; step < tabOrder.length; step += 1) {
+      const event = stepTab(false);
+      const isLast = step === tabOrder.length - 1;
+      expect(event.defaultPrevented).toBe(isLast);
+      forwardVisited.push(dom.document.activeElement as unknown as HTMLElement);
+    }
+    expect(forwardVisited.map((node) => tabOrder.findIndex((item) => same(item, node)))).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 0,
+    ]);
+    expect(same(dom.document.activeElement, closeBtn)).toBe(true);
+
+    // Backward Shift+Tab wraps from Close to Save and traverses every control in reverse.
+    const backwardVisited: HTMLElement[] = [closeBtn];
+    for (let step = 0; step < tabOrder.length; step += 1) {
+      const event = stepTab(true);
+      const isFirst = step === 0;
+      expect(event.defaultPrevented).toBe(isFirst);
+      backwardVisited.push(dom.document.activeElement as unknown as HTMLElement);
+    }
+    expect(backwardVisited.map((node) => tabOrder.findIndex((item) => same(item, node)))).toEqual([
+      0, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+    ]);
+    expect(same(dom.document.activeElement, closeBtn)).toBe(true);
+
+    // Anchors with tabindex="-1" remain outside the focus trap.
+    helpLink.tabIndex = -1;
+    helpLink.focus();
+    const excludedEvent = new dom.KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    helpLink.dispatchEvent(excludedEvent as unknown as Event);
+    expect(excludedEvent.defaultPrevented).toBe(true);
+    expect(same(dom.document.activeElement, closeBtn)).toBe(true);
+    helpLink.removeAttribute('tabindex');
+
+    // Switching back to the Form tab hides rawPanel so .raw-help-link is excluded again.
+    (root.querySelector('#settings-form-tab') as HTMLButtonElement).click();
+    await drain();
+    expect(rawPanel.hidden).toBe(true);
+    helpLink.focus();
+    const hiddenEvent = new dom.KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    helpLink.dispatchEvent(hiddenEvent as unknown as Event);
+    expect(hiddenEvent.defaultPrevented).toBe(true);
+    expect(same(dom.document.activeElement, closeBtn)).toBe(true);
+  });
 });
 
 /* -------------------------------------------------------------------------- */
