@@ -203,14 +203,15 @@ The Settings modal includes:
 
 - **Status header and path**: displays file status (**Checking…**, **Unable to check**, **Not created**, **Valid**, **Invalid**, or **Unreadable** — reflecting file state only), an unsaved dirty indicator, and the full wrappable `configPath` copy button.
 - **Diagnostics, recovery, and creation**: shows validation issues and structural rebuild recovery details; when the file is missing, offers a **Create config file** button with confirm/cancel.
-- **Panel**: edits all eight settings (`baseUrl`, `apiKey`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) with pill key badges.
+- **Panel**: edits all nine settings (`baseUrl`, `apiKey`, `apiKeyEnv`, `refreshSeconds`, `fontScale`, `language`, `providerIcons`, `lowQuotaThresholds`, `cardOrder`) with pill key badges.
   - `apiKey` is masked by default with show/hide and clear controls (leave empty when unconfigured).
+  - `apiKeyEnv` names an environment variable holding the gateway key; checked first, falling back to `apiKey` when unset or empty.
   - `lowQuotaThresholds` sets per-provider remaining-quota warning percentages (`0–100`, defaulting to `0.5%` when unconfigured).
   - `cardOrder` provides Up, Down, Remove, fill-from-current-cards, and clear icon buttons.
 - **Config code**: edits full `config.jsonc` JSONC text with copy/paste guidance for import/export.
   - Includes a **Help** link (opens GitHub docs) and a **Validate** button above the editor.
   - Clicking **Validate** opens a bottom validation card showing pass status or the complete error message.
-- **Save / Cancel**: saves with `expectedRevision` conflict protection (`409` preserves your draft) and applies all settings immediately; changing `baseUrl` or `apiKey` clears cached quota cards and re-fetches right away.
+- **Save / Cancel**: saves with `expectedRevision` conflict protection (`409` preserves your draft) and applies all settings immediately; changing `baseUrl`, `apiKey`, or `apiKeyEnv` clears cached quota cards and re-fetches right away.
 
 <table>
 <tr>
@@ -270,6 +271,7 @@ Language support and apply timing:
   // Comments are allowed; trailing commas are not.
   "baseUrl": "http://127.0.0.1:3425",
   "apiKey": null,
+  "apiKeyEnv": null,
   "refreshSeconds": 60,
   "fontScale": 100,
   "cardOrder": [],
@@ -288,6 +290,7 @@ Language support and apply timing:
 | --- | --- | --- |
 | `baseUrl` | No | Absolute http(s) URL without credentials, query strings, or fragments; non-loopback hosts require `https`; path prefixes allowed (default `http://127.0.0.1:3425`). |
 | `apiKey` | No | Non-empty string without whitespace or control characters, or `null`; sent only as `Authorization: Bearer`, never in URLs. |
+| `apiKeyEnv` | No | Valid environment variable name matching `/^[A-Za-z_][A-Za-z0-9_]*$/` (up to `128` characters), or `null` (default `null`); checked first (`env[apiKeyEnv]`), automatically falling back to `apiKey` when unset or empty. |
 | `refreshSeconds` | No | Integer `5–3600` (default `60`). |
 | `fontScale` | No | Integer `50–200`, default `100` (root font-size `87.5% × fontScale / 100`; `100` equals `14px` at the `16px` browser default and scales with browser font-size settings); invalid values fall back to `100` with a notice without degrading endpoint or key. |
 | `cardOrder` | No | String array up to `500` items (`1–200` chars each); parsed leniently with invalid entries dropped silently. |
@@ -300,7 +303,7 @@ Language support and apply timing:
 - **Default fallback**: when missing, invalid, or unreadable, the service defaults to `http://127.0.0.1:3425` with no key so the panel stays usable; unreadable or non-regular paths report `unreadable` and are never overwritten.
 - **Live reload**: before reading from disk, the service checks the config file's `lstat` metadata (`mtimeMs`, `ctimeMs`, `size`, and `ino`) against an in-memory LRU cache (up to `64` entries). When all four fields are unchanged, the cached parsed config is reused without re-reading or re-parsing; any file change still takes effect on the next request with no restart required.
 - **Order key format**: `cardOrder` entries use `encodeURIComponent(provider)|encodeURIComponent(kind)|encodeURIComponent(user)` (duplicate triples append `#2`, `#3`); missing cards are ignored and new ones append at the end.
-- **In-place edit vs. structural rebuild**: valid files update target fields in place while preserving comments and unknown keys; structurally broken files (syntax errors, duplicate top-level keys, non-object root) are rebuilt in place on `cardOrder` or form save with old content appended as `//` comments (no `.bak` files). Field-value errors do not trigger rebuilds.
+- **In-place edit vs. structural rebuild**: valid files update target fields in place while preserving comments and unknown keys; structurally broken files (syntax errors, duplicate top-level keys, non-object root) are rebuilt in place on `cardOrder` or form save with old content appended as `//` comments (no `.bak` files). Before appending, `redactApiKeysInText` redacts plaintext `apiKey` string values to `"[REDACTED]"` while preserving `null` and `apiKeyEnv`. Field-value errors do not trigger rebuilds.
 - **First open and storage**: the panel never touches `localStorage`, `sessionStorage`, IndexedDB, or cookies; it stores only two instance-scoped host keys: the first-open marker (`openchamber-magpie-usage:v1:config-initialized`) and the token pick (`openchamber-magpie-usage:v1:tokens-with-cache`). When the config file is genuinely missing and no marker exists, it calls `POST /config/create` once; existing files are never overwritten, and deleted files are not auto-recreated afterward.
 - **Key boundary**: `apiKey` lives only in dialog memory while Settings is open and is cleared on close, cancel, save, or dispose; copying text in **Config code** includes a configured `apiKey`.
 
@@ -311,11 +314,11 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | Returns `{ ok, name, apiVersion }`. |
-| `GET /config` | Returns effective settings, path, `validity`, `issues`, `recovery`, and boolean `apiKeyConfigured` (never returns the key). |
-| `GET /config/raw` | Authorised Settings endpoint: returns `rawText`, `revision` (UTF-8 SHA-256 hex digest), and current `values` including `apiKey`. |
+| `GET /config` | Returns effective settings, path, `validity`, `issues`, `recovery`, boolean `apiKeyConfigured`, and `apiKeyEnv` / `apiKeySource` / `apiKeyEnvPresent` (never returns the key). |
+| `GET /config/raw` | Authorised Settings endpoint: returns `rawText`, `revision` (UTF-8 SHA-256 hex digest), `apiKeySource`, `apiKeyEnvPresent`, and the 9 current `values` including `apiKey` and `apiKeyEnv`. |
 | `POST /config/create` | Body `{}` or `{ "order"?: string[] }` (`64 KiB` cap); idempotently creates the template (`created: false` if already present). |
 | `POST /config/order` | Body `{ "order": string[] }` (`64 KiB` cap); updates `cardOrder` in place (or rebuilds structurally broken files). |
-| `POST /config/save` | Body `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }` (`256 KiB` cap); rejects stale baselines with `409 config-conflict` and clears cached quota cards when `baseUrl` or `apiKey` changes. |
+| `POST /config/save` | Body `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }` (`256 KiB` cap); rejects stale baselines with `409 config-conflict` and clears cached quota cards when `baseUrl`, `apiKey`, or `apiKeyEnv` changes. |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | Normalised usage summary. |
 | `GET /v1/magpie/quotas?kept=1` | Reads upstream cache first. |
 | `GET /v1/magpie/quotas?refresh=1` | Fetches fresh quota readings (requests inside `30s` return `throttled`). |
