@@ -208,7 +208,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **面板配置**：用键名气泡标注全部 9 项设置（`baseUrl`、`apiKey`、`apiKeyEnv`、`refreshSeconds`、`fontScale`、`language`、`providerIcons`、`lowQuotaThresholds`、`cardOrder`）。
   - `apiKey` 默认掩码输入，支持显示/隐藏与清除，不配置时留空。
   - `apiKeyEnv` 用于指定存放网关密钥的环境变量名；优先读取，当环境变量未设置或为空时自动回退使用 `apiKey`。
-  - **密钥来源与连接测试**：展示当前生效的密钥来源状态栏（环境变量、配置文件或未配置）、**测试连接**按钮与可访问的结果反馈卡片（`role="status"`、`aria-live="polite"`）；测试时通过 `POST /config/test` 使用已保存或未保存的草稿凭据探测网关，绝不回传或泄露密钥原文。
+  - **密钥来源与连接测试**：展示当前生效的密钥来源状态栏（环境变量、配置文件或未配置）、**测试连接**按钮与可访问的结果反馈卡片（`role="status"`、`aria-live="polite"`）；测试前先对连接字段执行预检校验（校验失败时渲染专属 `settings.test.validation` 提示，并在编辑字段或重新测试时自动清除），通过后再经 `POST /config/test` 使用已保存或未保存的草稿凭据探测网关，绝不回传或泄露密钥原文。在途探测由 `AbortController`（`settingsTestController`）管理，编辑或清空连接字段、编辑原始配置、切换设置标签页、关闭弹窗或销毁面板（`dispose`）时会立即取消在途请求并丢弃过期响应。上游返回 HTTP `429`（`upstream-rate-limited`）时渲染专属限流文案（`settings.test.rateLimited`），其他上游错误若携带 `httpStatus` 且基础文案未包含该状态码，则附加 `(HTTP {status})` 详情。
   - `lowQuotaThresholds` 支持按供应商配置低额度警告百分比（`0–100`，未配置时默认 `10%`）。
   - `cardOrder` 支持通过上移、下移、移除、填入当前配额卡及清空顺序图标按钮维护。
 - **配置代码**：直接编辑完整 `config.jsonc` 文本，支持通过复制与粘贴导入或导出配置。
@@ -308,7 +308,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **就地编辑与损坏重建**：正常文件按字段就地更新并保留注释与未知键；结构损坏（语法错误/重复顶层键/非对象根）保存顺序或面板表单时原地用模板重建，并将旧原文以 `//` 注释追加在文件末尾（不生成 `.bak`）。追加前会通过 `redactApiKeysInText` 将旧原文中的明文 `apiKey` 字符串替换为 `"[REDACTED]"`，同时保留 `null` 与 `apiKeyEnv`。字段值错误不触发重建。
 - **首次打开与存储**：面板禁用 `localStorage`、`sessionStorage`、IndexedDB 与 cookie，仅通过宿主存储记录三个实例作用域的值：首开标记 `openchamber-magpie-usage:v1:config-initialized`、Token 口径 `openchamber-magpie-usage:v1:tokens-with-cache` 与已展开额度卡键集合 `openchamber-magpie-usage:v1:open-cards`（仅保存展开的卡片键集合，绝不存储配置内容、路径、API 密钥或卡片排序；读写失败时静默回退默认展开前 2 张卡片，不阻塞面板使用）。文件确实缺失且无标记时自动调用 `POST /config/create` 生成模板；已有文件绝不覆盖，后续删文件也不再自动重建。
 - **密钥驻留边界**：`apiKey` 仅在设置弹窗打开期间存于弹窗内存，关闭、取消、保存或销毁时立即清除；在「配置代码」视图复制原文时会包含已配置的密钥。
-- **后台轮询节流与延迟重绘**：当 `document.hidden` 为 `true` 时，面板将自动轮询间隔节流为 `Math.max(refreshSeconds * 5, 300)` 秒（原周期的 5 倍且至少 `300` 秒），后台轮询仍继续更新内存快照（`config`、`usage` 与 `quotas`），但跳过并延迟 DOM 重绘；当 `visibilitychange` 恢复可见时，立即从内存缓存补刷待渲染视图、恢复原 `refreshSeconds` 轮询周期，并仅在尚未完成首刷或距上次刷新已超过 `refreshSeconds` 时补发一次自动刷新（`kept=1`）。
+- **后台轮询节流与延迟重绘**：当 `document.hidden` 为 `true` 时，面板将自动轮询间隔节流为 `Math.max(refreshSeconds * 5, 300)` 秒（原周期的 5 倍且至少 `300` 秒），暂停 `refresh=1` 额度节流冷却（`quotaThrottleUntil`）与 HTTP `429` 退避（`rateLimitUntil`）的 1 秒实时倒计时器（`countdownTimer`），后台轮询仍继续更新内存快照（`config`、`usage` 与 `quotas`），但跳过并延迟 DOM 重绘；当 `visibilitychange` 恢复可见时，立即从内存缓存补刷待渲染视图、基于当前时间立即重算剩余倒计时秒数并恢复计时、恢复原 `refreshSeconds` 轮询周期，并仅在尚未完成首刷或距上次刷新已超过 `refreshSeconds` 时补发一次自动刷新（`kept=1`）。
 
 ## 服务接口
 
@@ -325,7 +325,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | `POST /config/save` | 请求体 `{ mode: 'form' \| 'raw', ..., expectedRevision?, expectedText? }`（上限 `256 KiB`）；校验基线防并发冲突（不一致返回 `409 config-conflict`），变更 `baseUrl`、`apiKey` 或 `apiKeyEnv` 后立即清空额度缓存。 |
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | 获取规范化后的用量汇总。 |
 | `GET /v1/magpie/quotas?kept=1` | 优先读取上游缓存。 |
-| `GET /v1/magpie/quotas?refresh=1` | 拉取最新额度读数（30 秒节流窗口内重复请求返回 `throttled`、`stale` 及剩余冷却秒数 `retryAfterSeconds` 供面板展示倒计时）。 |
+| `GET /v1/magpie/quotas?refresh=1` | 拉取最新额度读数（30 秒节流窗口内重复请求返回 `throttled`、`stale` 及剩余冷却秒数 `retryAfterSeconds`，驱动面板的 1 秒实时倒计时器 `countdownTimer` / `quotaThrottleUntil`——在 `document.hidden` 为 `true` 时暂停、经 `visibilitychange` 恢复可见时立即重算，并在 `dispose` 或保存配置变更时清理）。 |
 | `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | 读取一次配置后并行拉取用量与额度，返回 `SnapshotReport`（`{ config, usage, quotas }`）；`period` 默认为 `today`（非法值返回 `400 bad-request`，非 `GET` 方法返回 `405`）。 |
 
 - **快照契约与面板回退**：在 `SnapshotReport` 中，`config` 与 `GET /config` 一致（暴露 `apiKeyConfigured`、`apiKeyEnv`、`apiKeySource` 与 `apiKeyEnvPresent`，绝不返回 `apiKey` 或环境变量值），`usage` 与 `quotas` 各自封装为 `SnapshotResult<T>`（`{ ok: true, value }` 或 `{ ok: false, error }`），单路失败不会阻断其余字段返回。面板在首屏、定时刷新、手动刷新以及保存后需要重拉数据时默认请求 `/v1/magpie/snapshot`（自动刷新带 `kept=1`，手动刷新与保存后重拉带 `refresh=1`），仅在旧版服务返回 `404` 时回退至 `/config`、`/v1/magpie/usage` 与 `/v1/magpie/quotas`。
@@ -350,7 +350,7 @@ upstream-redirect (跨源重定向被拒)
 upstream-too-large (502，超过 4 MiB，面板多语言提示)
 ```
 
-- **限流退避与陈旧数据降级恢复**：上游返回 HTTP `429` 时，服务解析 `Retry-After` 请求头（整数秒或 HTTP-date）得到 `retryAfterSeconds` 并随 `upstream-rate-limited` 透传给面板；面板按该退避窗口暂缓自动刷新，同时仍允许用户手动重试。当面板已缓存用量或额度数据且后续请求失败时，会保留已缓存数据并显示陈旧提示，同时展示 `warning` 级别横幅并将宿主 `serviceStatus` 徽章切换为 `degraded` 降级态（`badge.degraded`，即 stale-while-error 恢复），直至下一次拉取成功。
+- **限流退避与陈旧数据降级恢复**：上游返回 HTTP `429` 时，服务解析 `Retry-After` 请求头（整数秒或 HTTP-date）得到 `retryAfterSeconds` 并随 `upstream-rate-limited` 透传给面板；面板按该退避窗口暂缓自动刷新，同时仍允许用户手动重试，并与 `refresh=1` 额度节流冷却（`quotaThrottleUntil`）一样由 1 秒实时倒计时器（`countdownTimer` / `rateLimitUntil`）驱动界面更新。两类倒计时均在 `document.hidden` 为 `true` 时暂停、在 `visibilitychange` 恢复可见时立即重算剩余秒数；静默刷新已可见横幅文案时将 `aria-live` 设为 `"off"`（避免屏幕阅读器每秒重复播报，首次显示或状态变化时仍保持 `aria-live="assertive"`），并在面板 `dispose` 或保存配置变更时清理计时器与截止时间戳。当面板已缓存用量或额度数据且后续请求失败时，会保留已缓存数据并显示陈旧提示，同时展示 `warning` 级别横幅并将宿主 `serviceStatus` 徽章切换为 `degraded` 降级态（`badge.degraded`，即 stale-while-error 恢复），直至下一次拉取成功。
 
 ## 边界与安全
 
