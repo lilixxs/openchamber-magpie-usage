@@ -1375,6 +1375,28 @@ function findNodeAtLocation(root, path) {
   }
   return node;
 }
+function getNodeValue(node) {
+  switch (node.type) {
+    case "array":
+      return node.children.map(getNodeValue);
+    case "object":
+      const obj = Object.create(null);
+      for (let prop of node.children) {
+        const valueNode = prop.children[1];
+        if (valueNode) {
+          obj[prop.children[0].value] = getNodeValue(valueNode);
+        }
+      }
+      return obj;
+    case "null":
+    case "string":
+    case "number":
+    case "boolean":
+      return node.value;
+    default:
+      return;
+  }
+}
 function visit(text, visitor, options = ParseOptions.DEFAULT) {
   const _scanner = createScanner(text, false);
   const _jsonPath = [];
@@ -1826,6 +1848,7 @@ var SyntaxKind;
 var parse2 = parse;
 var parseTree2 = parseTree;
 var findNodeAtLocation2 = findNodeAtLocation;
+var getNodeValue2 = getNodeValue;
 var ParseErrorCode;
 (function(ParseErrorCode) {
   ParseErrorCode[ParseErrorCode["InvalidSymbol"] = 1] = "InvalidSymbol";
@@ -1931,20 +1954,17 @@ var topLevelPropertyCounts = (root) => {
 var inspectConfigDocument = (text) => {
   const { body } = splitLeadingBom(text);
   const errors = [];
-  const value = parse2(body, errors, JSONC_PARSE_OPTIONS);
+  const tree = parseTree2(body, errors, JSONC_PARSE_OPTIONS);
   if (errors.length > 0) {
     const codes = [...new Set(errors.map((error) => printParseErrorCode(error.error)))];
     return { state: "syntax", errors: codes };
   }
-  if (!isRecord2(value))
+  if (!tree || tree.type !== "object")
     return { state: "non-object" };
-  const tree = parseTree2(body, [], JSONC_PARSE_OPTIONS);
-  if (tree) {
-    const keys = [...topLevelPropertyCounts(tree)].filter(([, count]) => count > 1).map(([key]) => key).sort();
-    if (keys.length > 0)
-      return { state: "duplicate", keys };
-  }
-  return { state: "ok", value };
+  const keys = [...topLevelPropertyCounts(tree)].filter(([, count]) => count > 1).map(([key]) => key).sort();
+  if (keys.length > 0)
+    return { state: "duplicate", keys };
+  return { state: "ok", value: getNodeValue2(tree), tree };
 };
 var invalidConfig = (issue, message) => ({
   config: {
@@ -2081,12 +2101,10 @@ var parseConfigText = (text) => {
   if (!parsed.ok) {
     return invalidConfig({ field: parsed.field, kind: "invalid", message: parsed.message }, parsed.message);
   }
-  const { body } = splitLeadingBom(text);
-  const tree = parseTree2(body, [], JSONC_PARSE_OPTIONS);
-  const icons = providerIconsFromTree(tree);
+  const icons = providerIconsFromTree(inspection.tree);
   if (icons !== null)
     parsed.config.providerIcons = icons;
-  const thresholds = lowQuotaThresholdsFromTree(tree);
+  const thresholds = lowQuotaThresholdsFromTree(inspection.tree);
   if (thresholds !== null)
     parsed.config.lowQuotaThresholds = thresholds;
   return { config: parsed.config };
@@ -2240,13 +2258,8 @@ var recoverConfigValues = (text) => {
   result.defaulted = RECOVERABLE_FIELDS.filter((field) => defaulted.has(field));
   return result;
 };
-var setCardOrderText = (text, order) => {
-  const { body, bom } = splitLeadingBom(text);
-  const inspection = inspectConfigDocument(body);
-  if (inspection.state !== "ok")
-    return null;
-  const tree = parseTree2(body, [], JSONC_PARSE_OPTIONS);
-  if (!tree || tree.type !== "object")
+var applyCardOrderToTree = (body, bom, tree, order) => {
+  if (tree.type !== "object")
     return null;
   const eol = body.includes(`\r
 `) ? `\r
@@ -2286,6 +2299,13 @@ var setCardOrderText = (text, order) => {
   const next = body.slice(0, anchor) + insertion + tail;
   return bom ? `\uFEFF${next}` : next;
 };
+var setCardOrderText = (text, order, inspection) => {
+  const { body, bom } = splitLeadingBom(text);
+  const checked = inspection ?? inspectConfigDocument(text);
+  if (checked.state !== "ok")
+    return null;
+  return applyCardOrderToTree(body, bom, checked.tree, order);
+};
 var findRootProperty = (tree, key) => {
   if (!tree || tree.type !== "object" || !tree.children)
     return;
@@ -2303,6 +2323,7 @@ var validateProviderIconsNode = (node) => {
     return { ok: false, message: "providerIcons must be a JSON object." };
   }
   const icons = {};
+  let count = 0;
   for (const child of node.children) {
     if (child.type !== "property")
       continue;
@@ -2324,13 +2345,15 @@ var validateProviderIconsNode = (node) => {
         message: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
       };
     }
+    if (!Object.hasOwn(icons, key))
+      count += 1;
     Object.defineProperty(icons, key, {
       value: valueNode.value,
       enumerable: true,
       writable: true,
       configurable: true
     });
-    if (Object.keys(icons).length > MAX_PROVIDER_ICONS) {
+    if (count > MAX_PROVIDER_ICONS) {
       return { ok: false, message: `providerIcons must have at most ${MAX_PROVIDER_ICONS} entries.` };
     }
   }
@@ -2341,6 +2364,7 @@ var validateLowQuotaThresholdsNode = (node) => {
     return { ok: false, message: "lowQuotaThresholds must be a JSON object." };
   }
   const thresholds = {};
+  let count = 0;
   for (const child of node.children) {
     if (child.type !== "property")
       continue;
@@ -2362,13 +2386,15 @@ var validateLowQuotaThresholdsNode = (node) => {
         message: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
       };
     }
+    if (!Object.hasOwn(thresholds, key))
+      count += 1;
     Object.defineProperty(thresholds, key, {
       value: valueNode.value === 0 ? 0 : valueNode.value,
       enumerable: true,
       writable: true,
       configurable: true
     });
-    if (Object.keys(thresholds).length > MAX_LOW_QUOTA_THRESHOLDS) {
+    if (count > MAX_LOW_QUOTA_THRESHOLDS) {
       return {
         ok: false,
         message: `lowQuotaThresholds must have at most ${MAX_LOW_QUOTA_THRESHOLDS} entries.`
@@ -2377,10 +2403,10 @@ var validateLowQuotaThresholdsNode = (node) => {
   }
   return { ok: true, value: thresholds };
 };
-var setConfigValuesText = (text, values) => {
+var setConfigValuesText = (text, values, inspection) => {
   const { body, bom } = splitLeadingBom(text);
-  const inspection = inspectConfigDocument(body);
-  if (inspection.state !== "ok")
+  const checked = inspection ?? inspectConfigDocument(text);
+  if (checked.state !== "ok")
     return null;
   const eol = body.includes(`\r
 `) ? `\r
@@ -2407,7 +2433,10 @@ var setConfigValuesText = (text, values) => {
   for (const [key, value] of entries) {
     edited = applyEdits(edited, modify(edited, [key], value, { formattingOptions }));
   }
-  return setCardOrderText(bom ? `\uFEFF${edited}` : edited, values.cardOrder);
+  const editedTree = parseTree2(edited, [], JSONC_PARSE_OPTIONS);
+  if (!editedTree || editedTree.type !== "object")
+    return null;
+  return applyCardOrderToTree(edited, bom, editedTree, values.cardOrder);
 };
 var readCardOrderLenient = (text) => {
   const { body } = splitLeadingBom(text);
@@ -2443,10 +2472,8 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
   });
   if (!validated.ok)
     return { ok: false, message: validated.message };
-  const { body } = splitLeadingBom(text);
-  const tree = parseTree2(body, [], JSONC_PARSE_OPTIONS);
   let providerIcons = validated.value.providerIcons;
-  const property = findRootProperty(tree, "providerIcons");
+  const property = findRootProperty(inspection.tree, "providerIcons");
   if (property) {
     const strict = validateProviderIconsNode(property.children?.[1]);
     if (!strict.ok)
@@ -2454,7 +2481,7 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
     providerIcons = strict.value;
   }
   let lowQuotaThresholds = validated.value.lowQuotaThresholds;
-  const thresholdProperty = findRootProperty(tree, "lowQuotaThresholds");
+  const thresholdProperty = findRootProperty(inspection.tree, "lowQuotaThresholds");
   if (thresholdProperty) {
     const strict = validateLowQuotaThresholdsNode(thresholdProperty.children?.[1]);
     if (!strict.ok)
@@ -2780,7 +2807,7 @@ var saveOnce = async (path, order, hooks) => {
   const inspection = inspectConfigDocument(existing.text);
   const mode = await modeOf(path);
   if (inspection.state === "ok") {
-    const next = setCardOrderText(existing.text, order);
+    const next = setCardOrderText(existing.text, order, inspection);
     if (next === null) {
       throw new ConfigWriteError("write-failed", "The config file could not be edited.");
     }
@@ -2845,7 +2872,7 @@ var saveFormOnce = async (path, values, options) => {
   const inspection = inspectConfigDocument(existing.text);
   const mode = await modeOf(path);
   if (inspection.state === "ok") {
-    const next = setConfigValuesText(existing.text, values);
+    const next = setConfigValuesText(existing.text, values, inspection);
     if (next === null) {
       throw new ConfigWriteError("write-failed", "The config file could not be edited.");
     }
@@ -3148,9 +3175,9 @@ var parseCreateBody = (text) => {
 };
 var digestAuthHeader = (value) => createHash2("sha256").update(value, "utf8").digest();
 var quotaModeFor = (kept, refresh) => refresh ? "refresh" : kept ? "kept" : "plain";
-var inFlightKeyFor = (baseUrl, apiKey, mode) => {
+var inFlightKeyFor = (baseUrl, apiKey, scope) => {
   const keyDigest = apiKey === null ? "none" : `key:${createHash2("sha256").update(apiKey, "utf8").digest("hex")}`;
-  return JSON.stringify([mode, baseUrl, keyDigest]);
+  return JSON.stringify([scope, baseUrl, keyDigest]);
 };
 var createService = (options) => {
   const {
@@ -3177,9 +3204,11 @@ var createService = (options) => {
   let lastFreshAt = null;
   let quotaCacheGeneration = 0;
   const inFlightQuotas = new Map;
+  const inFlightUsage = new Map;
   const invalidateQuotaCache = () => {
     quotaCacheGeneration += 1;
     inFlightQuotas.clear();
+    inFlightUsage.clear();
     lastGoodCards = null;
     lastGoodAt = null;
     lastFreshAt = null;
@@ -3224,30 +3253,44 @@ var createService = (options) => {
     issues: config.issues
   });
   const fetchUsage = async (config, period) => {
-    const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/usage", { period });
-    if (!answer.ok) {
-      return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
-    }
-    const decoded = decodeUsage(answer.value);
-    if (!decoded.ok) {
-      return {
-        ok: false,
-        error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
+    const key = inFlightKeyFor(config.baseUrl, config.apiKey, period);
+    let pending = inFlightUsage.get(key);
+    if (!pending) {
+      const runUsageFetch = async () => {
+        const answer = await callUpstream(config.baseUrl, config.apiKey, "/v1/magpie/usage", { period });
+        if (!answer.ok) {
+          return { ok: false, error: upstreamError(answer.error, config.baseUrl) };
+        }
+        const decoded = decodeUsage(answer.value);
+        if (!decoded.ok) {
+          return {
+            ok: false,
+            error: { kind: "upstream-schema", endpoint: config.baseUrl, message: decoded.message }
+          };
+        }
+        return {
+          ok: true,
+          value: {
+            endpoint: config.baseUrl,
+            host: config.host,
+            loopback: config.loopback,
+            fetchedAt: new Date(now()).toISOString(),
+            period: decoded.value.period,
+            since: decoded.value.since,
+            totals: decoded.value.totals,
+            series: decoded.value.series
+          }
+        };
       };
+      const created = runUsageFetch().finally(() => {
+        if (inFlightUsage.get(key) === created) {
+          inFlightUsage.delete(key);
+        }
+      });
+      inFlightUsage.set(key, created);
+      pending = created;
     }
-    return {
-      ok: true,
-      value: {
-        endpoint: config.baseUrl,
-        host: config.host,
-        loopback: config.loopback,
-        fetchedAt: new Date(now()).toISOString(),
-        period: decoded.value.period,
-        since: decoded.value.since,
-        totals: decoded.value.totals,
-        series: decoded.value.series
-      }
-    };
+    return pending;
   };
   const fetchQuotas = async (config, opts) => {
     const { kept, refresh } = opts;

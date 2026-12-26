@@ -318,6 +318,9 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | 获取规范化后的用量汇总。 |
 | `GET /v1/magpie/quotas?kept=1` | 优先读取上游缓存。 |
 | `GET /v1/magpie/quotas?refresh=1` | 拉取最新额度读数（30 秒内重复请求返回节流结果 `throttled`）。 |
+| `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | 读取一次配置后并行拉取用量与额度，返回 `SnapshotReport`（`{ config, usage, quotas }`）；`period` 默认为 `today`（非法值返回 `400 bad-request`，非 `GET` 方法返回 `405`）。 |
+
+- **快照契约与面板回退**：在 `SnapshotReport` 中，`config` 与 `GET /config` 一致（仅返回布尔值 `apiKeyConfigured`，绝不返回 `apiKey`），`usage` 与 `quotas` 各自封装为 `SnapshotResult<T>`（`{ ok: true, value }` 或 `{ ok: false, error }`），单路失败不会阻断其余字段返回。面板在首屏、定时刷新、手动刷新以及保存后需要重拉数据时默认请求 `/v1/magpie/snapshot`（自动刷新带 `kept=1`，手动刷新与保存后重拉带 `refresh=1`），仅在旧版服务返回 `404` 时回退至 `/config`、`/v1/magpie/usage` 与 `/v1/magpie/quotas`。
 
 ### 写入与上游策略
 

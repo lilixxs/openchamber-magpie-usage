@@ -319,6 +319,9 @@ The service binds only to `127.0.0.1:<port>` and requires `Authorization: Bearer
 | `GET /v1/magpie/usage?period=today\|7d\|30d` | Normalised usage summary. |
 | `GET /v1/magpie/quotas?kept=1` | Reads upstream cache first. |
 | `GET /v1/magpie/quotas?refresh=1` | Fetches fresh quota readings (requests inside `30s` return `throttled`). |
+| `GET /v1/magpie/snapshot?period=today\|7d\|30d&kept=1\|refresh=1` | Reads config once and fetches usage and quotas in parallel, returning a `SnapshotReport` (`{ config, usage, quotas }`); `period` defaults to `today` (invalid values return `400 bad-request`, non-`GET` returns `405`). |
+
+- **Snapshot contract and panel fallback**: in `SnapshotReport`, `config` matches `GET /config` (exposes boolean `apiKeyConfigured` and never returns `apiKey`), while `usage` and `quotas` are each wrapped as `SnapshotResult<T>` (`{ ok: true, value }` or `{ ok: false, error }`) so a failure in one section never blocks the rest of the response. For initial load, periodic refreshes, manual refreshes, and post-save refreshes that need fresh data, the panel calls `/v1/magpie/snapshot` by default (`kept=1` for automatic refreshes, `refresh=1` for manual and post-save refreshes), falling back to `/config`, `/v1/magpie/usage`, and `/v1/magpie/quotas` only when an older service returns `404`.
 
 ### Write and upstream policy
 

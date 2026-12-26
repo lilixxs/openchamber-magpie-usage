@@ -189,7 +189,7 @@ const saveOnce = async (
   const mode = await modeOf(path);
 
   if (inspection.state === 'ok') {
-    const next = setCardOrderText(existing.text, order);
+    const next = setCardOrderText(existing.text, order, inspection);
     if (next === null) {
       throw new ConfigWriteError('write-failed', 'The config file could not be edited.');
     }
@@ -320,7 +320,7 @@ const saveFormOnce = async (
   const mode = await modeOf(path);
 
   if (inspection.state === 'ok') {
-    const next = setConfigValuesText(existing.text, values);
+    const next = setConfigValuesText(existing.text, values, inspection);
     if (next === null) {
       throw new ConfigWriteError('write-failed', 'The config file could not be edited.');
     }
