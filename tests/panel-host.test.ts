@@ -16,14 +16,15 @@ import type {
 } from '@openchamber/sdk';
 
 import { mountPanel, type PanelHandle } from '../src/panel/app.ts';
-import type {
-  ConfigRawReport,
-  ConfigReport,
-  ConfigSettingsValues,
-  QuotaCard,
-  QuotaReport,
-  QuotaWindow,
-  UsageReport,
+import {
+  cardOrderKeys,
+  type ConfigRawReport,
+  type ConfigReport,
+  type ConfigSettingsValues,
+  type QuotaCard,
+  type QuotaReport,
+  type QuotaWindow,
+  type UsageReport,
 } from '../src/shared/magpie.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -3910,6 +3911,138 @@ describe('cardOrder count and filled plurals', () => {
     fillButton().click();
     await tick();
     expect(orderLive()).toBe('已填入 2 张当前配额卡。');
+  });
+});
+
+describe('renderOrderList name resolution and scaling', () => {
+  const orderNames = (): string[] =>
+    [...root.querySelectorAll<HTMLElement>('.order-item .order-name')].map((node) => text(node));
+
+  const makeCard = (overrides: Partial<QuotaCard> = {}): QuotaCard => ({
+    provider: 'r-magpie/test',
+    name: 'Test Card',
+    kind: 'balance',
+    plan: null,
+    user: null,
+    balance: '$1.00',
+    error: null,
+    readAt: null,
+    from: null,
+    windows: [],
+    ...overrides,
+  });
+
+  test('resolves regular, unnamed, duplicate (#2/#3), stale, and malformed keys and refreshes on locale switch', async () => {
+    const cards: QuotaCard[] = [
+      makeCard({ provider: 'r-magpie/deepseek', name: 'DeepSeek', kind: 'balance', user: 'alice' }),
+      makeCard({ provider: 'r-magpie/dup', name: 'Dup First', kind: 'plan', user: 'u1' }),
+      makeCard({ provider: 'r-magpie/dup', name: '', kind: 'plan', user: 'u1' }),
+      makeCard({ provider: 'r-magpie/dup', name: 'Dup Third', kind: 'plan', user: 'u1' }),
+    ];
+    const liveKeys = cardOrderKeys(cards);
+    expect(liveKeys).toEqual([
+      'r-magpie%2Fdeepseek|balance|alice',
+      'r-magpie%2Fdup|plan|u1',
+      'r-magpie%2Fdup|plan|u1#2',
+      'r-magpie%2Fdup|plan|u1#3',
+    ]);
+
+    const staleKey = 'r-magpie%2Fgone%20provider|balance|bob';
+    const malformedKey = 'r-magpie%ZZ|balance|bad';
+    const cardOrder = [
+      liveKeys[0]!,
+      liveKeys[1]!,
+      liveKeys[2]!,
+      liveKeys[3]!,
+      staleKey,
+      malformedKey,
+    ];
+
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(configReport({ cardOrder }));
+      if (request.path === '/config/raw') return json(rawReport(configReport({ cardOrder })));
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards }));
+      return respondOk(request);
+    });
+    start(host, { locale: 'en' });
+    await drain();
+    await openSettings();
+
+    expect(orderKeys()).toEqual(cardOrder);
+    expect(orderNames()).toEqual([
+      'DeepSeek',
+      'Dup First',
+      'Unnamed card',
+      'Dup Third',
+      'r-magpie/gone provider · balance · bob',
+      malformedKey,
+    ]);
+
+    // Switching locale must immediately refresh localized fallback for unnamed cards.
+    host.emitReady({ locale: 'zh-CN' });
+    await tick();
+    expect(orderNames()).toEqual([
+      'DeepSeek',
+      'Dup First',
+      '未命名卡片',
+      'Dup Third',
+      'r-magpie/gone provider · balance · bob',
+      malformedKey,
+    ]);
+  });
+
+  test('falls back to decoded keys when quota cards are empty', async () => {
+    const cardOrder = ['r-magpie%2Falpha|balance|u1', 'r-magpie%2Fbeta|plan|'];
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(configReport({ cardOrder }));
+      if (request.path === '/config/raw') return json(rawReport(configReport({ cardOrder })));
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards: [] }));
+      return respondOk(request);
+    });
+    start(host, { locale: 'en' });
+    await drain();
+    await openSettings();
+
+    expect(orderKeys()).toEqual(cardOrder);
+    expect(orderNames()).toEqual(['r-magpie/alpha · balance · u1', 'r-magpie/beta · plan · ']);
+  });
+
+  test('renders a 300-card order list accurately in linear time', async () => {
+    const count = 300;
+    const cards: QuotaCard[] = Array.from({ length: count }, (_, index) =>
+      makeCard({
+        provider: `r-magpie/provider-${index % 100}`,
+        name: index % 25 === 0 ? '' : `Card ${index}`,
+        kind: index % 2 === 0 ? 'balance' : 'plan',
+        user: `user-${index % 50}`,
+      }),
+    );
+    const keys = cardOrderKeys(cards);
+    const cardOrder = [...keys].reverse();
+    const expectedNames = cardOrder.map((key) => {
+      const idx = keys.indexOf(key);
+      const card = cards[idx]!;
+      return card.name !== '' ? card.name : 'Unnamed card';
+    });
+
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(configReport({ cardOrder }));
+      if (request.path === '/config/raw') return json(rawReport(configReport({ cardOrder })));
+      if (request.path === '/v1/magpie/quotas') return json(quotaReport({ cards }));
+      return respondOk(request);
+    });
+    start(host, { locale: 'en' });
+    await drain();
+
+    const startedAt = performance.now();
+    await openSettings();
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(orderCount()).toBe(`${count} entries`);
+    expect(orderKeys()).toEqual(cardOrder);
+    expect(orderNames()).toEqual(expectedNames);
+    // Rebuilding 300 rows with a prebuilt Map stays well below quadratic thresholds.
+    expect(elapsedMs).toBeLessThan(2000);
   });
 });
 

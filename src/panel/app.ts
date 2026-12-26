@@ -2174,7 +2174,21 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
   };
 
-  const orderCardName = (key: string): string => {
+  const orderCardNameMap = (cards: QuotaCard[]): Map<string, string> => {
+    const names = new Map<string, string>();
+    if (cards.length === 0) return names;
+    const keys = cardOrderKeys(cards);
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index];
+      const card = cards[index];
+      if (key === undefined || !card) continue;
+      names.set(key, card.name !== '' ? card.name : t('quota.unnamed'));
+    }
+    return names;
+  };
+
+  const orderCardName = (key: string, nameMap?: Map<string, string>): string => {
+    if (nameMap) return nameMap.get(key) ?? decodeOrderKey(key);
     const cards = state.quotas?.cards ?? [];
     if (cards.length === 0) return decodeOrderKey(key);
     const index = cardOrderKeys(cards).indexOf(key);
@@ -2345,10 +2359,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     populateOrderButton.disabled = settingsBusy() || cards.length === 0;
     clearOrderButton.disabled = settingsBusy() || order.length === 0;
 
+    const nameMap = order.length > 0 && cards.length > 0 ? orderCardNameMap(cards) : null;
+    const resolvedNames = order.map((key) => nameMap?.get(key) ?? decodeOrderKey(key));
     const signature = JSON.stringify([
       activeLocale,
       order,
-      order.map((key) => orderCardName(key)),
+      resolvedNames,
       settingsBusy(),
       cards.length,
     ]);
@@ -2361,7 +2377,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       item.dataset.key = key;
       item.append(el('span', 'order-index', String(index + 1).padStart(2, '0')));
       const copy = el('div', 'order-copy');
-      copy.append(el('span', 'order-name', orderCardName(key)), el('code', 'order-key', key));
+      copy.append(
+        el('span', 'order-name', resolvedNames[index] ?? decodeOrderKey(key)),
+        el('code', 'order-key', key),
+      );
       const actions = el('div', 'order-actions');
       const action = (
         kind: 'up' | 'down' | 'remove',
