@@ -466,8 +466,46 @@ body .oc-sdk-badge[data-tone] {
   overflow-wrap: anywhere;
 }
 
+.chart-shell {
+  position: relative;
+}
+
 .chart {
   min-height: 112px;
+  border-radius: calc(var(--oc-radius) - 2px);
+}
+
+.chart:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 2px;
+}
+
+.chart-tooltip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
+  width: max-content;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--oc-border);
+  border-radius: calc(var(--oc-radius) - 2px);
+  background: var(--oc-bg);
+  color: var(--oc-fg);
+  font: 0.75rem/1.35 var(--oc-mono);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--oc-fg) 14%, transparent);
+  overflow-wrap: anywhere;
+}
+
+/* Invisible hover bridge covering the 4px gap between the tooltip and bars. */
+.chart-tooltip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 6px;
 }
 
 .bars {
@@ -492,6 +530,11 @@ body .oc-sdk-badge[data-tone] {
 
 .bar:hover {
   background: color-mix(in srgb, var(--oc-fg) 6%, transparent);
+}
+
+.bar.is-active {
+  background: color-mix(in srgb, var(--oc-primary) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-focus) 70%, transparent);
 }
 
 .bar-track {

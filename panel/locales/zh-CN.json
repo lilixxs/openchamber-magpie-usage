@@ -29,6 +29,8 @@
   "usage.sinceUnknown": "未报告窗口起始时间。",
   "usage.empty": "暂无用量数据。",
   "usage.noBuckets": "网关未返回任何时间桶。",
+  "usage.chartLabel.other": "{period}用量图表，共 {count} 个时间分桶。使用方向键查看各分桶明细。",
+  "usage.chartEmptyLabel": "{period}用量图表，暂无时间分桶。",
   "usage.barTitle.other": "{label}：输入 {input} · 输出 {output} · {calls} 次调用",
   "usage.footer": "由本地网关统计，反映本机发往 {target} 的请求。它不是端点的总用量，也不包含其他客户端发往该端点的请求。",
   "usage.target.this": "此端点",
