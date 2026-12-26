@@ -202,12 +202,116 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px;
   border-radius: var(--oc-radius);
   background: color-mix(in srgb, var(--oc-fg) 4%, transparent);
+}
+
+.card[data-loading='true']::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: var(--oc-radius) var(--oc-radius) 0 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--oc-primary) 45%,
+    color-mix(in srgb, var(--oc-primary) 55%, transparent) 75%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: card-loading-sweep 1.1s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.card[data-loading='true'] .kpis,
+.card[data-loading='true'] .chart,
+.card[data-loading='true'] .since {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+
+@keyframes card-loading-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.skeleton-line,
+.skeleton-bar,
+.skeleton-circle {
+  display: block;
+  border-radius: calc(var(--oc-radius) - 3px);
+  background: color-mix(in srgb, var(--oc-fg) 10%, transparent);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.skeleton-kpi-value {
+  width: 62%;
+  height: 1.15em;
+  margin-block: 0.1em;
+}
+
+.skeleton-kpi-sub {
+  width: 82%;
+  height: 0.9em;
+  margin-block: 0.15em;
+}
+
+.skeleton-bars .skeleton-bar {
+  width: 100%;
+  border-radius: 2px 2px 0 0;
+}
+
+.skeleton-labels .skeleton-bar-label {
+  width: 2.2rem;
+  height: 0.7em;
+}
+
+.quo-skeleton {
+  pointer-events: none;
+}
+
+.skeleton-circle {
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: none;
+  border-radius: 5px;
+}
+
+.skeleton-quo-name {
+  width: 42%;
+  height: 0.95rem;
+}
+
+.skeleton-quo-fig {
+  width: 24%;
+  height: 0.85rem;
+  margin-inline-start: auto;
+}
+
+.skeleton-quo-bar {
+  width: 100%;
+  height: 0.5rem;
 }
 
 .label {
@@ -259,21 +363,58 @@ body .oc-sdk-badge[data-tone] {
 /* The Token tile's label is the pick between counting cache traffic or not. */
 .kpi-pick {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  align-self: flex-start;
+  max-width: 100%;
   margin: 0;
-  padding: 0;
+  margin-inline-start: -4px;
+  padding: 1px 4px;
   border: 0;
-  background: none;
+  border-bottom: 1px dashed color-mix(in srgb, var(--oc-fg) 26%, transparent);
+  border-radius: calc(var(--oc-radius) - 3px);
+  background: color-mix(in srgb, var(--oc-fg) 5%, transparent);
   color: inherit;
   font-family: inherit;
   font-size: 0.7917rem;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.kpi-pick-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kpi-pick-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 0.9em;
+  height: 0.9em;
+  opacity: 0.75;
+  transition: opacity 120ms ease;
+}
+
+.kpi-pick-icon svg {
+  width: 100%;
+  height: 100%;
 }
 
 .kpi-pick:hover {
+  background: color-mix(in srgb, var(--oc-fg) 10%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--oc-fg) 50%, transparent);
   color: var(--oc-fg);
+}
+
+.kpi-pick:hover .kpi-pick-icon,
+.kpi-pick:focus-visible .kpi-pick-icon {
+  opacity: 1;
 }
 
 .kpi-pick:focus-visible {
@@ -290,6 +431,7 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .kpi-sub {
+  min-height: 1.25em;
   color: var(--oc-muted);
   font-size: 0.7917rem;
   font-variant-numeric: tabular-nums;
@@ -298,7 +440,7 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .chart {
-  min-height: 84px;
+  min-height: 112px;
 }
 
 .bars {
@@ -317,6 +459,12 @@ body .oc-sdk-badge[data-tone] {
   flex-direction: column;
   justify-content: flex-end;
   gap: 2px;
+  border-radius: 2px 2px 0 0;
+  transition: background-color 120ms ease;
+}
+
+.bar:hover {
+  background: color-mix(in srgb, var(--oc-fg) 6%, transparent);
 }
 
 .bar-track {
@@ -330,6 +478,7 @@ body .oc-sdk-badge[data-tone] {
 .bar-seg {
   width: 100%;
   min-height: 0;
+  transition: background-color 120ms ease;
 }
 
 .bar-in {
@@ -338,6 +487,14 @@ body .oc-sdk-badge[data-tone] {
 
 .bar-out {
   background: var(--oc-primary);
+}
+
+.bar:hover .bar-in {
+  background: color-mix(in srgb, var(--oc-primary) 64%, transparent);
+}
+
+.bar:hover .bar-out {
+  background: color-mix(in srgb, var(--oc-primary) 88%, var(--oc-fg));
 }
 
 .bar-labels {
@@ -433,6 +590,7 @@ body .oc-sdk-badge[data-tone] {
   flex-direction: column;
   gap: 7px;
   padding: 8px 9px 9px;
+  padding-inline-start: calc(9px + 0.45rem);
   border: 1px solid var(--oc-border);
   border-radius: calc(var(--oc-radius) - 1px);
   container-type: inline-size;
@@ -452,6 +610,7 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .quo-logo {
+  position: relative;
   display: grid;
   flex: none;
   place-items: center;
@@ -465,6 +624,34 @@ body .oc-sdk-badge[data-tone] {
   cursor: grab;
   touch-action: none;
   user-select: none;
+}
+
+.quo-grip {
+  position: absolute;
+  inset-inline-start: -0.45rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.42rem;
+  height: 0.85rem;
+  color: var(--oc-muted);
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+
+.quo-grip svg {
+  width: 100%;
+  height: 100%;
+}
+
+.quo-logo:hover .quo-grip,
+.quo-logo:focus-visible .quo-grip,
+.quo-card[data-dragging='true'] .quo-logo .quo-grip {
+  opacity: 1;
+  color: var(--oc-fg);
 }
 
 .quo-logo:hover {
@@ -1733,10 +1920,62 @@ body .oc-sdk-badge[data-tone] {
   }
 }
 
+.settings-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 22rem;
+  padding-block: 4px;
+}
+
+.settings-skeleton-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skeleton-field-label {
+  width: 34%;
+  height: 0.85rem;
+}
+
+.skeleton-field-input {
+  width: 100%;
+  height: 2.15rem;
+}
+
+.skeleton-field-row {
+  width: 100%;
+  height: 1.85rem;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;
     border-top-color: var(--oc-border);
+  }
+
+  .skeleton-line,
+  .skeleton-bar,
+  .skeleton-circle,
+  .card[data-loading='true']::before {
+    animation: none;
+  }
+
+  .card[data-loading='true']::before {
+    background: var(--oc-primary);
+    opacity: 0.65;
+  }
+
+  .card[data-loading='true'] .kpis,
+  .card[data-loading='true'] .chart,
+  .card[data-loading='true'] .since,
+  .kpi-pick,
+  .kpi-pick-icon,
+  .quo-grip,
+  .bar,
+  .bar-seg {
+    transition: none;
   }
 }
 

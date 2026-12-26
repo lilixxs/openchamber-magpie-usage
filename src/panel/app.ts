@@ -102,6 +102,13 @@ const ICON_CLEAR_SVG =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M9 7V5h6v2M6.5 7l.9 12h9.2l.9-12"/></svg>';
 const ICON_HELP_SVG =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M9.6 9.2a2.5 2.5 0 1 1 3.1 2.4c-.7.3-1.1 1-1.1 1.8v.2"/><circle cx="12" cy="17.1" r="1.1" fill="currentColor"/></svg>';
+const ICON_SWITCH_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M7 10l5-5 5 5M17 14l-5 5-5-5"/></svg>';
+const ICON_GRIP_SVG =
+  '<svg viewBox="0 0 10 16" aria-hidden="true" focusable="false"><circle cx="3" cy="3" r="1.2" fill="currentColor"/><circle cx="7" cy="3" r="1.2" fill="currentColor"/><circle cx="3" cy="8" r="1.2" fill="currentColor"/><circle cx="7" cy="8" r="1.2" fill="currentColor"/><circle cx="3" cy="13" r="1.2" fill="currentColor"/><circle cx="7" cy="13" r="1.2" fill="currentColor"/></svg>';
+
+const BAR_TRACK_HEIGHT_PX = 72;
+const MIN_NONZERO_BAR_PX = 2;
 
 /** The raw-view help link, one URL per shipped locale. */
 const RAW_HELP_URL_EN =
@@ -253,21 +260,34 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   usageHead.append(usageLabel, usageStamp);
   const kpis = el('div', 'kpis');
 
-  type Kpi = { label: HTMLElement; value: HTMLElement; sub: HTMLElement };
+  type Kpi = { label: HTMLElement; labelText: HTMLElement; value: HTMLElement; sub: HTMLElement };
+
+  const makeSkeletonLine = (className: string): HTMLElement => {
+    const line = el('span', `skeleton-line ${className}`);
+    line.setAttribute('aria-hidden', 'true');
+    return line;
+  };
 
   const makeKpi = (key: string, pick = false): Kpi => {
     const cell = el('div', 'kpi');
     const label = pick ? el('button', 'kpi-label kpi-pick') : el('span', 'kpi-label');
+    let labelText: HTMLElement = label;
     if (pick) {
       (label as HTMLButtonElement).type = 'button';
       (label as HTMLButtonElement).setAttribute('aria-pressed', 'false');
+      label.title = t('kpi.tokensToggleTitle');
+      labelText = el('span', 'kpi-pick-text', t(key));
+      label.append(labelText, iconNode(ICON_SWITCH_SVG, 'kpi-pick-icon'));
+    } else {
+      setText(label, t(key));
     }
-    setText(label, t(key));
-    const value = el('span', 'kpi-value', '—');
-    const sub = el('span', 'kpi-sub', '');
+    const value = el('span', 'kpi-value');
+    value.append(makeSkeletonLine('skeleton-kpi-value'));
+    const sub = el('span', 'kpi-sub');
+    sub.append(makeSkeletonLine('skeleton-kpi-sub'));
     cell.append(label, value, sub);
     kpis.append(cell);
-    return { label, value, sub };
+    return { label, labelText, value, sub };
   };
 
   const kpiTokens = makeKpi('kpi.tokens', true);
@@ -277,6 +297,31 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const kpiCredits = makeKpi('kpi.credits');
 
   const chart = el('div', 'chart');
+  const renderChartSkeleton = (): void => {
+    clear(chart);
+    const bars = el('div', 'bars skeleton-bars');
+    bars.setAttribute('aria-hidden', 'true');
+    const heights = [28, 44, 62, 36, 54, 72, 48, 32, 60, 42, 26, 50];
+    for (const h of heights) {
+      const column = el('div', 'bar');
+      const track = el('div', 'bar-track');
+      const seg = el('div', 'skeleton-bar');
+      seg.style.height = `${h}%`;
+      track.append(seg);
+      column.append(track);
+      bars.append(column);
+    }
+    const labels = el('div', 'bar-labels skeleton-labels');
+    labels.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 3; i += 1) {
+      const cell = el('div', 'bar-cell');
+      cell.append(makeSkeletonLine('skeleton-bar-label'));
+      labels.append(cell);
+    }
+    chart.append(bars, labels);
+  };
+  renderChartSkeleton();
+
   const chartLegend = el('div', 'legend');
   const legendIn = el('span', 'legend-item', t('usage.legend.in'));
   const legendOut = el('span', 'legend-item legend-out', t('usage.legend.out'));
@@ -294,6 +339,22 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const quotaLabel = el('span', 'label', t('quotas.title'));
   quotaHead.append(quotaLabel, quotaStampSlot);
   const quotaList = el('div', 'quotas');
+  const renderQuotaSkeleton = (): void => {
+    clear(quotaList);
+    for (let i = 0; i < 2; i += 1) {
+      const card = el('div', 'quo-card quo-skeleton');
+      card.setAttribute('aria-hidden', 'true');
+      const head = el('div', 'quo-head');
+      const icon = el('span', 'skeleton-circle');
+      const name = makeSkeletonLine('skeleton-quo-name');
+      const fig = makeSkeletonLine('skeleton-quo-fig');
+      head.append(icon, name, fig);
+      const bar = makeSkeletonLine('skeleton-quo-bar');
+      card.append(head, bar);
+      quotaList.append(card);
+    }
+  };
+  renderQuotaSkeleton();
   const quotaLive = el('p', 'quota-live');
   quotaLive.setAttribute('role', 'status');
   quotaLive.setAttribute('aria-live', 'polite');
@@ -388,9 +449,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const renderTokenLabel = (): void => {
     setText(
-      kpiTokens.label,
+      kpiTokens.labelText,
       `${t('kpi.tokens')} · ${t(tokensWithCache ? 'kpi.tokensWithCache' : 'kpi.tokensWithoutCache')}`,
     );
+    kpiTokens.label.title = t('kpi.tokensToggleTitle');
     kpiTokens.label.setAttribute('aria-pressed', tokensWithCache ? 'true' : 'false');
   };
 
@@ -1167,8 +1229,30 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       const track = el('div', 'bar-track');
       const input = el('div', 'bar-seg bar-in');
       const output = el('div', 'bar-seg bar-out');
-      input.style.height = `${Math.min(100, (inTokens / peak) * 100)}%`;
-      output.style.height = `${Math.min(100, (bucket.output / peak) * 100)}%`;
+      let inPx =
+        inTokens > 0 ? Math.max(MIN_NONZERO_BAR_PX, (inTokens / peak) * BAR_TRACK_HEIGHT_PX) : 0;
+      let outPx =
+        bucket.output > 0
+          ? Math.max(MIN_NONZERO_BAR_PX, (bucket.output / peak) * BAR_TRACK_HEIGHT_PX)
+          : 0;
+      if (inPx + outPx > BAR_TRACK_HEIGHT_PX) {
+        if (inPx > 0 && outPx > 0) {
+          if (inPx <= MIN_NONZERO_BAR_PX) {
+            outPx = BAR_TRACK_HEIGHT_PX - inPx;
+          } else if (outPx <= MIN_NONZERO_BAR_PX) {
+            inPx = BAR_TRACK_HEIGHT_PX - outPx;
+          } else {
+            const scale = BAR_TRACK_HEIGHT_PX / (inPx + outPx);
+            inPx = Math.max(MIN_NONZERO_BAR_PX, inPx * scale);
+            outPx = Math.max(MIN_NONZERO_BAR_PX, BAR_TRACK_HEIGHT_PX - inPx);
+          }
+        } else {
+          inPx = Math.min(BAR_TRACK_HEIGHT_PX, inPx);
+          outPx = Math.min(BAR_TRACK_HEIGHT_PX, outPx);
+        }
+      }
+      input.style.height = inPx > 0 ? `${Math.round(inPx * 100) / 100}px` : '0px';
+      output.style.height = outPx > 0 ? `${Math.round(outPx * 100) / 100}px` : '0px';
       track.append(input, output);
       column.append(track);
       column.title = t('usage.barTitle', {
@@ -1353,7 +1437,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       if (handle.dataset.logo === id && handle.firstElementChild !== null) continue;
       handle.dataset.logo = id;
       clear(handle);
-      handle.append(logoNode(target));
+      handle.append(logoNode(target), iconNode(ICON_GRIP_SVG, 'quo-grip'));
     }
   };
 
@@ -1540,11 +1624,13 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const head = el('div', 'quo-head');
     const handle = el('button', 'quo-logo');
     handle.type = 'button';
-    handle.setAttribute('aria-label', t('quota.dragLabel', { name: cardName }));
+    const dragHint = t('quota.dragLabel', { name: cardName });
+    handle.setAttribute('aria-label', dragHint);
+    handle.title = dragHint;
     handle.dataset.provider = card.provider ?? '';
     handle.dataset.icon = card.icon ?? '';
     handle.dataset.logo = logoIdFor(card);
-    handle.append(logoNode(card));
+    handle.append(logoNode(card), iconNode(ICON_GRIP_SVG, 'quo-grip'));
 
     if (!collapsible) {
       head.append(handle, el('span', 'quo-name', cardName));
@@ -1706,12 +1792,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       if (!node) return;
       state.dragging = true;
       drag = { key, node, pointerId: event.pointerId, startY: event.clientY, moved: false };
-      node.dataset.dragging = 'true';
 
       onMove = (move: PointerEvent) => {
         if (!drag || drag.pointerId !== move.pointerId) return;
-        if (Math.abs(move.clientY - drag.startY) < 3) return;
-        drag.moved = true;
+        if (!drag.moved && Math.abs(move.clientY - drag.startY) < 3) return;
+        if (!drag.moved) {
+          drag.moved = true;
+          drag.node.dataset.dragging = 'true';
+        }
         dragTo(move.clientY);
       };
 
@@ -1756,7 +1844,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const bits: string[] = [
       t(report.stale ? 'quotas.stamp.lastRead' : report.kept ? 'quotas.stamp.cached' : 'quotas.stamp.fresh'),
     ];
-    if (report.throttled) bits.push(t('quotas.stamp.throttled'));
+    if (report.throttled) {
+      const retryAfter =
+        typeof report.retryAfterSeconds === 'number' &&
+        Number.isFinite(report.retryAfterSeconds) &&
+        report.retryAfterSeconds > 0
+          ? Math.ceil(report.retryAfterSeconds)
+          : null;
+      bits.push(
+        retryAfter !== null
+          ? t('quotas.stamp.throttledAfter', { seconds: retryAfter })
+          : t('quotas.stamp.throttled'),
+      );
+    }
     bits.push(t('quotas.stamp.cards', { count: cards.length }));
     if (report.stale && report.asOf) bits.push(relativeText(report.asOf));
     if (errors > 0) bits.push(t('quotas.stamp.errors', { count: errors }));
@@ -1833,11 +1933,22 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     for (const button of periodButtons.values()) button.disabled = busy;
   };
 
+  const setUsageLoading = (loading: boolean): void => {
+    if (loading) {
+      usageCard.dataset.loading = 'true';
+      usageCard.setAttribute('aria-busy', 'true');
+    } else {
+      delete usageCard.dataset.loading;
+      usageCard.setAttribute('aria-busy', 'false');
+    }
+  };
+
   type CycleMode = 'auto' | 'manual' | 'period';
 
   const cycle = async (mode: CycleMode): Promise<void> => {
     if (state.busy || disposed) return;
     setBusy(true);
+    if (mode === 'period') setUsageLoading(true);
     try {
       if (mode === 'period') {
         await loadUsage();
@@ -1845,6 +1956,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         await loadSnapshot({ manual: mode === 'manual', runInit: true });
       }
     } finally {
+      if (mode === 'period') setUsageLoading(false);
       setBusy(false);
     }
   };
@@ -2372,7 +2484,26 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   rawValidationCard.append(rawValidationTitle, rawValidationBody);
   rawPanel.append(rawGuidance, rawToolbar, rawEditor, rawValidationCard);
 
-  settingsScroll.append(settingsNotices, settingsFormPanel, rawPanel);
+  const settingsSkeleton = el('div', 'settings-skeleton');
+  settingsSkeleton.setAttribute('aria-hidden', 'true');
+  settingsSkeleton.hidden = true;
+  for (let i = 0; i < 5; i += 1) {
+    const group = el('div', 'settings-skeleton-field');
+    group.append(
+      makeSkeletonLine('skeleton-field-label'),
+      makeSkeletonLine('skeleton-field-input'),
+    );
+    settingsSkeleton.append(group);
+  }
+  const skeletonListGroup = el('div', 'settings-skeleton-field');
+  skeletonListGroup.append(
+    makeSkeletonLine('skeleton-field-label'),
+    makeSkeletonLine('skeleton-field-row'),
+    makeSkeletonLine('skeleton-field-row'),
+  );
+  settingsSkeleton.append(skeletonListGroup);
+
+  settingsScroll.append(settingsNotices, settingsSkeleton, settingsFormPanel, rawPanel);
 
   const settingsFooter = el('footer', 'settings-footer');
   const actionStatus = el('p', 'action-status');
@@ -3318,14 +3449,18 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return true;
   };
 
+  const isSettingsSkeletonVisible = (): boolean => settingsLoading && settingsRaw === null;
+
   const applyTabUi = (): void => {
+    const showSkeleton = isSettingsSkeletonVisible();
     const formActive = settingsTab === 'form';
     formTab.setAttribute('aria-selected', formActive ? 'true' : 'false');
     formTab.tabIndex = formActive ? 0 : -1;
     rawTab.setAttribute('aria-selected', formActive ? 'false' : 'true');
     rawTab.tabIndex = formActive ? -1 : 0;
-    settingsFormPanel.hidden = !formActive;
-    rawPanel.hidden = formActive;
+    settingsSkeleton.hidden = !showSkeleton;
+    settingsFormPanel.hidden = showSkeleton || !formActive;
+    rawPanel.hidden = showSkeleton || formActive;
   };
 
   const selectSettingsTab = (tab: SettingsTab, focus = false): boolean => {
@@ -3633,6 +3768,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   const renderSettingsSurface = (): void => {
     renderSettingsTrigger();
     if (!settingsOpen) return;
+    applyTabUi();
     renderSettingsHeader();
     renderSettingsNotices();
     renderSettingsControls();
@@ -3988,7 +4124,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       (node as HTMLElement & { inert?: boolean }).inert = true;
     }
     settingsTab = 'form';
-    applyTabUi();
     settingsLoading = true;
     settingsLoadError = null;
     settingsConflict = false;
@@ -4006,7 +4141,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     rawEdited = false;
     formEdited = false;
     apiKeyInput.value = '';
-    setFormValues(draft);
     hideRawValidation();
     setActionStatus('');
     renderSettingsSurface();

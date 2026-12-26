@@ -5064,3 +5064,246 @@ describe('settings modal: apiKeyEnv, active key source, and connection test', ()
     }
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* Skeleton placeholders, affordances, chart polish, and throttle countdown   */
+/* -------------------------------------------------------------------------- */
+
+describe('panel skeletons, affordances, chart polish, and throttle countdown', () => {
+  test('renders initial skeletons before first snapshot and clears them after load', async () => {
+    let releaseSnapshot!: () => void;
+    const snapshotGate = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/snapshot') {
+        await snapshotGate;
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    // Before first snapshot resolves, KPIs, chart, and quota list show skeletons.
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(5);
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-sub')).toHaveLength(5);
+    expect(root.querySelector('.chart .skeleton-bars')).not.toBeNull();
+    expect(root.querySelectorAll('.quotas .quo-skeleton').length).toBeGreaterThan(0);
+
+    releaseSnapshot();
+    await drain();
+
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-value')).toHaveLength(0);
+    expect(root.querySelectorAll('.kpi .skeleton-kpi-sub')).toHaveLength(0);
+    expect(root.querySelector('.chart .skeleton-bars')).toBeNull();
+    expect(root.querySelectorAll('.quotas .quo-skeleton')).toHaveLength(0);
+  });
+
+  test('sets loading state on usage card during period switch and clears on resolve and failure', async () => {
+    let releaseUsage!: () => void;
+    let failUsage = false;
+    const host = makeHost(async (request) => {
+      if (request.path === '/v1/magpie/usage' && request.query?.period !== 'today') {
+        await new Promise<void>((resolve) => {
+          releaseUsage = resolve;
+        });
+        if (failUsage) {
+          return { status: 502, body: JSON.stringify({ error: { kind: 'upstream-network', message: 'down' } }) };
+        }
+        return json(usageReport((request.query?.period as 'today' | '7d' | '30d') ?? 'today'));
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const usageCard = root.querySelectorAll<HTMLElement>('section.card')[0]!;
+    expect(usageCard.dataset.loading).toBeUndefined();
+
+    const btn7d = root.querySelector<HTMLButtonElement>('button.segment[data-period="7d"]')!;
+    btn7d.click();
+    await tick();
+
+    expect(usageCard.dataset.loading).toBe('true');
+    expect(usageCard.getAttribute('aria-busy')).toBe('true');
+
+    releaseUsage();
+    await drain();
+
+    expect(usageCard.dataset.loading).toBeUndefined();
+    expect(usageCard.getAttribute('aria-busy')).toBe('false');
+
+    // Also recovers cleanly on failure.
+    failUsage = true;
+    const btn30d = root.querySelector<HTMLButtonElement>('button.segment[data-period="30d"]')!;
+    btn30d.click();
+    await tick();
+    expect(usageCard.dataset.loading).toBe('true');
+
+    releaseUsage();
+    await drain();
+    expect(usageCard.dataset.loading).toBeUndefined();
+    expect(usageCard.getAttribute('aria-busy')).toBe('false');
+  });
+
+  test('settings modal shows skeleton while /config/raw is pending and reveals form once loaded', async () => {
+    let releaseRaw!: () => void;
+    const rawGate = new Promise<void>((resolve) => {
+      releaseRaw = resolve;
+    });
+    const host = makeHost(async (request) => {
+      if (request.path === '/config/raw') {
+        await rawGate;
+        return json(
+          rawReport(
+            configReport({
+              baseUrl: 'https://loaded.test',
+              host: 'loaded.test',
+              loopback: false,
+              refreshSeconds: 45,
+            }),
+          ),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    settingsTrigger().click();
+    await tick();
+
+    const skeleton = root.querySelector<HTMLElement>('.settings-skeleton')!;
+    const formPanel = root.querySelector<HTMLElement>('#settings-form-panel')!;
+    const rawPanel = root.querySelector<HTMLElement>('#settings-raw-panel')!;
+    expect(skeleton.hidden).toBe(false);
+    expect(formPanel.hidden).toBe(true);
+    expect(rawPanel.hidden).toBe(true);
+
+    releaseRaw();
+    await drain();
+
+    expect(skeleton.hidden).toBe(true);
+    expect(formPanel.hidden).toBe(false);
+    expect(formInput('#settings-base-url').value).toBe('https://loaded.test');
+  });
+
+  test('kpi-pick displays toggle icon and localized title, and quo-logo displays grip cue and title', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+
+    const pick = root.querySelector<HTMLButtonElement>('.kpi-pick')!;
+    expect(pick.querySelector('.kpi-pick-icon svg')).not.toBeNull();
+    expect(pick.title).toContain('cached tokens');
+
+    const handle = root.querySelector<HTMLButtonElement>('.quo-logo')!;
+    expect(handle.querySelector('.quo-grip svg')).not.toBeNull();
+    expect(handle.title).toBe(handle.getAttribute('aria-label') ?? '');
+    expect(handle.title).toContain('drag to reorder');
+  });
+
+  test('bindDrag does not set data-dragging on pointerdown until pointer moves at least 3px', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+
+    const card = root.querySelector<HTMLElement>('.quo-card[data-key]')!;
+    const handle = card.querySelector<HTMLButtonElement>('.quo-logo')!;
+
+    const firePointer = (target: EventTarget, type: string, clientY: number): void => {
+      const ev = new dom.window.PointerEvent(type, {
+        button: 0,
+        pointerId: 1,
+        clientY,
+        bubbles: true,
+      });
+      target.dispatchEvent(ev as unknown as Event);
+    };
+
+    firePointer(handle, 'pointerdown', 100);
+    expect(card.dataset.dragging).toBeUndefined();
+
+    // Movement smaller than 3px should not activate dragging state.
+    firePointer(dom.window as unknown as EventTarget, 'pointermove', 102);
+    expect(card.dataset.dragging).toBeUndefined();
+
+    // Movement >= 3px activates dragging state.
+    firePointer(dom.window as unknown as EventTarget, 'pointermove', 104);
+    expect(card.dataset.dragging).toBe('true');
+
+    firePointer(dom.window as unknown as EventTarget, 'pointerup', 104);
+    expect(card.dataset.dragging).toBeUndefined();
+  });
+
+  test('renderChart enforces minimum 2px height for tiny non-zero segments, 0px for zero, and <= 72px total', async () => {
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage') {
+        return json(
+          usageReport('today', {
+            series: [
+              { label: '00', time: null, calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+              { label: '01', time: null, calls: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
+              { label: '02', time: null, calls: 10, input: 1, output: 1_000_000, cacheRead: 0, cacheWrite: 0, cost: 1 },
+            ],
+          }),
+        );
+      }
+      return respondOk(request);
+    });
+
+    start(host);
+    await drain();
+
+    const bars = [...root.querySelectorAll<HTMLElement>('.bars .bar')];
+    expect(bars).toHaveLength(3);
+
+    const heightsOf = (bar: HTMLElement): [number, number] => [
+      Number.parseFloat(bar.querySelector<HTMLElement>('.bar-in')!.style.height),
+      Number.parseFloat(bar.querySelector<HTMLElement>('.bar-out')!.style.height),
+    ];
+
+    // Zero bucket stays 0px.
+    expect(heightsOf(bars[0]!)).toEqual([0, 0]);
+    // Tiny non-zero bucket gets at least 2px for both input and output.
+    const [tinyIn, tinyOut] = heightsOf(bars[1]!);
+    expect(tinyIn).toBeGreaterThanOrEqual(2);
+    expect(tinyOut).toBeGreaterThanOrEqual(2);
+    expect(tinyIn + tinyOut).toBeLessThanOrEqual(72);
+
+    // Extreme skew bucket keeps tiny segment >= 2px and total <= 72px.
+    const [skewIn, skewOut] = heightsOf(bars[2]!);
+    expect(skewIn).toBeGreaterThanOrEqual(2);
+    expect(skewOut).toBeGreaterThanOrEqual(2);
+    expect(skewIn + skewOut).toBeLessThanOrEqual(72);
+  });
+
+  for (const [label, locale, retryAfterSeconds, expectedSnippet] of [
+    ['en with countdown', 'en', 18, 'throttled (18s)'],
+    ['zh-CN with countdown', 'zh-CN', 18, '已限流 (18 秒)'],
+    ['en fallback without retryAfterSeconds', 'en', undefined, 'throttled'],
+  ] as const) {
+    test(`renderQuotaStamp shows throttled state (${label})`, async () => {
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/quotas') {
+          return json(
+            quotaReport({
+              kept: false,
+              throttled: true,
+              ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+              stale: true,
+              asOf: new Date(Date.now() - 60_000).toISOString(),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+      start(host, { locale });
+      await drain();
+      const stamp = text(root.querySelector('.stamp-slot .stamp:last-child'));
+      expect(stamp).toContain(expectedSnippet);
+    });
+  }
+});
+

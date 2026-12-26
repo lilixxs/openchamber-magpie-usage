@@ -362,6 +362,10 @@ export const createService = (options: ServiceOptions): LocalService => {
 
     // Manual refresh, inside the throttle window: answer from the last read.
     if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((refreshMinIntervalMs - (current - lastFreshAt)) / 1000),
+      );
       return {
         ok: true,
         value: {
@@ -371,6 +375,7 @@ export const createService = (options: ServiceOptions): LocalService => {
           fetchedAt: new Date(current).toISOString(),
           kept: false,
           throttled: true,
+          retryAfterSeconds,
           stale: true,
           asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
           cards: lastGoodCards,
