@@ -56,7 +56,7 @@ The panel entry is `src/panel/main.ts` (`connectHost()` and mount). The implemen
 
 The panel uses the host font stack: `--oc-font` and `--oc-mono` come from OpenChamber's theme. A guest frame cannot see the host document's `FontFace` set, so `src/panel/fonts.ts` declares the matching `@font-face` rules for the families OpenChamber bundles (Inter, Noto Sans, Fira Code, …) and loads the Latin WOFF2 from jsDelivr; `contributes.origins` declares that CDN and the install dialog asks the user to approve it. The extension ships no font files or font licences; a custom or system family falls back locally. `fontScale` controls only the size, never which font is used.
 
-`config.jsonc` accepts `fontScale`: an integer from 50 to 200, default 100. 100 renders the 14px base; the type was authored at 12px, so 100 is 14/12 of the old sizes. The root font-size becomes `14px × fontScale / 100`, and every panel type size is in rem.
+`config.jsonc` accepts `fontScale`: an integer from 50 to 200, default 100. The stylesheet defaults the root font-size to `87.5%` (`14px` at the `16px` browser default, scaling with browser font-size settings); the type was authored at 12px, so 100 is 14/12 of the old sizes. The root font-size becomes `87.5% × fontScale / 100`, and every panel type size is in rem.
 
 ```json
 {

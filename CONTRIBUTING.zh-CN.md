@@ -56,9 +56,9 @@ bun run icons:release  # 语义图标发版：同步、递增版本、重建（�
 
 ## 字号（fontScale）
 
-面板使用宿主的字体栈：`--oc-font` 与 `--oc-mono` 来自 OpenChamber 的主题。扩展不携带任何字体、`@font-face` 规则或字体许可文件；`fontScale` 只控制大小，不决定用哪款字体。
+面板使用宿主的字体栈：`--oc-font` 与 `--oc-mono` 来自 OpenChamber 的主题。由于 guest iframe 无法看到宿主文档的 `FontFace` 集合，扩展包本身不附带任何字体文件或字体许可，静态样式表也不含 `@font-face` 规则，而是由 `src/panel/fonts.ts` 在运行时为 OpenChamber 内置字族（Inter、Noto Sans、Fira Code 等）动态声明对应的 `@font-face` 规则，并从 `contributes.origins` 声明的 jsDelivr 源加载 Latin WOFF2（安装弹窗会提示用户批准该源）；自定义或系统字族回退本地字体。`fontScale` 只控制大小，不决定用哪款字体。
 
-`config.jsonc` 接受 `fontScale`：50–200 的整数，默认 100。100 对应 14px 基准；字号按 12px 设计稿编写，因此 100 是旧尺寸的 14/12。根字号为 `14px × fontScale / 100`，面板所有字号均为 rem。
+`config.jsonc` 接受 `fontScale`：50–200 的整数，默认 100。样式表默认根字号为 `87.5%`（在 `16px` 浏览器默认字号下等效 `14px`，并随浏览器默认字号缩放）；字号按 12px 设计稿编写，因此 100 是旧尺寸的 14/12。根字号为 `87.5% × fontScale / 100`，面板所有字号均为 rem。
 
 ```json
 {
