@@ -5,6 +5,7 @@
   "period.7d": "7 天",
   "period.30d": "30 天",
   "usage.title": "用量",
+  "usage.unavailable": "用量不可用",
   "kpi.tokens": "Token",
   "kpi.tokensWithCache": "含缓存",
   "kpi.tokensWithoutCache": "不含缓存",

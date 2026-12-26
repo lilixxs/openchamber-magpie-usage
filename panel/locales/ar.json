@@ -5,6 +5,7 @@
   "period.7d": "7 أيام",
   "period.30d": "30 يومًا",
   "usage.title": "الاستخدام",
+  "usage.unavailable": "الاستخدام غير متاح",
   "kpi.tokens": "الرموز",
   "kpi.tokensWithCache": "مع الذاكرة المؤقتة",
   "kpi.tokensWithoutCache": "بدون الذاكرة المؤقتة",
