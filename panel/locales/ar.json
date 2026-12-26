@@ -39,7 +39,6 @@
   "usage.creditsNone": "لم يُبلَّغ عن أي منها",
   "usage.since": "يُحسب من {when}",
   "usage.sinceUnknown": "لم تُبلَّغ بداية النافذة.",
-  "usage.empty": "لا توجد بيانات استخدام.",
   "usage.noBuckets": "لم تُبلِّغ البوابة عن أي نطاقات زمنية.",
   "usage.chartLabel.zero": "مخطط الاستخدام لفترة {period}، {count} نطاق زمني. استخدم مفاتيح الأسهم لاستعراض النطاقات.",
   "usage.chartLabel.one": "مخطط الاستخدام لفترة {period}، {count} نطاق زمني. استخدم مفاتيح الأسهم لاستعراض النطاقات.",

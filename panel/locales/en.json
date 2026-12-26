@@ -31,7 +31,6 @@
   "usage.creditsNone": "none reported",
   "usage.since": "Counting from {when}",
   "usage.sinceUnknown": "Start of the window was not reported.",
-  "usage.empty": "No usage data.",
   "usage.noBuckets": "The gateway reported no time buckets.",
   "usage.chartLabel.one": "Usage chart for {period}, {count} time bucket. Use arrow keys to inspect buckets.",
   "usage.chartLabel.other": "Usage chart for {period}, {count} time buckets. Use arrow keys to inspect buckets.",

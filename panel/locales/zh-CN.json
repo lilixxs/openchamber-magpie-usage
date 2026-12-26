@@ -29,7 +29,6 @@
   "usage.creditsNone": "未报告",
   "usage.since": "统计自 {when}",
   "usage.sinceUnknown": "未报告窗口起始时间。",
-  "usage.empty": "暂无用量数据。",
   "usage.noBuckets": "网关未返回任何时间桶。",
   "usage.chartLabel.other": "{period}用量图表，共 {count} 个时间分桶。使用方向键查看各分桶明细。",
   "usage.chartEmptyLabel": "{period}用量图表，暂无时间分桶。",
