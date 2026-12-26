@@ -104,26 +104,195 @@ export const renderConfigTemplate = (
   ].join('\n');
 };
 
-const API_KEY_GAP = `(?:[ \\t\\r\\n]+|\\/\\/[^\\r\\n]*|\\/\\*[\\s\\S]*?\\*\\/)*`;
-const DOUBLE_QUOTED_API_KEY = new RegExp(
-  `(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|(?=\\r|\\n|$))`,
-  'g',
-);
-const SINGLE_QUOTED_API_KEY = new RegExp(
-  `(["']apiKey["']${API_KEY_GAP}:${API_KEY_GAP})'(?:[^'\\\\\\r\\n]|\\\\.)*(?:'|(?=\\r|\\n|$))`,
-  'g',
-);
+const isQuoteCode = (ch: number): boolean => ch === 34 /* " */ || ch === 39 /* ' */;
+
+const isGapWhitespace = (ch: number): boolean =>
+  ch === 32 /* ' ' */ || ch === 9 /* '\t' */ || ch === 13 /* '\r' */ || ch === 10 /* '\n' */;
 
 /**
  * Redacts plaintext string values of `apiKey` properties before appending old
  * config text as comments during a structural rebuild. Covers complete strings,
  * escaped quotes, truncated strings at EOL/EOF, duplicates, nested keys, and
  * previously commented rebuild lines, while leaving `null` and `apiKeyEnv` intact.
+ *
+ * Uses a single-pass linear scanner with memoized gap/comment-end lookups so
+ * damaged files with long whitespace runs, line comments, or unclosed block
+ * comments always run in O(N) time without regex backtracking.
  */
-export const redactApiKeysInText = (text: string): string =>
-  text
-    .replace(DOUBLE_QUOTED_API_KEY, '$1"[REDACTED]"')
-    .replace(SINGLE_QUOTED_API_KEY, "$1'[REDACTED]'");
+export const redactApiKeysInText = (text: string): string => {
+  const len = text.length;
+  let unclosedBlockFrom = len;
+  let blockSearchFrom = -1;
+  let blockCloseAt = -1;
+  let lineSearchFrom = -1;
+  let lineEndAt = -1;
+  let wsSearchFrom = -1;
+  let wsEndAt = -1;
+  let gapCache: Map<number, number> | null = null;
+
+  const skipWhitespace = (start: number): number => {
+    if (wsSearchFrom !== -1 && start >= wsSearchFrom && start <= wsEndAt) {
+      return wsEndAt;
+    }
+    let p = start;
+    while (p < len && isGapWhitespace(text.charCodeAt(p))) {
+      p += 1;
+    }
+    wsSearchFrom = start;
+    wsEndAt = p;
+    return p;
+  };
+
+  const nextLineEnd = (start: number): number => {
+    if (lineSearchFrom !== -1 && start >= lineSearchFrom && start <= lineEndAt) {
+      return lineEndAt;
+    }
+    let p = start;
+    while (p < len) {
+      const ch = text.charCodeAt(p);
+      if (ch === 13 || ch === 10) break;
+      p += 1;
+    }
+    lineSearchFrom = start;
+    lineEndAt = p;
+    return p;
+  };
+
+  const nextBlockClose = (start: number): number => {
+    if (start >= unclosedBlockFrom) return -1;
+    if (blockSearchFrom !== -1 && start >= blockSearchFrom && start <= blockCloseAt) {
+      return blockCloseAt;
+    }
+    const close = text.indexOf('*/', start);
+    if (close === -1) {
+      unclosedBlockFrom = start;
+      return -1;
+    }
+    blockSearchFrom = start;
+    blockCloseAt = close;
+    return close;
+  };
+
+  const skipGap = (start: number): number => {
+    const cached = gapCache?.get(start);
+    if (cached !== undefined) return cached;
+
+    let p = start;
+    let visited: number[] | null = null;
+
+    while (p < len) {
+      const hit = gapCache?.get(p);
+      if (hit !== undefined) {
+        p = hit;
+        break;
+      }
+      const ch = text.charCodeAt(p);
+      if (isGapWhitespace(ch)) {
+        if (p !== start) {
+          visited ??= [];
+          visited.push(p);
+        }
+        p = skipWhitespace(p);
+        continue;
+      }
+      if (ch === 47 /* / */ && p + 1 < len) {
+        const next = text.charCodeAt(p + 1);
+        if (next === 47 /* / */) {
+          if (p !== start) {
+            visited ??= [];
+            visited.push(p);
+          }
+          p = nextLineEnd(p + 2);
+          continue;
+        }
+        if (next === 42 /* * */) {
+          const close = nextBlockClose(p + 2);
+          if (close === -1) break;
+          if (p !== start) {
+            visited ??= [];
+            visited.push(p);
+          }
+          p = close + 2;
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (visited !== null || p - start > 1) {
+      gapCache ??= new Map();
+      gapCache.set(start, p);
+      if (visited !== null) {
+        for (const pos of visited) {
+          gapCache.set(pos, p);
+        }
+      }
+    }
+    return p;
+  };
+
+  let out = '';
+  let outPos = 0;
+  let cursor = 0;
+
+  while (cursor < len) {
+    const idx = text.indexOf('apiKey', cursor);
+    if (idx === -1) break;
+
+    const afterKey = idx + 7;
+    if (idx === 0 || idx + 6 >= len || !isQuoteCode(text.charCodeAt(idx - 1)) || !isQuoteCode(text.charCodeAt(idx + 6))) {
+      cursor = idx + 6;
+      continue;
+    }
+
+    const colonPos = skipGap(afterKey);
+    if (colonPos >= len || text.charCodeAt(colonPos) !== 58 /* : */) {
+      cursor = afterKey;
+      continue;
+    }
+
+    const valuePos = skipGap(colonPos + 1);
+    if (valuePos >= len) {
+      cursor = afterKey;
+      continue;
+    }
+
+    const quote = text.charCodeAt(valuePos);
+    if (!isQuoteCode(quote)) {
+      cursor = afterKey;
+      continue;
+    }
+
+    let v = valuePos + 1;
+    while (v < len) {
+      const ch = text.charCodeAt(v);
+      if (ch === quote) {
+        v += 1;
+        break;
+      }
+      if (ch === 13 || ch === 10) {
+        break;
+      }
+      if (ch === 92 /* \ */) {
+        if (v + 1 < len && text.charCodeAt(v + 1) !== 13 && text.charCodeAt(v + 1) !== 10) {
+          v += 2;
+          continue;
+        }
+        v += 1;
+        break;
+      }
+      v += 1;
+    }
+
+    out += text.slice(outPos, valuePos);
+    out += quote === 34 ? '"[REDACTED]"' : "'[REDACTED]'";
+    outPos = v;
+    cursor = v;
+  }
+
+  if (outPos === 0) return text;
+  return out + text.slice(outPos);
+};
 
 /**
  * Every line of the old text becomes a line comment. Line comments are used

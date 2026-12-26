@@ -918,6 +918,36 @@ describe('rebuild comment redaction', () => {
     const inspection = inspectConfigDocument(rebuilt);
     expect(inspection.state).toBe('ok');
   });
+
+  test('redactApiKeysInText handles comments mixed with heavy whitespace around colon', () => {
+    const secret = 'secret-comment-gap-7777';
+    const text = [
+      '{',
+      '  "apiKey"   \t\r\n  // line comment\r\n  /* block\n comment */  \t : \r\n  // after colon\n  /* another */  \t "' +
+        secret +
+        '",',
+      '}',
+    ].join('\n');
+    const redacted = redactApiKeysInText(text);
+    expect(redacted).not.toContain(secret);
+    expect(redacted).toContain('"[REDACTED]"');
+  });
+
+  test('redactApiKeysInText stays linear on pathological whitespace and comment inputs', () => {
+    const beforeColonDamaged = `{ "apiKey"${' '.repeat(1000)}! }`;
+    const afterColonNull = `{ "apiKey":${' '.repeat(1000)}null }`;
+    const repeatedLineComments = `{ "apiKey"${'// \n'.repeat(1000)}! }`;
+    const repeatedUnclosedBlocks = `${'"apiKey" /* '.repeat(1000)}!`;
+
+    const started = performance.now();
+    expect(redactApiKeysInText(beforeColonDamaged)).toBe(beforeColonDamaged);
+    expect(redactApiKeysInText(afterColonNull)).toBe(afterColonNull);
+    expect(redactApiKeysInText(repeatedLineComments)).toBe(repeatedLineComments);
+    expect(redactApiKeysInText(repeatedUnclosedBlocks)).toBe(repeatedUnclosedBlocks);
+    const elapsedMs = performance.now() - started;
+
+    expect(elapsedMs).toBeLessThan(100);
+  });
 });
 
 describe('AST reuse and provider map limits', () => {
