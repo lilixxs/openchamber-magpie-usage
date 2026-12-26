@@ -479,14 +479,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return t('time.seconds', { value: seconds });
   };
 
-  const relativeText = (iso: string | null): string => {
+  const relativeText = (iso: string | null, now = Date.now()): string => {
     const labels: RelativeLabels = {
       justNow: t('time.justNow'),
       future: (duration) => t('time.in', { duration }),
       past: (duration) => t('time.ago', { duration }),
       duration: localizedDuration,
     };
-    return formatRelative(iso, Date.now(), labels);
+    return formatRelative(iso, now, labels);
   };
 
   /** Rewrites every mounted label; called when the language resolves or changes. */
@@ -706,7 +706,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     void syncLocale();
   };
 
-  const applyConfigReport = (value: unknown): boolean => {
+  const applyConfigReport = (
+    value: unknown,
+    options: { refreshQuotaDom?: boolean } = {},
+  ): boolean => {
     if (!isRecord(value) || typeof value.configPath !== 'string' || typeof value.baseUrl !== 'string') {
       noteConfigLoadFailure(t('error.shape.config'));
       return false;
@@ -715,9 +718,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     state.config = value as unknown as ConfigReport;
     // `providerIcons` and `lowQuotaThresholds` may have changed while the cards
     // were already on screen; update marks and low-quota indicators in place
-    // instead of rebuilding the list.
-    refreshLogos();
-    refreshLowQuotaIndicators();
+    // instead of rebuilding the list, unless a caller (such as `loadSnapshot`)
+    // is about to hand off directly to `applyQuotaReport()`.
+    if (options.refreshQuotaDom !== false) {
+      refreshLogos();
+      refreshLowQuotaIndicators();
+    }
     // A failed save keeps the on-screen order; do not let a later config read
     // snap the cards back to the old file order before the next retry.
     if (state.orderError === null) {
@@ -852,7 +858,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       return;
     }
 
-    applyConfigReport(value.config);
+    applyConfigReport(value.config, { refreshQuotaDom: false });
     if (runInit && initState === 'idle') {
       await initializeConfig();
       if (disposed) return;
@@ -1204,6 +1210,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const renderQuotaError = (message: string): void => {
     state.quotas = null;
+    quotaListSignature = null;
     clear(quotaList);
     const node = el('section', 'quo-card quo-error');
     const head = el('div', 'quo-head');
@@ -1213,9 +1220,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     setText(quotaStamp, '—');
   };
 
-  const cardFoot = (card: QuotaCard): string => {
+  const cardFoot = (card: QuotaCard, now: number): string => {
     const parts: string[] = [];
-    if (card.readAt) parts.push(t('quota.read', { relative: relativeText(card.readAt) }));
+    if (card.readAt) parts.push(t('quota.read', { relative: relativeText(card.readAt, now) }));
     if (card.from) parts.push(t('quota.from', { source: card.from }));
     return parts.join(' · ');
   };
@@ -1414,7 +1421,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return t('quota.summary.left', { percent: formatPercent(left / 100) });
   };
 
-  const renderPoolWindow = (window: QuotaWindow, pool: string, lowThreshold: number): HTMLElement => {
+  const renderPoolWindow = (window: QuotaWindow, pool: string, lowThreshold: number, now: number): HTMLElement => {
     const node = el('div', 'q-win');
 
     const head = el('div', 'q-win-head');
@@ -1464,7 +1471,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (window.resetsAt) {
       appendLine(
         node,
-        t('quota.resets', { relative: relativeText(window.resetsAt), when: formatWhen(window.resetsAt) }),
+        t('quota.resets', { relative: relativeText(window.resetsAt, now), when: formatWhen(window.resetsAt) }),
       );
     }
     if (window.runsOutAt) {
@@ -1478,7 +1485,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       appendLine(
         node,
         t('quota.runsOut', {
-          relative: relativeText(window.runsOutAt),
+          relative: relativeText(window.runsOutAt, now),
           when: formatWhen(window.runsOutAt),
           left: leftText,
         }),
@@ -1489,7 +1496,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return node;
   };
 
-  const renderCardBody = (card: QuotaCard): HTMLElement => {
+  const renderCardBody = (card: QuotaCard, now: number): HTMLElement => {
     const body = el('div', 'quo-body');
 
     if (card.windows.length === 0) {
@@ -1514,12 +1521,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         const grid = el('div', 'q-pool');
         const lone = row.windows.length === 1 && row.windows[0]?.name === row.pool;
         if (row.pool !== '' && !lone) grid.append(el('div', 'q-pool-name', row.pool));
-        for (const window of row.windows) grid.append(renderPoolWindow(window, row.pool, lowThreshold));
+        for (const window of row.windows) grid.append(renderPoolWindow(window, row.pool, lowThreshold, now));
         body.append(grid);
       }
     }
 
-    const foot = cardFoot(card);
+    const foot = cardFoot(card, now);
     if (foot) body.append(el('div', 'quo-foot', foot));
     return body;
   };
@@ -1527,7 +1534,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   /** Card body ids, unique per render so `aria-controls` always resolves. */
   let bodySeq = 0;
 
-  const buildQuotaCard = (entry: OrderedCard): HTMLElement => {
+  const buildQuotaCard = (entry: OrderedCard, now: number): HTMLElement => {
     const { card, key } = entry;
     const cardName = card.name !== '' ? card.name : t('quota.unnamed');
     const node = el('section', 'quo-card');
@@ -1549,14 +1556,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (!collapsible) {
       head.append(handle, el('span', 'quo-name', cardName));
       node.append(head, el('p', 'quota-err', card.error ?? ''));
-      const foot = cardFoot(card);
+      const foot = cardFoot(card, now);
       if (foot) node.append(el('div', 'quo-foot', foot));
       bindDrag(handle, key, cardName);
       return node;
     }
 
     const balance = balanceParts(card.balance);
-    const body = renderCardBody(card);
+    const body = renderCardBody(card, now);
     bodySeq += 1;
     body.id = `quo-body-${bodySeq}`;
 
@@ -1584,6 +1591,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       if (next) state.openCards.add(key);
       else state.openCards.delete(key);
       applyOpen(next);
+      syncQuotaListSignature();
     });
 
     head.append(handle, summary);
@@ -1677,6 +1685,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     else quotaList.insertBefore(node, anchor.nextSibling);
     node.querySelector<HTMLButtonElement>('.quo-logo')?.focus();
     state.order = domOrder();
+    syncQuotaListSignature();
     announce(t('quota.moved', { name, position: clamped + 1, total: nodes.length }));
     void commitOrder(state.order);
   };
@@ -1764,12 +1773,52 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     updateOrderNote();
   };
 
+  let quotaListSignature: string | null = null;
+  let quotaRenderNow = 0;
+
+  const quotaRenderSignature = (ordered: OrderedCard[], now: number): string =>
+    JSON.stringify([
+      activeLocale,
+      ordered.map(({ key, card }) => [
+        key,
+        card,
+        logoIdFor(card),
+        lowQuotaThresholdFor(card, state.config?.lowQuotaThresholds),
+        state.openCards.has(key),
+        card.readAt ? relativeText(card.readAt, now) : null,
+        card.windows.map((window) => [
+          window.resetsAt ? relativeText(window.resetsAt, now) : null,
+          window.runsOutAt ? relativeText(window.runsOutAt, now) : null,
+        ]),
+      ]),
+    ]);
+
+  const syncQuotaListSignature = (): void => {
+    if (!state.quotas || quotaListSignature === null) return;
+    quotaListSignature = quotaRenderSignature(applyCardOrder(state.quotas.cards, state.order), quotaRenderNow);
+  };
+
   const renderQuotas = (): void => {
     const report = state.quotas;
     if (!report) return;
     // A card is being dragged: rebuilding the list would drop it mid-gesture.
     // The next paint happens on drop.
     if (state.dragging) return;
+
+    const ordered = applyCardOrder(report.cards, state.order);
+    if (ordered.length > 0 && !state.openDefaulted) {
+      state.openDefaulted = true;
+      for (const entry of ordered.slice(0, OPEN_CARDS)) state.openCards.add(entry.key);
+    }
+
+    const now = Date.now();
+    const signature = quotaRenderSignature(ordered, now);
+    if (signature === quotaListSignature) {
+      renderQuotaStamp(report);
+      return;
+    }
+    quotaListSignature = signature;
+    quotaRenderNow = now;
 
     const active = document.activeElement;
     let savedFocus: { key: string; selector: '.quo-logo' | '.quo-summary' } | null = null;
@@ -1785,17 +1834,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
 
     clear(quotaList);
-    const ordered = applyCardOrder(report.cards, state.order);
 
     if (ordered.length === 0) {
       quotaList.append(el('p', 'note', t('quotas.none')));
     } else {
-      if (!state.openDefaulted) {
-        state.openDefaulted = true;
-        for (const entry of ordered.slice(0, OPEN_CARDS)) state.openCards.add(entry.key);
-      }
       bodySeq = 0;
-      for (const entry of ordered) quotaList.append(buildQuotaCard(entry));
+      for (const entry of ordered) quotaList.append(buildQuotaCard(entry, now));
     }
 
     if (savedFocus !== null) {
