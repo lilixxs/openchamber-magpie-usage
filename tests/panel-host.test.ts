@@ -7448,6 +7448,305 @@ describe('panel skeletons, affordances, chart polish, and throttle countdown', (
   }
 });
 
+describe('live visibility-aware throttle and 429 backoff countdowns', () => {
+  const installTimeoutSpy = () => {
+    const originalSetTimeout = window.setTimeout;
+    const originalClearTimeout = window.clearTimeout;
+    let nextId = 500;
+    const pending = new Map<number, { fn: () => void; ms: number }>();
+    const cleared: number[] = [];
+
+    window.setTimeout = ((fn: TimerHandler, ms?: number) => {
+      const id = nextId++;
+      if (typeof fn === 'function') {
+        pending.set(id, { fn: fn as () => void, ms: typeof ms === 'number' ? ms : 0 });
+      }
+      return id;
+    }) as unknown as typeof window.setTimeout;
+
+    window.clearTimeout = ((id?: number) => {
+      if (typeof id === 'number') {
+        cleared.push(id);
+        pending.delete(id);
+      }
+    }) as unknown as typeof window.clearTimeout;
+
+    return {
+      pending,
+      cleared,
+      countdownEntries: () => [...pending.entries()].filter(([, entry]) => entry.ms === 1000),
+      fireNextCountdown: () => {
+        const entry = [...pending.entries()].find(([, item]) => item.ms === 1000);
+        if (!entry) throw new Error('expected an active 1000ms countdown timeout');
+        const [id, item] = entry;
+        pending.delete(id);
+        item.fn();
+      },
+      restore: () => {
+        window.setTimeout = originalSetTimeout;
+        window.clearTimeout = originalClearTimeout;
+      },
+    };
+  };
+
+  const installVisibilityControl = (initialHidden = false) => {
+    let hidden = initialHidden;
+    Object.defineProperty(dom.document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    return {
+      setHidden: (next: boolean) => {
+        hidden = next;
+        dom.document.dispatchEvent(new dom.Event('visibilitychange'));
+      },
+    };
+  };
+
+  test('decrements quota throttle countdown each second and removes it on expiry', async () => {
+    const timeouts = installTimeoutSpy();
+    const originalNow = Date.now;
+    let now = 1_700_000_000_000;
+    Date.now = () => now;
+
+    try {
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/quotas') {
+          return json(
+            quotaReport({
+              kept: false,
+              throttled: true,
+              retryAfterSeconds: 3,
+              stale: true,
+              asOf: new Date(now - 60_000).toISOString(),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host, { locale: 'en' });
+      await drain();
+
+      const stampNode = (): Element | null => root.querySelector('.stamp-slot .stamp:last-child');
+      expect(text(stampNode())).toContain('throttled (3s)');
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      now += 1000;
+      timeouts.fireNextCountdown();
+      expect(text(stampNode())).toContain('throttled (2s)');
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      now += 1000;
+      timeouts.fireNextCountdown();
+      expect(text(stampNode())).toContain('throttled (1s)');
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      now += 1000;
+      timeouts.fireNextCountdown();
+      expect(text(stampNode())).not.toContain('throttled');
+      expect(timeouts.countdownEntries().length).toBe(0);
+    } finally {
+      Date.now = originalNow;
+      timeouts.restore();
+    }
+  });
+
+  test('keeps static throttled stamp without retryAfterSeconds and schedules no countdown timer', async () => {
+    const timeouts = installTimeoutSpy();
+    try {
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/quotas') {
+          return json(
+            quotaReport({
+              kept: false,
+              throttled: true,
+              stale: true,
+              asOf: new Date(Date.now() - 60_000).toISOString(),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host, { locale: 'en' });
+      await drain();
+
+      const stamp = text(root.querySelector('.stamp-slot .stamp:last-child'));
+      expect(stamp).toContain('throttled');
+      expect(stamp).not.toContain('throttled (');
+      expect(timeouts.countdownEntries().length).toBe(0);
+    } finally {
+      timeouts.restore();
+    }
+  });
+
+  test('counts down 429 backoff in banner and .quota-err, preserves retry focus and avoids assertive spam, then transitions on expiry', async () => {
+    const timeouts = installTimeoutSpy();
+    const originalNow = Date.now;
+    let now = 1_700_000_000_000;
+    Date.now = () => now;
+
+    try {
+      const rateLimitError = {
+        kind: 'upstream-rate-limited' as const,
+        status: 429,
+        retryAfterSeconds: 3,
+        message: 'rate limited',
+        endpoint: 'https://gw.example',
+      };
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/snapshot') {
+          return json(
+            snapshotReport({
+              usage: { ok: false, error: rateLimitError },
+              quotas: { ok: false, error: rateLimitError },
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host, { locale: 'en' });
+      await drain();
+
+      const retryButton = root.querySelector('.quo-retry') as HTMLButtonElement;
+      const quotaErrNode = root.querySelector('.quota-err') as HTMLElement;
+      expect(retryButton).not.toBeNull();
+      expect(quotaErrNode).not.toBeNull();
+      retryButton.focus();
+      expect(dom.document.activeElement as unknown as HTMLButtonElement).toBe(retryButton);
+
+      expect(banner().hidden).toBe(false);
+      expect(banner().getAttribute('role')).toBe('alert');
+      expect(banner().getAttribute('aria-live')).toBe('assertive');
+      expect(text(bannerText())).toContain('Auto-refresh is paused for 3s.');
+      expect(text(quotaErrNode)).toContain('Auto-refresh is paused for 3s.');
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      // Tick 1: updates banner and .quota-err in place, switches banner aria-live to off, preserves retry button & focus.
+      now += 1000;
+      timeouts.fireNextCountdown();
+      expect(text(bannerText())).toContain('Auto-refresh is paused for 2s.');
+      expect(text(quotaErrNode)).toContain('Auto-refresh is paused for 2s.');
+      expect(banner().getAttribute('aria-live')).toBe('off');
+      expect(root.querySelector('.quo-retry')).toBe(retryButton);
+      expect(dom.document.activeElement as unknown as HTMLButtonElement).toBe(retryButton);
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      // Tick 2: 1s left.
+      now += 1000;
+      timeouts.fireNextCountdown();
+      expect(text(bannerText())).toContain('Auto-refresh is paused for 1s.');
+      expect(text(quotaErrNode)).toContain('Auto-refresh is paused for 1s.');
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      // Tick 3: expired -> transitions to non-duration fallback and stops countdown timer.
+      now += 1000;
+      timeouts.fireNextCountdown();
+      expect(text(bannerText())).toContain('Auto-refresh is temporarily paused.');
+      expect(text(quotaErrNode)).toContain('Auto-refresh is temporarily paused.');
+      expect(text(bannerText())).not.toContain('paused for');
+      expect(timeouts.countdownEntries().length).toBe(0);
+    } finally {
+      Date.now = originalNow;
+      timeouts.restore();
+    }
+  });
+
+  test('pauses countdown when hidden and immediately resyncs remaining seconds on visibilitychange', async () => {
+    const timeouts = installTimeoutSpy();
+    const visibility = installVisibilityControl(false);
+    const originalNow = Date.now;
+    let now = 1_700_000_000_000;
+    Date.now = () => now;
+
+    try {
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/quotas') {
+          return json(
+            quotaReport({
+              kept: false,
+              throttled: true,
+              retryAfterSeconds: 10,
+              stale: true,
+              asOf: new Date(now - 60_000).toISOString(),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      start(host, { locale: 'en' });
+      await drain();
+
+      const stampNode = (): Element | null => root.querySelector('.stamp-slot .stamp:last-child');
+      expect(text(stampNode())).toContain('throttled (10s)');
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      // Hiding cancels the active countdown timeout.
+      visibility.setHidden(true);
+      expect(timeouts.countdownEntries().length).toBe(0);
+
+      // Advance clock by 6s while hidden, then restore visibility: immediately shows 4s and restarts 1s timer.
+      now += 6000;
+      visibility.setHidden(false);
+      expect(text(stampNode())).toContain('throttled (4s)');
+      expect(timeouts.countdownEntries().length).toBe(1);
+
+      // Hide again, advance past expiry, and restore visibility: immediately clears throttled label with no timer.
+      visibility.setHidden(true);
+      expect(timeouts.countdownEntries().length).toBe(0);
+      now += 5000;
+      visibility.setHidden(false);
+      expect(text(stampNode())).not.toContain('throttled');
+      expect(timeouts.countdownEntries().length).toBe(0);
+    } finally {
+      Date.now = originalNow;
+      timeouts.restore();
+    }
+  });
+
+  test('dispose clears active countdown timeout cleanly', async () => {
+    const timeouts = installTimeoutSpy();
+    const originalNow = Date.now;
+    const now = 1_700_000_000_000;
+    Date.now = () => now;
+
+    try {
+      const host = makeHost((request) => {
+        if (request.path === '/v1/magpie/quotas') {
+          return json(
+            quotaReport({
+              kept: false,
+              throttled: true,
+              retryAfterSeconds: 15,
+              stale: true,
+              asOf: new Date(now - 60_000).toISOString(),
+            }),
+          );
+        }
+        return respondOk(request);
+      });
+
+      const mounted = start(host, { locale: 'en' });
+      await drain();
+
+      expect(timeouts.countdownEntries().length).toBe(1);
+      const [activeId] = timeouts.countdownEntries()[0]!;
+
+      mounted.dispose();
+      handle = null;
+
+      expect(timeouts.cleared).toContain(activeId);
+      expect(timeouts.countdownEntries().length).toBe(0);
+    } finally {
+      Date.now = originalNow;
+      timeouts.restore();
+    }
+  });
+});
+
 describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direction', () => {
   test('mirrors collapsed quota card chevron in RTL (ar) and updates on locale switch', async () => {
     const host = makeHost(servingConfig(configReport({ language: 'auto' })));
