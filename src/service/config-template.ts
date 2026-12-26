@@ -7,7 +7,12 @@ import type {
   ConfigRecoveryResult,
   ConfigRecoveryValues,
 } from '../shared/config-document.ts';
-import { DEFAULT_PROVIDER_ICONS, type ConfigRecovery } from '../shared/magpie.ts';
+import {
+  DEFAULT_LOW_QUOTA_THRESHOLD,
+  DEFAULT_LOW_QUOTA_THRESHOLDS,
+  DEFAULT_PROVIDER_ICONS,
+  type ConfigRecovery,
+} from '../shared/magpie.ts';
 
 export type TemplateValues = {
   baseUrl: string;
@@ -16,6 +21,7 @@ export type TemplateValues = {
   fontScale: number;
   language: string;
   providerIcons: Record<string, string>;
+  lowQuotaThresholds: Record<string, number>;
 };
 
 export const TEMPLATE_DEFAULTS: TemplateValues = {
@@ -25,6 +31,7 @@ export const TEMPLATE_DEFAULTS: TemplateValues = {
   fontScale: 100,
   language: 'auto',
   providerIcons: { ...DEFAULT_PROVIDER_ICONS },
+  lowQuotaThresholds: { ...DEFAULT_LOW_QUOTA_THRESHOLDS },
 };
 
 const orderBlock = (order: string[]): string =>
@@ -34,7 +41,7 @@ const orderBlock = (order: string[]): string =>
     .join('\n');
 
 /**
- * Seven active settings plus fixed bilingual comments. Examples are comments,
+ * Eight active settings plus fixed bilingual comments. Examples are comments,
  * so a fictional key or order can never become an active value.
  */
 export const renderConfigTemplate = (
@@ -75,7 +82,15 @@ export const renderConfigTemplate = (
     '  // providerIcons：把供应商（取名称末段）映射到面板内置的图标名；未知名称会被静默忽略，仍按既有的生成图标、文件名、通用图标顺序回退。',
     '  // At most 200 entries; each key and each value is at most 80 characters.',
     '  // 最多 200 项；每个键与值各不超过 80 个字符。',
-    `  "providerIcons": ${JSON.stringify(values.providerIcons)}`,
+    `  "providerIcons": ${JSON.stringify(values.providerIcons)},`,
+    '',
+    `  // lowQuotaThresholds: map a provider (the last segment of its name) to a low-quota warning threshold in percent (0 to 100).`,
+    `  // Providers not listed here use the default ${DEFAULT_LOW_QUOTA_THRESHOLD}% threshold.`,
+    `  // lowQuotaThresholds：按供应商（取名称末段）设置低配额预警阈值（剩余配额百分比，0 到 100）；未单独配置时使用默认 ${DEFAULT_LOW_QUOTA_THRESHOLD}%。`,
+    '  // Example / 示例: "lowQuotaThresholds": { "claude": 15, "codex": 10 }',
+    '  // At most 200 entries; each key is at most 80 characters.',
+    '  // 最多 200 项；每个键不超过 80 个字符。',
+    `  "lowQuotaThresholds": ${JSON.stringify(values.lowQuotaThresholds)}`,
     '}',
     '',
   ].join('\n');

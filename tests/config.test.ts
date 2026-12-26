@@ -3,11 +3,14 @@ import { describe, expect, test } from 'bun:test';
 import {
   DEFAULT_BASE_URL,
   DEFAULT_FONT_SCALE,
+  DEFAULT_LOW_QUOTA_THRESHOLD,
   DEFAULT_REFRESH_SECONDS,
   MAX_CARD_ORDER,
   MAX_FONT_SCALE,
   MIN_FONT_SCALE,
   MAX_CARD_ORDER_KEY,
+  MAX_LOW_QUOTA_PROVIDER_LENGTH,
+  MAX_LOW_QUOTA_THRESHOLDS,
   MAX_PROVIDER_ICON_LENGTH,
   MAX_PROVIDER_ICONS,
   applyCardOrder,
@@ -16,6 +19,7 @@ import {
   isLoopbackHostname,
   normaliseBaseUrl,
   parseCardOrder,
+  parseLowQuotaThresholds,
   parseProviderIcons,
   validateConfigSettingsValues,
   type QuotaCard,
@@ -484,7 +488,7 @@ describe('validateConfigSettingsValues', () => {
     if (!result.ok && needle !== undefined) expect(result.message).toContain(needle);
   };
 
-  test('accepts a valid seven-field object and normalises baseUrl and apiKey', () => {
+  test('accepts a valid eight-field object and normalises baseUrl and apiKey', () => {
     const result = validateConfigSettingsValues({
       baseUrl: 'https://magpie.example.com/',
       apiKey: '  sk-live-key  ',
@@ -493,6 +497,7 @@ describe('validateConfigSettingsValues', () => {
       cardOrder: ['a|b|', 'c|d|'],
       language: 'zh-CN',
       providerIcons: { '~keys': 'magpie', openai: 'claude' },
+      lowQuotaThresholds: { claude: 20, openai: 10.5 },
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -504,6 +509,7 @@ describe('validateConfigSettingsValues', () => {
       cardOrder: ['a|b|', 'c|d|'],
       language: 'zh-CN',
       providerIcons: { '~keys': 'magpie', openai: 'claude' },
+      lowQuotaThresholds: { claude: 20, openai: 10.5 },
     });
   });
 
@@ -515,7 +521,7 @@ describe('validateConfigSettingsValues', () => {
     expect(loopback.ok === true ? loopback.value.baseUrl : null).toBe('http://127.0.0.1:3425');
   });
 
-  test('accepts null and undefined apiKey as null; cardOrder and providerIcons may be absent', () => {
+  test('accepts null and undefined apiKey as null; cardOrder, providerIcons, and lowQuotaThresholds may be absent', () => {
     for (const apiKey of [null, undefined]) {
       const result = validateConfigSettingsValues({ ...base, apiKey });
       expect({ apiKey, ok: result.ok }).toEqual({ apiKey, ok: true });
@@ -526,6 +532,7 @@ describe('validateConfigSettingsValues', () => {
     if (bare.ok) {
       expect(bare.value.cardOrder).toEqual([]);
       expect(bare.value.providerIcons).toEqual({});
+      expect(bare.value.lowQuotaThresholds).toEqual({});
     }
   });
 
@@ -647,5 +654,90 @@ describe('validateConfigSettingsValues', () => {
     const stored = JSON.parse(JSON.stringify(icons)) as Record<string, string>;
     expect(Object.keys(stored).sort()).toEqual(['__proto__', 'constructor', 'plain', 'prototype'].sort());
     expect(stored['__proto__']).toBe('claude');
+  });
+
+  test('rejects a non-object or invalid lowQuotaThresholds', () => {
+    rejects({ ...base, lowQuotaThresholds: 'nope' }, 'object');
+    rejects({ ...base, lowQuotaThresholds: 42 });
+    rejects({ ...base, lowQuotaThresholds: [] });
+    rejects({ ...base, lowQuotaThresholds: null });
+    rejects({ ...base, lowQuotaThresholds: { '': 10 } }, 'keys');
+    rejects(
+      { ...base, lowQuotaThresholds: { ['k'.repeat(MAX_LOW_QUOTA_PROVIDER_LENGTH + 1)]: 10 } },
+      'keys',
+    );
+    rejects({ ...base, lowQuotaThresholds: { claude: -0.1 } }, '0');
+    rejects({ ...base, lowQuotaThresholds: { claude: 100.1 } }, '100');
+    rejects({ ...base, lowQuotaThresholds: { claude: Number.NaN } }, '0');
+    rejects({ ...base, lowQuotaThresholds: { claude: '20' } }, '0');
+    rejects(
+      {
+        ...base,
+        lowQuotaThresholds: Object.fromEntries(
+          Array.from({ length: MAX_LOW_QUOTA_THRESHOLDS + 1 }, (_, index) => [`p${index}`, 10]),
+        ),
+      },
+      '200',
+    );
+  });
+
+  test('accepts boundary values 0 and 100 and keeps __proto__ as a safe own property in lowQuotaThresholds', () => {
+    const raw = JSON.parse(
+      '{"baseUrl":"http://127.0.0.1:3425","apiKey":null,"refreshSeconds":60,"fontScale":100,"language":"auto","lowQuotaThresholds":{"__proto__":0,"constructor":100,"claude":12.5}}',
+    ) as Record<string, unknown>;
+    const result = validateConfigSettingsValues(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const thresholds = result.value.lowQuotaThresholds as Record<string, unknown>;
+    for (const key of ['__proto__', 'constructor', 'claude']) {
+      expect({ key, own: Object.hasOwn(thresholds, key) }).toEqual({ key, own: true });
+    }
+    expect(thresholds['__proto__']).toBe(0);
+    expect(thresholds['constructor']).toBe(100);
+    expect(thresholds['claude']).toBe(12.5);
+    expect(Object.getPrototypeOf(thresholds)).toBe(Object.prototype);
+    expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});
+
+describe('parseLowQuotaThresholds', () => {
+  test('keeps valid 0..100 percentages and silently drops invalid entries', () => {
+    expect(DEFAULT_LOW_QUOTA_THRESHOLD).toBe(0.5);
+    const parsed = parseLowQuotaThresholds({
+      claude: 15,
+      codex: 0,
+      gemini: 100,
+      decimal: 0.25,
+      negative: -1,
+      tooHigh: 101,
+      nan: Number.NaN,
+      inf: Number.POSITIVE_INFINITY,
+      str: '20',
+      '': 10,
+      ['x'.repeat(MAX_LOW_QUOTA_PROVIDER_LENGTH + 1)]: 10,
+    });
+    expect(parsed).toEqual({ claude: 15, codex: 0, gemini: 100, decimal: 0.25 });
+  });
+
+  test('non-objects fall back to an empty map and entries are capped at 200', () => {
+    expect(parseLowQuotaThresholds(null)).toEqual({});
+    expect(parseLowQuotaThresholds([])).toEqual({});
+    expect(parseLowQuotaThresholds('10')).toEqual({});
+    const huge = Object.fromEntries(
+      Array.from({ length: MAX_LOW_QUOTA_THRESHOLDS + 25 }, (_, i) => [`p${i}`, 10]),
+    );
+    expect(Object.keys(parseLowQuotaThresholds(huge)).length).toBe(MAX_LOW_QUOTA_THRESHOLDS);
+  });
+
+  test('lenient parsing keeps __proto__ and constructor as safe own properties', () => {
+    const raw = JSON.parse('{"__proto__":25,"constructor":5,"plain":10}') as Record<string, unknown>;
+    const parsed = parseLowQuotaThresholds(raw);
+    expect(Object.hasOwn(parsed, '__proto__')).toBe(true);
+    expect(Object.hasOwn(parsed, 'constructor')).toBe(true);
+    expect(parsed['__proto__']).toBe(25);
+    expect(parsed['constructor']).toBe(5);
+    expect(parsed['plain']).toBe(10);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
   });
 });

@@ -11,14 +11,19 @@ import { readRegistry, resolveLocale, type LocaleEntry } from '../i18n/locale.ts
 import {
   DEFAULT_FONT_SCALE,
   DEFAULT_LANGUAGE,
+  DEFAULT_LOW_QUOTA_THRESHOLD,
   DEFAULT_REFRESH_SECONDS,
   MAX_CARD_ORDER,
   MAX_CARD_ORDER_KEY,
   MAX_FONT_SCALE,
+  MAX_LOW_QUOTA_PROVIDER_LENGTH,
+  MAX_LOW_QUOTA_THRESHOLD,
+  MAX_LOW_QUOTA_THRESHOLDS,
   MAX_PROVIDER_ICON_LENGTH,
   MAX_PROVIDER_ICONS,
   MAX_REFRESH_SECONDS,
   MIN_FONT_SCALE,
+  MIN_LOW_QUOTA_THRESHOLD,
   MIN_REFRESH_SECONDS,
   PERIODS,
   applyCardOrder,
@@ -66,6 +71,8 @@ import {
   balanceParts,
   groupWindows,
   logoFor,
+  lowQuotaThresholdFor,
+  providerKey,
   remainingAmountLine,
   tightestLeftPercent,
   type BalancePart,
@@ -708,9 +715,11 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     state.configLoadError = null;
     state.config = value as unknown as ConfigReport;
-    // `providerIcons` may have changed while the cards were already on screen;
-    // swap the marks in place instead of rebuilding the list.
+    // `providerIcons` and `lowQuotaThresholds` may have changed while the cards
+    // were already on screen; update marks and low-quota indicators in place
+    // instead of rebuilding the list.
     refreshLogos();
+    refreshLowQuotaIndicators();
     // A failed save keeps the on-screen order; do not let a later config read
     // snap the cards back to the old file order before the next retry.
     if (state.orderError === null) {
@@ -1256,6 +1265,30 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
   };
 
+  /**
+   * Updates the `data-low` indicator on already-rendered quota bars after a
+   * `/config` read, without rebuilding the list or disturbing focus/open state.
+   */
+  const refreshLowQuotaIndicators = (): void => {
+    if (state.dragging) return;
+    for (const cardNode of quotaList.querySelectorAll<HTMLElement>('.quo-card')) {
+      const provider = cardNode.dataset.provider ?? '';
+      const threshold = lowQuotaThresholdFor(
+        provider === '' ? null : provider,
+        state.config?.lowQuotaThresholds,
+      );
+      for (const fill of cardNode.querySelectorAll<HTMLElement>('.q-fill')) {
+        const rawLeft = fill.dataset.left;
+        const left = rawLeft === undefined || rawLeft === '' ? null : Number(rawLeft);
+        if (left !== null && Number.isFinite(left) && left <= threshold) {
+          fill.dataset.low = 'true';
+        } else {
+          delete fill.dataset.low;
+        }
+      }
+    }
+  };
+
   /** What a collapsed card shows on its right: plan, then the tightest figure. */
   const summaryFigure = (card: QuotaCard, balance: BalancePart[]): string => {
     if (card.windows.length === 0) return balance[0]?.value ?? t('quota.summary.balance');
@@ -1265,7 +1298,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return t('quota.summary.left', { percent: formatPercent(left / 100) });
   };
 
-  const renderPoolWindow = (window: QuotaWindow, pool: string): HTMLElement => {
+  const renderPoolWindow = (window: QuotaWindow, pool: string, lowThreshold: number): HTMLElement => {
     const node = el('div', 'q-win');
 
     const head = el('div', 'q-win-head');
@@ -1286,7 +1319,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       const fill = el('div', 'q-fill');
       // The bar fills to what is left, not to what is spent.
       fill.style.width = `${left ?? 0}%`;
-      if (left !== null && left <= 0.5) fill.dataset.low = 'true';
+      if (left !== null) {
+        fill.dataset.left = String(left);
+        if (left <= lowThreshold) fill.dataset.low = 'true';
+      }
       track.append(fill);
       node.append(track);
     }
@@ -1343,11 +1379,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       }
     } else {
       // One row per pool, two windows per row, tiers dropped.
+      const lowThreshold = lowQuotaThresholdFor(card, state.config?.lowQuotaThresholds);
       for (const row of groupWindows(card)) {
         const grid = el('div', 'q-pool');
         const lone = row.windows.length === 1 && row.windows[0]?.name === row.pool;
         if (row.pool !== '' && !lone) grid.append(el('div', 'q-pool-name', row.pool));
-        for (const window of row.windows) grid.append(renderPoolWindow(window, row.pool));
+        for (const window of row.windows) grid.append(renderPoolWindow(window, row.pool, lowThreshold));
         body.append(grid);
       }
     }
@@ -1365,6 +1402,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const cardName = card.name !== '' ? card.name : t('quota.unnamed');
     const node = el('section', 'quo-card');
     node.dataset.key = key;
+    node.dataset.provider = card.provider ?? '';
     const collapsible = card.error === null;
     if (card.error) node.classList.add('quo-error');
     else if (card.windows.length === 0) node.classList.add('quo-balance');
@@ -1709,6 +1747,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     | 'fontScale'
     | 'language'
     | 'providerIcons'
+    | 'lowQuotaThresholds'
     | 'cardOrder';
   type FormIssue = { field: FormField; message: string; focus: HTMLElement };
   type NoticeAction = { label: string; onClick: () => void; secondary?: boolean; disabled?: boolean };
@@ -1726,6 +1765,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     return copy;
   };
 
+  const cloneThresholds = (thresholds: Record<string, number>): Record<string, number> => {
+    const copy: Record<string, number> = {};
+    for (const key of Object.keys(thresholds)) {
+      Object.defineProperty(copy, key, {
+        value: thresholds[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return copy;
+  };
+
   const cloneValues = (values: ConfigSettingsValues): ConfigSettingsValues => ({
     baseUrl: values.baseUrl,
     apiKey: values.apiKey,
@@ -1734,6 +1786,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     cardOrder: [...values.cardOrder],
     language: values.language,
     providerIcons: cloneIcons(values.providerIcons),
+    lowQuotaThresholds: cloneThresholds(values.lowQuotaThresholds ?? {}),
   });
 
   const isSettingsValues = (value: unknown): value is ConfigSettingsValues => {
@@ -1746,7 +1799,18 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     if (!Array.isArray(value.cardOrder)) return false;
     if (value.cardOrder.some((entry) => typeof entry !== 'string')) return false;
     if (!isRecord(value.providerIcons)) return false;
-    return Object.values(value.providerIcons).every((entry) => typeof entry === 'string');
+    if (!Object.values(value.providerIcons).every((entry) => typeof entry === 'string')) return false;
+    if (value.lowQuotaThresholds !== undefined) {
+      if (!isRecord(value.lowQuotaThresholds)) return false;
+      if (
+        !Object.values(value.lowQuotaThresholds).every(
+          (entry) => typeof entry === 'number' && Number.isFinite(entry),
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
   };
 
   const emptySettingsValues = (): ConfigSettingsValues => ({
@@ -1757,6 +1821,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     cardOrder: [],
     language: DEFAULT_LANGUAGE,
     providerIcons: {},
+    lowQuotaThresholds: {},
   });
 
   const settingsLayer = el('div', 'settings-layer');
@@ -1983,6 +2048,49 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     iconDatalist,
   );
 
+  const thresholdGroup = el('section', 'settings-group');
+  thresholdGroup.setAttribute('aria-labelledby', 'settings-low-quota-thresholds-label');
+  const thresholdHeading = el('div', 'group-heading');
+  const thresholdLabel = el('h3', 'group-label');
+  thresholdLabel.id = 'settings-low-quota-thresholds-label';
+  const thresholdLabelText = el('span', '', t('settings.lowQuotaThresholds'));
+  thresholdLabel.append(thresholdLabelText, el('span', 'field-key', 'lowQuotaThresholds'));
+  const thresholdMetaNote = el(
+    'span',
+    'group-meta',
+    t('settings.lowQuotaThresholds.meta', {
+      default: DEFAULT_LOW_QUOTA_THRESHOLD,
+      max: MAX_LOW_QUOTA_THRESHOLDS,
+    }),
+  );
+  thresholdHeading.append(thresholdLabel, thresholdMetaNote);
+  const thresholdList = el('div', 'threshold-list');
+  const thresholdEmpty = el(
+    'p',
+    'empty-state',
+    t('settings.lowQuotaThresholds.empty', { default: DEFAULT_LOW_QUOTA_THRESHOLD }),
+  );
+  const thresholdError = el('p', 'field-error');
+  thresholdError.hidden = true;
+  const addThresholdButton = el(
+    'button',
+    'small-button secondary',
+    t('settings.lowQuotaThresholds.add'),
+  );
+  addThresholdButton.type = 'button';
+  const thresholdActions = el('div', 'group-actions');
+  thresholdActions.append(addThresholdButton);
+  const thresholdProviderDatalist = document.createElement('datalist');
+  thresholdProviderDatalist.id = 'settings-threshold-providers';
+  thresholdGroup.append(
+    thresholdHeading,
+    thresholdList,
+    thresholdEmpty,
+    thresholdError,
+    thresholdActions,
+    thresholdProviderDatalist,
+  );
+
   const orderGroup = el('section', 'settings-group');
   orderGroup.setAttribute('aria-labelledby', 'settings-card-order-label');
   const orderHeading = el('div', 'group-heading');
@@ -2018,6 +2126,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     fontField,
     languageField,
     providerGroup,
+    thresholdGroup,
     orderGroup,
   );
   settingsFormPanel.append(settingsForm);
@@ -2137,6 +2246,16 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   };
   let mappingRows: MappingRow[] = [];
 
+  type ThresholdRow = {
+    row: HTMLElement;
+    provider: HTMLInputElement;
+    providerLabel: HTMLElement;
+    threshold: HTMLInputElement;
+    thresholdLabel: HTMLElement;
+    remove: HTMLButtonElement;
+  };
+  let thresholdRows: ThresholdRow[] = [];
+
   const settingsBusy = (): boolean => settingsLoading || settingsSaving || settingsCreating;
   const isDirty = (): boolean => rawEdited || formEdited;
   const currentPath = (): string => settingsRaw?.configPath ?? state.config?.configPath ?? '';
@@ -2191,6 +2310,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       fontError,
       languageError,
       providerError,
+      thresholdError,
       orderError,
     ]) {
       setMessage(node, null);
@@ -2332,6 +2452,115 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     updateMappingEmpty();
   };
 
+  const refreshThresholdProviderOptions = (): void => {
+    clear(thresholdProviderDatalist);
+    const seen = new Set<string>();
+    for (const card of state.quotas?.cards ?? []) {
+      if (!card.provider) continue;
+      const key = providerKey(card.provider);
+      if (key === '' || seen.has(key)) continue;
+      seen.add(key);
+      const option = document.createElement('option');
+      option.value = key;
+      thresholdProviderDatalist.append(option);
+    }
+  };
+
+  const updateThresholdEmpty = (): void => {
+    thresholdEmpty.hidden = thresholdRows.length > 0;
+  };
+
+  const addThresholdRow = (
+    provider = '',
+    threshold: number | string = DEFAULT_LOW_QUOTA_THRESHOLD,
+    focus = false,
+  ): void => {
+    if (thresholdRows.length >= MAX_LOW_QUOTA_THRESHOLDS) {
+      setActionStatus(
+        t('settings.error.lowQuotaThresholds.count', { max: MAX_LOW_QUOTA_THRESHOLDS }),
+        'error',
+      );
+      return;
+    }
+    const row = el('div', 'threshold-row');
+    const providerField = el('label', 'mapping-field mapping-provider');
+    const providerSpan = el('span', '', t('settings.lowQuotaThresholds.provider'));
+    providerField.append(providerSpan);
+    const providerInput = el('input', 'mapping-input');
+    providerInput.type = 'text';
+    providerInput.maxLength = MAX_LOW_QUOTA_PROVIDER_LENGTH;
+    providerInput.autocomplete = 'off';
+    providerInput.spellcheck = false;
+    providerInput.setAttribute('list', thresholdProviderDatalist.id);
+    providerField.append(providerInput);
+
+    const thresholdField = el('label', 'mapping-field mapping-threshold');
+    const thresholdSpan = el('span', '', t('settings.lowQuotaThresholds.threshold'));
+    thresholdField.append(thresholdSpan);
+    const thresholdWrap = el('div', 'input-with-unit');
+    const thresholdInput = el('input', 'number-input');
+    thresholdInput.type = 'number';
+    thresholdInput.min = String(MIN_LOW_QUOTA_THRESHOLD);
+    thresholdInput.max = String(MAX_LOW_QUOTA_THRESHOLD);
+    thresholdInput.step = 'any';
+    thresholdInput.inputMode = 'decimal';
+    thresholdInput.placeholder = `${MIN_LOW_QUOTA_THRESHOLD}–${MAX_LOW_QUOTA_THRESHOLD}`;
+    const thresholdUnit = el('span', 'input-unit', '%');
+    thresholdWrap.append(thresholdInput, thresholdUnit);
+    thresholdField.append(thresholdWrap);
+
+    const removeButton = el(
+      'button',
+      'small-button secondary delete-row',
+      t('settings.lowQuotaThresholds.remove'),
+    );
+    removeButton.type = 'button';
+    row.append(providerField, thresholdField, removeButton);
+    providerInput.value = provider;
+    thresholdInput.value = String(threshold);
+
+    providerInput.addEventListener('input', () => {
+      formEdited = true;
+      updateDirtyLabel();
+    });
+    thresholdInput.addEventListener('input', () => {
+      formEdited = true;
+      updateDirtyLabel();
+    });
+    removeButton.addEventListener('click', () => {
+      const index = thresholdRows.findIndex((entry) => entry.row === row);
+      if (index !== -1) thresholdRows.splice(index, 1);
+      row.remove();
+      formEdited = true;
+      updateDirtyLabel();
+      updateThresholdEmpty();
+      addThresholdButton.focus();
+    });
+
+    thresholdRows.push({
+      row,
+      provider: providerInput,
+      providerLabel: providerSpan,
+      threshold: thresholdInput,
+      thresholdLabel: thresholdSpan,
+      remove: removeButton,
+    });
+    thresholdList.append(row);
+    updateThresholdEmpty();
+    if (focus) providerInput.focus();
+  };
+
+  const renderThresholdRows = (thresholds: Record<string, number>): void => {
+    refreshThresholdProviderOptions();
+    thresholdRows = [];
+    clear(thresholdList);
+    for (const key of Object.keys(thresholds)) {
+      const value = thresholds[key];
+      if (value !== undefined) addThresholdRow(key, value, false);
+    }
+    updateThresholdEmpty();
+  };
+
   /**
    * Rebuilds the order rows only when their content would change. Background
    * refreshes call this on every `/config` read; clearing and recreating the
@@ -2444,6 +2673,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     setLanguageValue(values.language);
     draft.cardOrder = [...values.cardOrder];
     renderMappingRows(values.providerIcons);
+    renderThresholdRows(values.lowQuotaThresholds ?? {});
     renderOrderList();
     clearFormErrors();
     updateBaseUrlHint();
@@ -2463,6 +2693,19 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
         configurable: true,
       });
     }
+    const lowQuotaThresholds: Record<string, number> = {};
+    for (const row of thresholdRows) {
+      const key = row.provider.value.trim();
+      const rawValue = row.threshold.value.trim();
+      if (key === '' && rawValue === '') continue;
+      const numeric = rawValue === '' ? Number.NaN : Number(rawValue);
+      Object.defineProperty(lowQuotaThresholds, key, {
+        value: numeric === 0 ? 0 : numeric,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
     const keyText = apiKeyInput.value;
     return {
       baseUrl: baseUrlInput.value,
@@ -2472,6 +2715,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       cardOrder: [...draft.cardOrder],
       language: languageSelect.value,
       providerIcons,
+      lowQuotaThresholds,
     };
   };
 
@@ -2536,6 +2780,47 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       issues.push({ field: 'providerIcons', message: iconProblem, focus: addMappingButton });
     }
 
+    const thresholds: Record<string, number> = {};
+    let thresholdProblem: string | null = null;
+    for (const row of thresholdRows) {
+      const key = row.provider.value.trim();
+      const rawValue = row.threshold.value.trim();
+      if (key === '' && rawValue === '') continue;
+      const numeric = rawValue === '' ? Number.NaN : Number(rawValue);
+      if (
+        key === '' ||
+        key.length > MAX_LOW_QUOTA_PROVIDER_LENGTH ||
+        !Number.isFinite(numeric) ||
+        numeric < MIN_LOW_QUOTA_THRESHOLD ||
+        numeric > MAX_LOW_QUOTA_THRESHOLD
+      ) {
+        thresholdProblem = t('settings.error.lowQuotaThresholds.entry', {
+          maxKey: MAX_LOW_QUOTA_PROVIDER_LENGTH,
+          min: MIN_LOW_QUOTA_THRESHOLD,
+          max: MAX_LOW_QUOTA_THRESHOLD,
+        });
+        break;
+      }
+      if (Object.hasOwn(thresholds, key)) {
+        thresholdProblem = t('settings.error.lowQuotaThresholds.duplicate');
+        break;
+      }
+      Object.defineProperty(thresholds, key, {
+        value: numeric === 0 ? 0 : numeric,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    if (thresholdProblem === null && Object.keys(thresholds).length > MAX_LOW_QUOTA_THRESHOLDS) {
+      thresholdProblem = t('settings.error.lowQuotaThresholds.count', {
+        max: MAX_LOW_QUOTA_THRESHOLDS,
+      });
+    }
+    if (thresholdProblem !== null) {
+      issues.push({ field: 'lowQuotaThresholds', message: thresholdProblem, focus: addThresholdButton });
+    }
+
     const order = draft.cardOrder;
     if (order.length > MAX_CARD_ORDER) {
       issues.push({
@@ -2562,6 +2847,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       fontScale: fontError,
       language: languageError,
       providerIcons: providerError,
+      lowQuotaThresholds: thresholdError,
       cardOrder: orderError,
     };
     for (const issue of issues) setMessage(map[issue.field], issue.message);
@@ -2981,6 +3267,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     cancelButton.disabled = busy;
     settingsClose.disabled = busy;
     addMappingButton.disabled = blocked || busy || mappingRows.length >= MAX_PROVIDER_ICONS;
+    addThresholdButton.disabled = blocked || busy || thresholdRows.length >= MAX_LOW_QUOTA_THRESHOLDS;
     saveButton.textContent = settingsSaving ? t('settings.save.busy') : t('settings.save');
     settingsModal.setAttribute('aria-busy', blocked || busy ? 'true' : 'false');
     renderOrderList();
@@ -3028,6 +3315,24 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     setText(providerCountNote, t('settings.providerIcons.limit', { max: MAX_PROVIDER_ICONS }));
     setText(mappingEmpty, t('settings.providerIcons.empty'));
     setText(addMappingButton, t('settings.providerIcons.add'));
+    setText(thresholdLabelText, t('settings.lowQuotaThresholds'));
+    setText(
+      thresholdMetaNote,
+      t('settings.lowQuotaThresholds.meta', {
+        default: DEFAULT_LOW_QUOTA_THRESHOLD,
+        max: MAX_LOW_QUOTA_THRESHOLDS,
+      }),
+    );
+    setText(
+      thresholdEmpty,
+      t('settings.lowQuotaThresholds.empty', { default: DEFAULT_LOW_QUOTA_THRESHOLD }),
+    );
+    setText(addThresholdButton, t('settings.lowQuotaThresholds.add'));
+    for (const row of thresholdRows) {
+      setText(row.providerLabel, t('settings.lowQuotaThresholds.provider'));
+      setText(row.thresholdLabel, t('settings.lowQuotaThresholds.threshold'));
+      setText(row.remove, t('settings.lowQuotaThresholds.remove'));
+    }
     setText(orderLabelText, t('settings.cardOrder'));
     setText(orderEmpty, t('settings.cardOrder.empty'));
     setText(populateOrderLabel, t('settings.cardOrder.fill'));
@@ -3434,6 +3739,18 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       return;
     }
     addMappingRow('', 'generic', true);
+    formEdited = true;
+    updateDirtyLabel();
+  });
+  addThresholdButton.addEventListener('click', () => {
+    if (thresholdRows.length >= MAX_LOW_QUOTA_THRESHOLDS) {
+      setActionStatus(
+        t('settings.error.lowQuotaThresholds.count', { max: MAX_LOW_QUOTA_THRESHOLDS }),
+        'error',
+      );
+      return;
+    }
+    addThresholdRow('', DEFAULT_LOW_QUOTA_THRESHOLD, true);
     formEdited = true;
     updateDirtyLabel();
   });

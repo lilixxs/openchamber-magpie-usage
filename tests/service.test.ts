@@ -145,7 +145,7 @@ describe('local service', () => {
 });
 
 describe('POST /config/create', () => {
-  test('creates the seven-item template with bilingual comments', async () => {
+  test('creates the eight-item template with bilingual comments', async () => {
     const dir = tempDir();
     const configPath = join(dir.path, 'nested', 'config.jsonc');
     const service = await startService({ configPath });
@@ -165,6 +165,8 @@ describe('POST /config/create', () => {
     expect(text).toContain('"language": "auto"');
     expect(text).toContain('// providerIcons：');
     expect(text).toContain('"providerIcons": {"~keys":"magpie"}');
+    expect(text).toContain('// lowQuotaThresholds：');
+    expect(text).toContain('"lowQuotaThresholds": {}');
     expect(text).toContain('replace-with-your-gateway-key');
     // The example key is a comment and is not an active value.
     const active = text
@@ -173,8 +175,10 @@ describe('POST /config/create', () => {
       .join('\n');
     expect(active).not.toContain('replace-with-your-gateway-key');
     expect(active).toContain('"providerIcons": {"~keys":"magpie"}');
+    expect(active).toContain('"lowQuotaThresholds": {}');
     // The exact mapping behind the template line, independent of spacing.
     expect(readDocument(configPath).providerIcons).toEqual({ '~keys': 'magpie' });
+    expect(readDocument(configPath).lowQuotaThresholds).toEqual({});
 
     if (process.platform !== 'win32') expect(statSync(configPath).mode & 0o777).toBe(0o600);
   });
@@ -613,6 +617,7 @@ describe('/config', () => {
       language: 'auto',
       languageInvalid: false,
       providerIcons: {},
+      lowQuotaThresholds: {},
       recovery: null,
       source: 'default',
       present: false,
@@ -837,6 +842,7 @@ describe('GET /config/raw', () => {
       cardOrder: [],
       language: 'auto',
       providerIcons: { '~keys': 'magpie' },
+      lowQuotaThresholds: {},
     });
   });
 
@@ -873,6 +879,7 @@ describe('GET /config/raw', () => {
       cardOrder: ['a|b|'],
       language: 'zh-CN',
       providerIcons: { '~keys': 'magpie' },
+      lowQuotaThresholds: {},
     });
   });
 
@@ -916,6 +923,7 @@ describe('GET /config/raw', () => {
       cardOrder: [],
       language: 'auto',
       providerIcons: { '~keys': 'magpie' },
+      lowQuotaThresholds: {},
     });
   });
 
@@ -1799,5 +1807,63 @@ describe('upstream response size limit', () => {
     } finally {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
+  });
+});
+
+describe('lowQuotaThresholds over HTTP', () => {
+  test('exposes lowQuotaThresholds on /config and /config/raw and saves via form and raw modes', async () => {
+    const dir = tempDir();
+    const configPath = writeConfigText(
+      dir,
+      `{
+  // keep this comment
+  "baseUrl": "http://127.0.0.1:3425",
+  "lowQuotaThresholds": { "claude": 20, "codex": 5.5 }
+}
+`,
+    );
+    const service = await startService({ configPath });
+
+    const cfg = JSON.parse((await call(service.url, '/config')).body);
+    expect(cfg.lowQuotaThresholds).toEqual({ claude: 20, codex: 5.5 });
+
+    const raw = JSON.parse((await call(service.url, '/config/raw')).body);
+    expect(raw.values.lowQuotaThresholds).toEqual({ claude: 20, codex: 5.5 });
+
+    // Save via form mode
+    const formSave = await post(service.url, '/config/save', {
+      mode: 'form',
+      revision: raw.revision,
+      values: {
+        ...raw.values,
+        lowQuotaThresholds: { claude: 15, gemini: 30 },
+      },
+    });
+    expect(formSave.status).toBe(200);
+    const savedText = readFileSync(configPath, 'utf8');
+    expect(savedText).toContain('// keep this comment');
+    expect(readDocument(configPath).lowQuotaThresholds).toEqual({ claude: 15, gemini: 30 });
+
+    // Reject out-of-range threshold in form mode
+    const raw2 = JSON.parse((await call(service.url, '/config/raw')).body);
+    const badForm = await post(service.url, '/config/save', {
+      mode: 'form',
+      revision: raw2.revision,
+      values: {
+        ...raw2.values,
+        lowQuotaThresholds: { claude: 150 },
+      },
+    });
+    expect(badForm.status).toBe(400);
+
+    // Save via raw mode
+    const rawSave = await post(service.url, '/config/save', {
+      mode: 'raw',
+      expectedRevision: raw2.revision,
+      text: '{\n  "baseUrl": "http://127.0.0.1:3425",\n  "lowQuotaThresholds": { "openai": 10 }\n}\n',
+    });
+    expect(rawSave.status).toBe(200);
+    const cfgAfter = JSON.parse((await call(service.url, '/config')).body);
+    expect(cfgAfter.lowQuotaThresholds).toEqual({ openai: 10 });
   });
 });

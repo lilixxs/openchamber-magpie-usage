@@ -259,6 +259,7 @@ export const createService = (options: ServiceOptions): LocalService => {
         language: config.language,
         languageInvalid: config.languageInvalid,
         providerIcons: config.providerIcons,
+        lowQuotaThresholds: config.lowQuotaThresholds,
         recovery: recoveryNotice,
         source: config.source,
         present: config.present,
@@ -291,6 +292,7 @@ export const createService = (options: ServiceOptions): LocalService => {
             cardOrder: config.cardOrder,
             language: config.language,
             providerIcons: config.providerIcons,
+            lowQuotaThresholds: config.lowQuotaThresholds,
           };
         } else {
           // Structurally damaged or a fatal field error: recover what is

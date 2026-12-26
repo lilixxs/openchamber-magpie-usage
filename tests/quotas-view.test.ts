@@ -2,14 +2,22 @@
 // figures, balance parts, and logo ids. Pure, so these are exact.
 import { describe, expect, test } from 'bun:test';
 
-import { decodeQuotas, type QuotaCard, type QuotaWindow } from '../src/shared/magpie.ts';
+import {
+  DEFAULT_LOW_QUOTA_THRESHOLD,
+  decodeQuotas,
+  type QuotaCard,
+  type QuotaWindow,
+} from '../src/shared/magpie.ts';
 import { ICON_NAMES, PROVIDER_ICONS } from '../src/shared/provider-icons.generated.ts';
 import {
   GENERIC_LOGO,
   balanceParts,
   groupWindows,
+  isLowQuota,
   isTierWindow,
   logoFor,
+  lowQuotaThresholdFor,
+  providerKey,
   remainingAmountLine,
   tightestLeftPercent,
   windowRank,
@@ -316,5 +324,57 @@ describe('the live payload decodes into rows', () => {
         }
       }
     }
+  });
+});
+
+describe('low-quota thresholds', () => {
+  test('providerKey extracts the suffix after the last slash', () => {
+    expect(providerKey('r-magpie/claude')).toBe('claude');
+    expect(providerKey('org/sub/openai-mm')).toBe('openai-mm');
+    expect(providerKey('plain')).toBe('plain');
+    expect(providerKey('')).toBe('');
+  });
+
+  test('lowQuotaThresholdFor matches by provider suffix and falls back to 0.5%', () => {
+    const thresholds = { claude: 20, codex: 0, gemini: 100, 'openai-mm': 12.5 };
+    expect(lowQuotaThresholdFor('r-magpie/claude', thresholds)).toBe(20);
+    expect(lowQuotaThresholdFor({ provider: 'r-magpie/codex' }, thresholds)).toBe(0);
+    expect(lowQuotaThresholdFor('r-magpie/gemini', thresholds)).toBe(100);
+    expect(lowQuotaThresholdFor('r-magpie/openai-mm', thresholds)).toBe(12.5);
+    expect(lowQuotaThresholdFor('r-magpie/workbuddy', thresholds)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(lowQuotaThresholdFor(null, thresholds)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(lowQuotaThresholdFor('', thresholds)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(lowQuotaThresholdFor('r-magpie/claude')).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+  });
+
+  test('ignores out-of-range or inherited prototype thresholds', () => {
+    const bad = {
+      neg: -1,
+      over: 101,
+      nan: Number.NaN,
+      str: '20' as unknown as number,
+    };
+    expect(lowQuotaThresholdFor('r-magpie/neg', bad)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(lowQuotaThresholdFor('r-magpie/over', bad)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(lowQuotaThresholdFor('r-magpie/nan', bad)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(lowQuotaThresholdFor('r-magpie/str', bad)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    // Inherited keys on Object.prototype must not match.
+    expect(lowQuotaThresholdFor('r-magpie/toString', {})).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+
+    const ownProto = JSON.parse('{"__proto__":15,"constructor":5}') as Record<string, number>;
+    expect(lowQuotaThresholdFor('r-magpie/__proto__', ownProto)).toBe(15);
+    expect(lowQuotaThresholdFor('r-magpie/constructor', ownProto)).toBe(5);
+  });
+
+  test('isLowQuota compares remaining percent against the resolved threshold', () => {
+    const thresholds = { claude: 20, codex: 0, gemini: 100 };
+    expect(isLowQuota(null, 'r-magpie/claude', thresholds)).toBe(false);
+    expect(isLowQuota(20, 'r-magpie/claude', thresholds)).toBe(true);
+    expect(isLowQuota(20.1, 'r-magpie/claude', thresholds)).toBe(false);
+    expect(isLowQuota(0, 'r-magpie/codex', thresholds)).toBe(true);
+    expect(isLowQuota(0.1, 'r-magpie/codex', thresholds)).toBe(false);
+    expect(isLowQuota(100, 'r-magpie/gemini', thresholds)).toBe(true);
+    expect(isLowQuota(0.5, 'r-magpie/other', thresholds)).toBe(true);
+    expect(isLowQuota(0.6, 'r-magpie/other', thresholds)).toBe(false);
   });
 });
