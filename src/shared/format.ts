@@ -104,6 +104,31 @@ export const quotaAmountLine = (window: QuotaWindow): string | null => {
   return null;
 };
 
+const WHEN_FORMATTER_CACHE_LIMIT = 32;
+const whenFormatters = new Map<string, Intl.DateTimeFormat>();
+
+const whenFormatter = (timeZone: string | undefined, seconds: boolean): Intl.DateTimeFormat => {
+  const key = `${seconds ? '1' : '0'}:${timeZone === undefined ? 'local' : `tz:${timeZone}`}`;
+  const cached = whenFormatters.get(key);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(seconds ? { second: '2-digit' as const } : {}),
+    hourCycle: 'h23',
+  });
+  if (whenFormatters.size >= WHEN_FORMATTER_CACHE_LIMIT) {
+    const oldest = whenFormatters.keys().next().value;
+    if (oldest !== undefined) whenFormatters.delete(oldest);
+  }
+  whenFormatters.set(key, formatter);
+  return formatter;
+};
+
 /** `YYYY-MM-DD HH:mm` in the given zone; fixed shape, so it never depends on ICU locale data. */
 export const formatWhen = (
   iso: string | null,
@@ -112,23 +137,15 @@ export const formatWhen = (
   if (!iso) return '—';
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '—';
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: options.timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    ...(options.seconds ? { second: '2-digit' as const } : {}),
-    hourCycle: 'h23',
-  });
+  const seconds = Boolean(options.seconds);
+  const formatter = whenFormatter(options.timeZone, seconds);
   const parts: Record<string, string> = {};
   for (const part of formatter.formatToParts(new Date(ms))) {
     if (part.type !== 'literal') parts[part.type] = part.value;
   }
   const pick = (name: string): string => parts[name] ?? '';
   const date = `${pick('year')}-${pick('month')}-${pick('day')}`;
-  const time = `${pick('hour')}:${pick('minute')}${options.seconds ? `:${pick('second')}` : ''}`;
+  const time = `${pick('hour')}:${pick('minute')}${seconds ? `:${pick('second')}` : ''}`;
   return `${date} ${time}`;
 };
 
