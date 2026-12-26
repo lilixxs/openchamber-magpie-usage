@@ -540,7 +540,6 @@ const makeRuntime = (
     gitLsRemote: null,
     cwd: base,
     env: {},
-    platform: 'linux',
     now: () => clock,
     async readText(path) {
       const bytes = files.get(path);
@@ -578,7 +577,7 @@ const makeRuntime = (
       const bytes = files.get(path);
       return bytes === undefined
         ? null
-        : { mtimeMs: clock - (overrides.statMtimeOffsetMs ?? 0), size: bytes.length };
+        : { mtimeMs: clock - (overrides.statMtimeOffsetMs ?? 0) };
     },
     async createExclusive(path, value) {
       if (files.has(path)) return false;
@@ -1941,7 +1940,7 @@ describe('sync engine: generation', () => {
     fixture.upstream.icons['vscode.svg'] = svgBytes('vscode');
 
     // Verify bundleFromArchive picks up internal/gateway/*.go (excluding *_test.go).
-    const bundle = bundleFromArchive('yetone/magpie', makeArchive(fixture.upstream));
+    const bundle = bundleFromArchive(makeArchive(fixture.upstream));
     expect(bundle.gatewayFiles).toEqual(['internal/gateway/science.go']);
 
     // Verify full sync resolves all five helper-struct/cross-package agents.
@@ -2250,7 +2249,7 @@ describe('sync engine: codeload snapshot fallback', () => {
     const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 19 });
     // The snapshot sha comes from the archive root, not from the transport's
     // commit route: the resolver takes whatever the snapshot reports.
-    const bundle = bundleFromArchive('yetone/magpie', makeArchive(fixture.upstream));
+    const bundle = bundleFromArchive(makeArchive(fixture.upstream));
     expect(bundle.sha).toBe(fixture.upstream.sha);
     expect(bundle.texts.get('internal/provider/presets.go')).toBe(
       fixture.upstream.files['internal/provider/presets.go'],
@@ -2271,11 +2270,10 @@ describe('sync engine: codeload snapshot fallback', () => {
   });
 
   test('a non-gzip codeload body and an empty archive are rejected', () => {
-    const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 19 });
-    expect(() => bundleFromArchive('yetone/magpie', bytesOf('<html>not gzip</html>')))
+    expect(() => bundleFromArchive(bytesOf('<html>not gzip</html>')))
       .toThrow('codeload archive is not gzip');
     const archive = new Uint8Array(gzipSync(new Uint8Array(1024).fill(0)));
-    expect(() => bundleFromArchive('yetone/magpie', archive))
+    expect(() => bundleFromArchive(archive))
       .toThrow('codeload archive is empty');
   });
 
@@ -2294,7 +2292,7 @@ describe('sync engine: codeload snapshot fallback', () => {
       '-1000\0',
     );
     expect(() => parseTar(negativeSizeTar)).toThrow('invalid octal');
-    expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(negativeSizeTar))))
+    expect(() => bundleFromArchive(new Uint8Array(gzipSync(negativeSizeTar))))
       .toThrow('invalid octal');
 
     // Non-octal digits and signed values must be rejected.
@@ -2304,7 +2302,7 @@ describe('sync engine: codeload snapshot fallback', () => {
         badSize,
       );
       expect(() => parseTar(badOctalTar)).toThrow('invalid octal');
-      expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(badOctalTar))))
+      expect(() => bundleFromArchive(new Uint8Array(gzipSync(badOctalTar))))
         .toThrow('invalid octal');
     }
 
@@ -2314,7 +2312,7 @@ describe('sync engine: codeload snapshot fallback', () => {
       '100\0',
     );
     expect(() => parseTar(truncatedTar)).toThrow('exceeds archive bounds');
-    expect(() => bundleFromArchive('yetone/magpie', new Uint8Array(gzipSync(truncatedTar))))
+    expect(() => bundleFromArchive(new Uint8Array(gzipSync(truncatedTar))))
       .toThrow('exceeds archive bounds');
 
     // Empty/blank size fields (e.g. directory headers) continue to parse as 0 and advance by 512.
@@ -2341,13 +2339,13 @@ describe('sync engine: codeload snapshot fallback', () => {
     // 64 MiB zero-filled payload compresses to ~65 KiB but exceeds the 32 MiB gunzip limit.
     const raw = new Uint8Array(64 * 1024 * 1024);
     const compressed = new Uint8Array(gzipSync(raw));
-    expect(() => bundleFromArchive('yetone/magpie', compressed))
+    expect(() => bundleFromArchive(compressed))
       .toThrow(`codeload archive exceeds uncompressed limit of ${MAX_ARCHIVE_UNCOMPRESSED_BYTES} bytes`);
 
     // Custom uncompressed limit is respected and distinct from corrupt gzip.
     const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 19 });
     const validArchive = makeArchive(fixture.upstream);
-    expect(() => bundleFromArchive('yetone/magpie', validArchive, 512))
+    expect(() => bundleFromArchive(validArchive, 512))
       .toThrow('codeload archive exceeds uncompressed limit of 512 bytes');
 
     const makeHeader = (name: string, size: number, type = '0'): Uint8Array => {
@@ -2481,7 +2479,6 @@ describe('sync engine: codeload snapshot fallback', () => {
     const snapshotSha = testSha(60);
     const fixture = buildUpstream({ presets: 40, agents: 30, market: 10, sha: 60 });
     const bundle = bundleFromArchive(
-      'yetone/magpie',
       makeBranchArchive(fixture.upstream, 'magpie-main', snapshotSha),
     );
     expect(bundle.sha).toBe(snapshotSha);
@@ -2494,7 +2491,7 @@ describe('sync engine: codeload snapshot fallback', () => {
     expect(bundle.providerFiles).toContain('internal/provider/ids.go');
     // Without a pax comment, a sha-less branch root must be refused outright.
     const shaless = makeBranchArchive(fixture.upstream, 'magpie-main', undefined);
-    expect(() => bundleFromArchive('yetone/magpie', shaless))
+    expect(() => bundleFromArchive(shaless))
       .toThrow('codeload archive has no commit sha');
   });
 
@@ -3012,7 +3009,7 @@ describe('sync engine: movedCards and MORE_ICONS', () => {
     upstream.icons['arc-mark.svg'] = svgBytes('arc');
     upstream.extraHttp = { archive: makeArchive(upstream) };
 
-    const bundle = bundleFromArchive('yetone/magpie', upstream.extraHttp.archive!);
+    const bundle = bundleFromArchive(upstream.extraHttp.archive!);
     expect(bundle.providerFiles).not.toContain('internal/provider/nested/ignored.go');
     expect(bundle.providerFiles).toContain('internal/provider/plugin_usage.go');
 

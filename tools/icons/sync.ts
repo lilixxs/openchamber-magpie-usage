@@ -502,7 +502,6 @@ const archiveHeaders = (): Record<string, string> => ({
  * read from that root, so the archive cannot silently mix two commits.
  */
 export const bundleFromArchive = (
-  repo: string,
   bytes: Uint8Array,
   maxUncompressedBytes = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
 ): SourceBundle => {
@@ -569,7 +568,7 @@ const loadBundleViaArchive = async (
 ): Promise<SourceBundle> => {
   const response = await transport.get(archiveUrl(repo, ref), archiveHeaders());
   if (response.status !== 200) throw new Error(`codeload ${ref} returned ${response.status}`);
-  return bundleFromArchive(repo, response.body);
+  return bundleFromArchive(response.body);
 };
 
 const GATEWAY_CONSTANT_FILES = ['internal/gateway/science.go'] as const;

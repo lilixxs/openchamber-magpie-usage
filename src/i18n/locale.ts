@@ -2,7 +2,6 @@
  * Locale registry and bundle loading. `panel/locales/index.json` is the list;
  * `panel/locales/<code>.json` holds flat dot-separated keys.
  */
-import en from '../../panel/locales/en.json';
 import type { Messages } from './messages.ts';
 
 export type LocaleDirection = 'ltr' | 'rtl';
@@ -25,9 +24,6 @@ export type ResolvedLocale = {
 export type Fetcher = (path: string) => Promise<string>;
 
 export const FALLBACK_LOCALE = 'en';
-
-/** English fallback for the pure translator helpers; the panel imports every bundle directly. */
-export const FALLBACK_MESSAGES: Messages = en;
 
 const isDirection = (value: unknown): value is LocaleDirection => value === 'ltr' || value === 'rtl';
 

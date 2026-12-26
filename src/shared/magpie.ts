@@ -26,8 +26,6 @@ export const CONFIG_DIR_NAME = 'openchamber-magpie-usage';
  * `docs/config-migration.md`.
  */
 export const CONFIG_FILE_NAME = 'config.jsonc';
-/** Shown in the README and in error text; the service reports the absolute path. */
-export const CONFIG_RELATIVE_PATH = `~/.config/${CONFIG_DIR_NAME}/${CONFIG_FILE_NAME}`;
 
 /** Periods the panel offers. The gateway also accepts `all` and date ranges; we do not. */
 export const PERIODS = ['today', '7d', '30d'] as const;

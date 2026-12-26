@@ -21,7 +21,6 @@ export type Transport = {
 
 export type RuntimeStat = {
   mtimeMs: number;
-  size: number;
 };
 
 export type SpawnResult = {
@@ -33,7 +32,6 @@ export type SpawnResult = {
 export type Runtime = {
   cwd: string;
   env: Record<string, string | undefined>;
-  platform: NodeJS.Platform;
   now(): number;
   readText(path: string): Promise<string | null>;
   readBytes(path: string): Promise<Uint8Array | null>;
@@ -315,7 +313,6 @@ export const createRuntime = (): Runtime => {
   return {
     cwd: process.cwd(),
     env: process.env,
-    platform: process.platform,
     now: () => Date.now(),
     async readText(path) {
       const fs = await importFs();
@@ -362,7 +359,7 @@ export const createRuntime = (): Runtime => {
       const fs = await importFs();
       try {
         const info = await fs.stat(path);
-        return { mtimeMs: info.mtimeMs, size: info.size };
+        return { mtimeMs: info.mtimeMs };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;

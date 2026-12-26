@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { join } from 'node:path';
 
 import { quotaPayload, sparseUsagePayload, usagePayload } from './fixtures.ts';
 import {

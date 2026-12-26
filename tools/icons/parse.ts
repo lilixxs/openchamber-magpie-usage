@@ -619,9 +619,7 @@ const extractStructTypeName = (typeTokens: readonly Token[]): string | undefined
 type FuncParam = {
   name: string;
   index: number;
-  structType?: string;
   isString: boolean;
-  isAgent: boolean;
 };
 
 const isStringType = (typeTokens: readonly Token[]): boolean =>
@@ -686,9 +684,7 @@ const parseFuncParams = (
         paramList.push({
           name,
           index: nextIndex,
-          structType,
           isString: strType,
-          isAgent: agentType,
         });
         nextIndex += 1;
         if (structType) params.set(name, structType);

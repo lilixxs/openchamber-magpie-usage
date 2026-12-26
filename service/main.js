@@ -12,7 +12,6 @@ var MIN_FONT_SCALE = 50;
 var MAX_FONT_SCALE = 200;
 var CONFIG_DIR_NAME = "openchamber-magpie-usage";
 var CONFIG_FILE_NAME = "config.jsonc";
-var CONFIG_RELATIVE_PATH = `~/.config/${CONFIG_DIR_NAME}/${CONFIG_FILE_NAME}`;
 var PERIODS = ["today", "7d", "30d"];
 var isPeriod = (value) => typeof value === "string" && PERIODS.includes(value);
 var MAX_CARD_ORDER = 500;

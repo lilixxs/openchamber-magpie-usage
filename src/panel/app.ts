@@ -167,8 +167,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   /** Cards left open on first paint; the rest start collapsed. Error cards always show. */
   const OPEN_CARDS = 2;
 
-  type Localized = { key: string; vars?: MessageVars };
-
   const FALLBACK_MESSAGES: Record<string, string> = en;
   let translator: Translator = createTranslator({
     messages: FALLBACK_MESSAGES,
@@ -1736,7 +1734,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   };
 
   type DragState = {
-    key: string;
     node: HTMLElement;
     pointerId: number;
     startY: number;
@@ -1807,7 +1804,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       const node = handle.closest<HTMLElement>('.quo-card');
       if (!node) return;
       state.dragging = true;
-      drag = { key, node, pointerId: event.pointerId, startY: event.clientY, moved: false };
+      drag = { node, pointerId: event.pointerId, startY: event.clientY, moved: false };
       node.dataset.dragging = 'true';
 
       onMove = (move: PointerEvent) => {
@@ -2646,7 +2643,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     providerLabel: HTMLElement;
     icon: HTMLInputElement;
     iconLabel: HTMLElement;
-    preview: HTMLElement;
     remove: HTMLButtonElement;
   };
   let mappingRows: MappingRow[] = [];
@@ -2991,7 +2987,6 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
       providerLabel: providerSpan,
       icon: iconInput,
       iconLabel: iconSpan,
-      preview,
       remove: removeButton,
     };
 

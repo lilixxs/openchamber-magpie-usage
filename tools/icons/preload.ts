@@ -43,7 +43,6 @@ export type AcquireLockOptions = {
 type LockFile = {
   pid?: number;
   token?: string;
-  startedAt?: number;
 };
 
 const readLockFile = (path: string): LockFile | null => {
@@ -54,7 +53,6 @@ const readLockFile = (path: string): LockFile | null => {
     return {
       pid: typeof record.pid === 'number' ? record.pid : undefined,
       token: typeof record.token === 'string' ? record.token : undefined,
-      startedAt: typeof record.startedAt === 'number' ? record.startedAt : undefined,
     };
   } catch {
     return null;
