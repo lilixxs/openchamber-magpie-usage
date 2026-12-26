@@ -76,6 +76,7 @@ import {
 import {
   balanceParts,
   groupWindows,
+  isLowQuota,
   logoFor,
   lowQuotaThresholdFor,
   providerKey,
@@ -380,9 +381,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   quotaOrderNote.setAttribute('aria-atomic', 'true');
   const quotaStampSlot = el('span', 'stamp-slot');
   quotaStampSlot.append(quotaOrderNote, quotaStaleNote, quotaStamp);
+  const quotaToggleAll = el('button', 'quota-toggle', t('quotas.expandAll'));
+  quotaToggleAll.type = 'button';
+  quotaToggleAll.hidden = true;
+  const quotaHeadActions = el('span', 'quota-head-actions');
+  quotaHeadActions.append(quotaStampSlot, quotaToggleAll);
   const quotaLabel = el('h2', 'label', t('quotas.title'));
   quotaLabel.id = QUOTAS_HEADING_ID;
-  quotaHead.append(quotaLabel, quotaStampSlot);
+  quotaHead.append(quotaLabel, quotaHeadActions);
   const quotaList = el('div', 'quotas');
   const renderQuotaSkeleton = (): void => {
     clear(quotaList);
@@ -517,9 +523,54 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
   }
 
-  /** Version-prefixed, instance-scoped marker; one of the two host-storage keys. */
+  /** Version-prefixed, instance-scoped marker; one of the host-storage keys. */
   const INIT_MARKER_KEY = 'openchamber-magpie-usage:v1:config-initialized';
   const STORAGE_OPTIONS = { scope: 'instance' as const };
+
+  /** Version-prefixed, instance-scoped preference storing expanded quota card keys. */
+  const OPEN_CARDS_KEY = 'openchamber-magpie-usage:v1:open-cards';
+  let openCardsInteracted = false;
+
+  const saveOpenCards = async (): Promise<void> => {
+    try {
+      if (!host.storage) return;
+      await host.storage.set(
+        OPEN_CARDS_KEY,
+        { version: 1, keys: [...state.openCards] },
+        STORAGE_OPTIONS,
+      );
+    } catch {
+      // A preference that cannot be saved must not break the panel.
+    }
+  };
+
+  /**
+   * Reads saved expanded quota card keys once. Missing or unreadable values
+   * keep the default (first `OPEN_CARDS` cards expanded); only card keys are
+   * stored, never API keys or gateway config.
+   */
+  const loadOpenCards = async (): Promise<void> => {
+    try {
+      if (!host.storage) return;
+      const saved = await host.storage.get(OPEN_CARDS_KEY, STORAGE_OPTIONS);
+      if (disposed || openCardsInteracted) return;
+      if (typeof saved === 'object' && saved !== null && Array.isArray((saved as { keys?: unknown }).keys)) {
+        const rawKeys = (saved as { keys: unknown[] }).keys;
+        const keys = rawKeys.filter((entry): entry is string => typeof entry === 'string' && entry !== '');
+        state.openCards = new Set(keys);
+        state.openDefaulted = true;
+        if (state.quotas && !state.dragging) {
+          for (const cardNode of collapsibleCardNodes()) {
+            const key = cardNode.dataset.key ?? '';
+            applyCardOpenState(cardNode, state.openCards.has(key));
+          }
+          updateQuotaToggleAll();
+        }
+      }
+    } catch {
+      // The default stands.
+    }
+  };
 
   /**
    * Magpie desktop's `tokens` / `tokens with cache` pick, as a one-click label
@@ -665,7 +716,12 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     else renderSettingsSurface();
     if (state.usage) renderUsage();
     if (state.quotas) renderQuotas();
-    else if (state.quotasError) renderQuotaError(state.quotasError);
+    else if (state.quotasError) {
+      renderQuotaError(state.quotasError);
+      updateQuotaToggleAll();
+    } else {
+      updateQuotaToggleAll();
+    }
     if (!state.config && !state.usage) setText(subtitle, t('panel.subtitle'));
     syncHealthUi();
   };
@@ -1689,6 +1745,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     node.append(head, el('p', 'quota-err', error.message), actions);
     quotaList.append(node);
     setText(quotaStamp, '—');
+    updateQuotaToggleAll();
   };
 
   const cardFoot = (card: QuotaCard, now: number): string => {
@@ -1836,9 +1893,10 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
   };
 
   /**
-   * Updates the low-quota indicators (`data-low`, badge, and progressbar ARIA)
-   * on already-rendered quota windows after a `/config` read, without
-   * rebuilding the list or disturbing focus/open state.
+   * Updates the low-quota indicators (`data-low`, badge, and ARIA) on
+   * already-rendered quota windows, collapsed card summaries, and the quota
+   * header stamp after a `/config` read, without rebuilding the list or
+   * disturbing focus/open state.
    */
   const refreshLowQuotaIndicators = (): void => {
     if (state.dragging) return;
@@ -1880,7 +1938,39 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
           }
         }
       }
+
+      const summary = cardNode.querySelector<HTMLButtonElement>('.quo-summary');
+      const summaryFig = summary?.querySelector<HTMLElement>('.quo-fig') ?? null;
+      if (summary && summaryFig) {
+        const rawLeft = summaryFig.dataset.left;
+        const left = rawLeft === undefined || rawLeft === '' ? null : Number(rawLeft);
+        const cardLow = left !== null && Number.isFinite(left) && left <= threshold;
+        if (cardLow) {
+          summaryFig.dataset.low = 'true';
+        } else {
+          delete summaryFig.dataset.low;
+        }
+        const summaryBadge = summary.querySelector<HTMLElement>('.quo-low');
+        if (cardLow) {
+          if (summaryBadge) {
+            setText(summaryBadge, t('quota.low'));
+          } else {
+            const nextBadge = el('span', 'quo-low', t('quota.low'));
+            const chev = summary.querySelector<HTMLElement>('.quo-chev');
+            if (chev) summary.insertBefore(nextBadge, chev);
+            else summary.append(nextBadge);
+          }
+        } else if (summaryBadge) {
+          summaryBadge.remove();
+        }
+        if (cardLow && left !== null && Number.isFinite(left)) {
+          summary.setAttribute('aria-description', t('quota.lowValueText', { percent: formatPercent(left / 100) }));
+        } else {
+          summary.removeAttribute('aria-description');
+        }
+      }
     }
+    if (state.quotas) renderQuotaStamp(state.quotas);
   };
 
   /** What a collapsed card shows on its right: plan, then the tightest figure. */
@@ -2049,12 +2139,23 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     const open = state.openCards.has(key);
     const cardHeading = el('h3', 'quo-heading');
     cardHeading.id = headingId;
+    const tightest = tightestLeftPercent(card);
+    const cardLow = isLowQuota(tightest, card, state.config?.lowQuotaThresholds);
     const summary = el('button', 'quo-summary');
     summary.type = 'button';
     summary.setAttribute('aria-controls', body.id);
     summary.append(el('span', 'quo-name', cardName));
     if (card.plan) summary.append(el('span', 'quo-plan', card.plan));
-    summary.append(el('span', 'quo-fig', summaryFigure(card, balance)));
+    const summaryFig = el('span', 'quo-fig', summaryFigure(card, balance));
+    if (tightest !== null) summaryFig.dataset.left = String(tightest);
+    if (cardLow) summaryFig.dataset.low = 'true';
+    summary.append(summaryFig);
+    if (cardLow) {
+      summary.append(el('span', 'quo-low', t('quota.low')));
+      if (tightest !== null) {
+        summary.setAttribute('aria-description', t('quota.lowValueText', { percent: formatPercent(tightest / 100) }));
+      }
+    }
     const chevron = el('span', 'quo-chev');
     chevron.setAttribute('aria-hidden', 'true');
     summary.append(chevron);
@@ -2069,11 +2170,14 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     applyOpen(open);
 
     summary.addEventListener('click', () => {
+      openCardsInteracted = true;
       const next = !state.openCards.has(key);
       if (next) state.openCards.add(key);
       else state.openCards.delete(key);
       applyOpen(next);
       syncQuotaListSignature();
+      updateQuotaToggleAll();
+      void saveOpenCards();
     });
 
     head.append(handle, cardHeading);
@@ -2103,6 +2207,52 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const cardNodes = (): HTMLElement[] =>
     Array.from(quotaList.querySelectorAll<HTMLElement>('.quo-card[data-key]'));
+
+  const collapsibleCardNodes = (): HTMLElement[] =>
+    cardNodes().filter(
+      (node) => node.querySelector('.quo-summary') !== null && node.querySelector('.quo-body') !== null,
+    );
+
+  const applyCardOpenState = (cardNode: HTMLElement, next: boolean): void => {
+    const body = cardNode.querySelector<HTMLElement>('.quo-body');
+    const summary = cardNode.querySelector<HTMLButtonElement>('.quo-summary');
+    const chevron = summary?.querySelector<HTMLElement>('.quo-chev') ?? null;
+    if (!body || !summary) return;
+    cardNode.dataset.open = next ? 'true' : 'false';
+    body.hidden = !next;
+    summary.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (chevron) chevron.textContent = next ? '▾' : '▸';
+  };
+
+  const updateQuotaToggleAll = (): void => {
+    const collapsible = collapsibleCardNodes();
+    if (collapsible.length === 0) {
+      quotaToggleAll.hidden = true;
+      return;
+    }
+    const allOpen = collapsible.every((node) => state.openCards.has(node.dataset.key ?? ''));
+    quotaToggleAll.hidden = false;
+    setText(quotaToggleAll, t(allOpen ? 'quotas.collapseAll' : 'quotas.expandAll'));
+    quotaToggleAll.setAttribute('aria-expanded', allOpen ? 'true' : 'false');
+  };
+
+  quotaToggleAll.addEventListener('click', () => {
+    if (state.dragging) return;
+    const collapsible = collapsibleCardNodes();
+    if (collapsible.length === 0) return;
+    openCardsInteracted = true;
+    const allOpen = collapsible.every((node) => state.openCards.has(node.dataset.key ?? ''));
+    const nextOpen = !allOpen;
+    for (const cardNode of collapsible) {
+      const key = cardNode.dataset.key ?? '';
+      if (key === '') continue;
+      if (nextOpen) state.openCards.add(key);
+      else state.openCards.delete(key);
+      applyCardOpenState(cardNode, nextOpen);
+    }
+    updateQuotaToggleAll();
+    void saveOpenCards();
+  });
 
   const domOrder = (): string[] =>
     cardNodes()
@@ -2256,6 +2406,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   const renderQuotaStamp = (report: QuotaReport): void => {
     const cards = report.cards;
+    const lowCount = cards.filter(
+      (card) => card.error === null && isLowQuota(tightestLeftPercent(card), card, state.config?.lowQuotaThresholds),
+    ).length;
     const errors = cards.filter((card) => card.error !== null).length;
     const bits: string[] = [
       t(report.stale ? 'quotas.stamp.lastRead' : report.kept ? 'quotas.stamp.cached' : 'quotas.stamp.fresh'),
@@ -2275,6 +2428,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
     bits.push(t('quotas.stamp.cards', { count: cards.length }));
     if (report.stale && report.asOf) bits.push(relativeText(report.asOf));
+    if (lowCount > 0) bits.push(t('quotas.stamp.low', { count: lowCount }));
     if (errors > 0) bits.push(t('quotas.stamp.errors', { count: errors }));
     setText(quotaStamp, bits.join(' · '));
     updateOrderNote();
@@ -2365,6 +2519,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     }
 
     renderQuotaStamp(report);
+    updateQuotaToggleAll();
   };
 
   /* -------------------------------------------------------------------------- */
@@ -4778,6 +4933,9 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
     closeSettings(true);
     // The file now holds exactly what was submitted: a following `/config`
     // read must not snap the cards back to the previous order.
+    const orderChanged =
+      nextValues.cardOrder.length !== state.order.length ||
+      nextValues.cardOrder.some((entry, idx) => entry !== state.order[idx]);
     state.order = [...nextValues.cardOrder];
     state.orderError = null;
     updateOrderNote();
@@ -5100,6 +5258,7 @@ export const mountPanel = ({ host, root }: PanelOptions): PanelHandle => {
 
   applyStaticLabels();
   void loadTokensWithCache();
+  void loadOpenCards();
 
   let started = false;
 

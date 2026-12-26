@@ -217,7 +217,7 @@ var parseProviderIcons = (value) => {
   }
   return icons;
 };
-var DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+var DEFAULT_LOW_QUOTA_THRESHOLD = 10;
 var MIN_LOW_QUOTA_THRESHOLD = 0;
 var MAX_LOW_QUOTA_THRESHOLD = 100;
 var MAX_LOW_QUOTA_THRESHOLDS = 200;

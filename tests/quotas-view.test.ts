@@ -358,7 +358,7 @@ describe('low-quota thresholds', () => {
     expect(providerKey('')).toBe('');
   });
 
-  test('lowQuotaThresholdFor matches by provider suffix and falls back to 0.5%', () => {
+  test('lowQuotaThresholdFor matches by provider suffix and falls back to 10%', () => {
     const thresholds = { claude: 20, codex: 0, gemini: 100, 'openai-mm': 12.5 };
     expect(lowQuotaThresholdFor('r-magpie/claude', thresholds)).toBe(20);
     expect(lowQuotaThresholdFor({ provider: 'r-magpie/codex' }, thresholds)).toBe(0);
@@ -368,6 +368,7 @@ describe('low-quota thresholds', () => {
     expect(lowQuotaThresholdFor(null, thresholds)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
     expect(lowQuotaThresholdFor('', thresholds)).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
     expect(lowQuotaThresholdFor('r-magpie/claude')).toBe(DEFAULT_LOW_QUOTA_THRESHOLD);
+    expect(DEFAULT_LOW_QUOTA_THRESHOLD).toBe(10);
   });
 
   test('ignores out-of-range or inherited prototype thresholds', () => {
@@ -397,8 +398,8 @@ describe('low-quota thresholds', () => {
     expect(isLowQuota(0, 'r-magpie/codex', thresholds)).toBe(true);
     expect(isLowQuota(0.1, 'r-magpie/codex', thresholds)).toBe(false);
     expect(isLowQuota(100, 'r-magpie/gemini', thresholds)).toBe(true);
-    expect(isLowQuota(0.5, 'r-magpie/other', thresholds)).toBe(true);
-    expect(isLowQuota(0.6, 'r-magpie/other', thresholds)).toBe(false);
+    expect(isLowQuota(10, 'r-magpie/other', thresholds)).toBe(true);
+    expect(isLowQuota(10.1, 'r-magpie/other', thresholds)).toBe(false);
   });
 });
 

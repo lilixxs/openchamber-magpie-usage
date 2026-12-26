@@ -720,7 +720,7 @@ describe('validateConfigSettingsValues', () => {
 
 describe('parseLowQuotaThresholds', () => {
   test('keeps valid 0..100 percentages and silently drops invalid entries', () => {
-    expect(DEFAULT_LOW_QUOTA_THRESHOLD).toBe(0.5);
+    expect(DEFAULT_LOW_QUOTA_THRESHOLD).toBe(10);
     const parsed = parseLowQuotaThresholds({
       claude: 15,
       codex: 0,

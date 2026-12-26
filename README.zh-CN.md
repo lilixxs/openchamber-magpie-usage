@@ -107,7 +107,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 - **窗口布局**：按上游 `pool` 分组，单 `pool` 一行两列（卡片宽度 `< 260px` 自动切换单列）；同 `pool` 内尾缀为 `(High)` / `(Low)` / `(Medium)` 的分层模型自动折叠（无时长窗口时保留用量最高的一层）。
 - **窗口格内容**：
   - 窗口名与 `N% left`
-  - 4px 剩余进度条（轨道带 `role="progressbar"` 及 `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` 与低配额 `aria-valuetext`；剩余额度小于等于该供应商的 `lowQuotaThresholds` 阈值时——默认 `0.5%`——除使用 warning 色外还会渲染可见文本徽章 `.q-win-low`）
+  - 4px 剩余进度条（轨道带 `role="progressbar"` 及 `aria-valuemin`/`aria-valuemax`/`aria-label`/`aria-valuenow` 与低配额 `aria-valuetext`；剩余额度小于等于该供应商的 `lowQuotaThresholds` 阈值时——默认 `10%`——除使用 warning 色外还会渲染可见文本徽章 `.q-win-low`）
   - `剩余 / 上限 单位`（由 `limit − amount` 算出，无法计算时直接显示上游 `display`）
   - `resets …`、`runs out …` 与 `pool …`
 
@@ -207,7 +207,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
   - `apiKey` 默认掩码输入，支持显示/隐藏与清除，不配置时留空。
   - `apiKeyEnv` 用于指定存放网关密钥的环境变量名；优先读取，当环境变量未设置或为空时自动回退使用 `apiKey`。
   - **密钥来源与连接测试**：展示当前生效的密钥来源状态栏（环境变量、配置文件或未配置）、**测试连接**按钮与可访问的结果反馈卡片（`role="status"`、`aria-live="polite"`）；测试时通过 `POST /config/test` 使用已保存或未保存的草稿凭据探测网关，绝不回传或泄露密钥原文。
-  - `lowQuotaThresholds` 支持按供应商配置低额度警告百分比（`0–100`，未配置时默认 `0.5%`）。
+  - `lowQuotaThresholds` 支持按供应商配置低额度警告百分比（`0–100`，未配置时默认 `10%`）。
   - `cardOrder` 支持通过上移、下移、移除、填入当前配额卡及清空顺序图标按钮维护。
 - **配置代码**：直接编辑完整 `config.jsonc` 文本，支持通过复制与粘贴导入或导出配置。
   - 编辑器上方提供 **帮助** 链接（跳转 GitHub 文档）与 **校验** 按钮。
@@ -296,7 +296,7 @@ OpenChamber 右侧栏扩展，用于查看 [Magpie](https://usemagpie.ai) 的用
 | `cardOrder` | 否 | 字符串数组，最多 `500` 项、每项 `1–200` 字符；宽松解析，异常项静默丢弃。 |
 | `language` | 否 | `auto`（默认）、`en` 或 `zh-CN`（区分大小写）；非法或非运行时语言回退 `auto` 并提示，不影响端点与密钥。 |
 | `providerIcons` | 否 | `provider` 末段名到打包图标名的映射，最多 `200` 项（键值各限 `80` 字符）；异常项与未知图标静默忽略，不影响配置有效状态。新建模板默认 `{ "~keys": "magpie" }`。 |
-| `lowQuotaThresholds` | 否 | `provider` 末段名到低额度警告阈值（剩余百分比 `0–100`，支持小数）的映射，最多 `200` 项（键限 `80` 字符）；未配置的供应商默认使用 `0.5%`。宽松读取时异常项静默忽略，严格校验时拒绝。新建模板默认 `{}`。 |
+| `lowQuotaThresholds` | 否 | `provider` 末段名到低额度警告阈值（剩余百分比 `0–100`，支持小数）的映射，最多 `200` 项（键限 `80` 字符）；未配置的供应商默认使用 `10%`。宽松读取时异常项静默忽略，严格校验时拒绝。新建模板默认 `{}`。 |
 
 ### 运行行为与首次打开
 
