@@ -3181,9 +3181,9 @@ describe('settings modal form', () => {
       expect(button.title).toBeTruthy();
       expect(button.getAttribute('aria-label')).toBe(button.title);
     }
-    expect(buttons[0]?.getAttribute('aria-label')).toBe('Up');
-    expect(buttons[1]?.getAttribute('aria-label')).toBe('Down');
-    expect(buttons[2]?.getAttribute('aria-label')).toBe('Remove');
+    expect(buttons[0]?.getAttribute('aria-label')).toBe('Move DeepSeek up');
+    expect(buttons[1]?.getAttribute('aria-label')).toBe('Move DeepSeek down');
+    expect(buttons[2]?.getAttribute('aria-label')).toBe('Remove DeepSeek');
     // The first row cannot move up.
     expect(buttons[0]?.disabled).toBe(true);
     expect(buttons[1]?.disabled).toBe(false);
@@ -4863,5 +4863,267 @@ describe('snapshot endpoint and fallback', () => {
       ['POST', '/config/save', undefined],
       ['GET', '/v1/magpie/snapshot', { period: 'today', refresh: '1' }],
     ]);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings row labels, validation bindings, and error live regions           */
+/* -------------------------------------------------------------------------- */
+
+describe('settings row labels, validation bindings, and error live regions', () => {
+  test('cardOrder, providerIcons, and lowQuotaThresholds row buttons expose contextual localized labels', async () => {
+    const cfg = configReport({
+      providerIcons: { openrouter: 'kimi' },
+      lowQuotaThresholds: { claude: 20 },
+      cardOrder: [DEEPSEEK_KEY, OPENROUTER_KEY],
+    });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(cfg);
+      if (request.path === '/config/raw') return json(rawReport(cfg));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    // Order row buttons name their card and keep compact icon-only presentation.
+    const orderRows = [...root.querySelectorAll('.order-item')] as HTMLElement[];
+    expect(orderRows.length).toBe(2);
+    expect(orderRows[0]?.querySelector('[data-order-action="up"]')?.getAttribute('aria-label')).toBe(
+      'Move DeepSeek up',
+    );
+    expect(orderRows[0]?.querySelector('[data-order-action="down"]')?.getAttribute('aria-label')).toBe(
+      'Move DeepSeek down',
+    );
+    expect(
+      orderRows[0]?.querySelector('[data-order-action="remove"]')?.getAttribute('aria-label'),
+    ).toBe('Remove DeepSeek');
+    expect(orderRows[1]?.querySelector('[data-order-action="up"]')?.getAttribute('aria-label')).toBe(
+      'Move OpenRouter up',
+    );
+
+    // Provider icon mapping delete button names the provider, or the 1-based row number when blank.
+    const mappingDeleteBtns = () =>
+      [...root.querySelectorAll<HTMLButtonElement>('.mapping-row .delete-row')];
+    expect(mappingDeleteBtns()[0]?.getAttribute('aria-label')).toBe('Delete mapping for openrouter');
+
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    await tick();
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    await tick();
+    expect(mappingDeleteBtns().map((btn) => btn.getAttribute('aria-label'))).toEqual([
+      'Delete mapping for openrouter',
+      'Delete mapping row 2',
+      'Delete mapping row 3',
+    ]);
+
+    // Typing a provider updates that row's delete label immediately.
+    const secondMappingProvider = root.querySelectorAll<HTMLInputElement>(
+      '.mapping-row .mapping-provider input',
+    )[1] as HTMLInputElement;
+    setAndFire(secondMappingProvider, 'openai');
+    await tick();
+    expect(mappingDeleteBtns()[1]?.getAttribute('aria-label')).toBe('Delete mapping for openai');
+
+    // Deleting row 1 re-indexes remaining blank rows.
+    mappingDeleteBtns()[0]?.click();
+    await tick();
+    expect(mappingDeleteBtns().map((btn) => btn.getAttribute('aria-label'))).toEqual([
+      'Delete mapping for openai',
+      'Delete mapping row 2',
+    ]);
+
+    // Low-quota threshold delete buttons follow the same contextual pattern.
+    const thresholdDeleteBtns = () =>
+      [...root.querySelectorAll<HTMLButtonElement>('.threshold-row .delete-row')];
+    expect(thresholdDeleteBtns()[0]?.getAttribute('aria-label')).toBe('Delete threshold for claude');
+    (buttonWith('Add threshold') as HTMLButtonElement).click();
+    await tick();
+    expect(thresholdDeleteBtns()[1]?.getAttribute('aria-label')).toBe('Delete threshold row 2');
+
+    // Switching host locale to zh-CN updates all contextual row labels.
+    host.emitReady({ locale: 'zh-CN' });
+    await drain();
+    expect(
+      root.querySelector('.order-item [data-order-action="up"]')?.getAttribute('aria-label'),
+    ).toBe('上移 DeepSeek');
+    expect(
+      root.querySelector('.order-item [data-order-action="down"]')?.getAttribute('aria-label'),
+    ).toBe('下移 DeepSeek');
+    expect(
+      root.querySelector('.order-item [data-order-action="remove"]')?.getAttribute('aria-label'),
+    ).toBe('移除 DeepSeek');
+    expect(mappingDeleteBtns().map((btn) => btn.getAttribute('aria-label'))).toEqual([
+      '删除 openai 映射',
+      '删除第 2 行映射',
+    ]);
+    expect(thresholdDeleteBtns().map((btn) => btn.getAttribute('aria-label'))).toEqual([
+      '删除 claude 阈值',
+      '删除第 2 行阈值',
+    ]);
+  });
+
+  test('providerIcons, lowQuotaThresholds, and cardOrder validation errors link aria-invalid and aria-describedby and clear on reset', async () => {
+    const cfg = configReport({
+      providerIcons: { openrouter: 'kimi' },
+      lowQuotaThresholds: { claude: 20 },
+    });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(cfg);
+      if (request.path === '/config/raw') return json(rawReport(cfg));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const providerErr = root.querySelector('#settings-provider-icons-error') as HTMLElement;
+    const thresholdErr = root.querySelector('#settings-low-quota-thresholds-error') as HTMLElement;
+    const orderErr = root.querySelector('#settings-card-order-error') as HTMLElement;
+    expect(providerErr).not.toBeNull();
+    expect(thresholdErr).not.toBeNull();
+    expect(orderErr).not.toBeNull();
+
+    // Duplicate providerIcons entry flags the duplicate provider input and focuses it.
+    (buttonWith('Add mapping') as HTMLButtonElement).click();
+    await tick();
+    const mappingRows = [...root.querySelectorAll('.mapping-row')];
+    const dupProvider = mappingRows[1]?.querySelector('.mapping-provider input') as HTMLInputElement;
+    const dupIcon = mappingRows[1]?.querySelector('.mapping-icon input') as HTMLInputElement;
+    setAndFire(dupProvider, 'openrouter');
+    setAndFire(dupIcon, 'deepseek');
+
+    // Invalid lowQuotaThresholds value flags the threshold input.
+    const thresholdInput = root.querySelector(
+      '.threshold-row .mapping-threshold input',
+    ) as HTMLInputElement;
+    setAndFire(thresholdInput, '150');
+
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+
+    expect(providerErr.hidden).toBe(false);
+    expect(dupProvider.getAttribute('aria-invalid')).toBe('true');
+    expect(dupProvider.getAttribute('aria-describedby')).toBe('settings-provider-icons-error');
+    expect(same(dom.document.activeElement, dupProvider)).toBe(true);
+
+    expect(thresholdErr.hidden).toBe(false);
+    expect(thresholdInput.getAttribute('aria-invalid')).toBe('true');
+    expect(thresholdInput.getAttribute('aria-describedby')).toBe(
+      'settings-low-quota-thresholds-error',
+    );
+
+    const status = root.querySelector('.action-status') as HTMLElement;
+    expect(status.getAttribute('role')).toBe('alert');
+    expect(status.getAttribute('aria-live')).toBe('assertive');
+
+    // Fix both errors and switch to Config code tab: clearFormErrors removes aria-invalid and aria-describedby.
+    setAndFire(dupProvider, 'openai');
+    setAndFire(thresholdInput, '25');
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await tick();
+
+    expect(providerErr.hidden).toBe(true);
+    expect(thresholdErr.hidden).toBe(true);
+    expect(dupProvider.hasAttribute('aria-invalid')).toBe(false);
+    expect(dupProvider.hasAttribute('aria-describedby')).toBe(false);
+    expect(thresholdInput.hasAttribute('aria-invalid')).toBe(false);
+    expect(thresholdInput.hasAttribute('aria-describedby')).toBe(false);
+
+    expect(orderErr.hidden).toBe(true);
+  });
+
+  test('cardOrder validation error links populateOrderButton to #settings-card-order-error and clears on reset', async () => {
+    const badOrderConfig = configReport({ cardOrder: [''] });
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(badOrderConfig);
+      if (request.path === '/config/raw') return json(rawReport(badOrderConfig));
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    const orderErr = root.querySelector('#settings-card-order-error') as HTMLElement;
+    const fillBtn = buttonWith('Fill from current cards') as HTMLButtonElement;
+    (buttonWith('Save') as HTMLButtonElement).click();
+    await tick();
+
+    expect(orderErr.hidden).toBe(false);
+    expect(fillBtn.getAttribute('aria-invalid')).toBe('true');
+    expect(fillBtn.getAttribute('aria-describedby')).toBe('settings-card-order-error');
+    expect(same(dom.document.activeElement, fillBtn)).toBe(true);
+
+    // Clearing order and switching to Config code clears the cardOrder error attributes.
+    (buttonWith('Clear all') as HTMLButtonElement).click();
+    await tick();
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await tick();
+    expect(orderErr.hidden).toBe(true);
+    expect(fillBtn.hasAttribute('aria-invalid')).toBe(false);
+    expect(fillBtn.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  test('banner, actionStatus, settingsNotices, and quotaOrderNote expose alert live regions on error', async () => {
+    let failUsage = true;
+    let failRaw = true;
+    const host = makeHost((request) => {
+      if (request.path === '/v1/magpie/usage' && failUsage) {
+        return json({ error: { kind: 'upstream-network', message: 'gateway unreachable' } }, 502);
+      }
+      if (request.path === '/config/raw' && failRaw) {
+        return json({ error: { kind: 'internal', message: 'disk read failed' } }, 500);
+      }
+      if (request.path === '/config/order') {
+        return json({ error: { kind: 'internal', message: 'config is read-only' } }, 500);
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+
+    // Error banner switches to role="alert" / aria-live="assertive".
+    const bannerEl = banner();
+    expect(bannerEl.hidden).toBe(false);
+    expect(bannerEl.getAttribute('role')).toBe('alert');
+    expect(bannerEl.getAttribute('aria-live')).toBe('assertive');
+
+    // Recovering usage clears the banner and restores role="status" / aria-live="polite".
+    failUsage = false;
+    (root.querySelector('.refresh-slot button') as HTMLButtonElement).click();
+    await drain();
+    expect(bannerEl.hidden).toBe(true);
+    expect(bannerEl.getAttribute('role')).toBe('status');
+    expect(bannerEl.getAttribute('aria-live')).toBe('polite');
+
+    // Failed quota card reorder exposes role="alert" + accessible aria-label without hover and announces in quotaLive.
+    pressKey(0, 'ArrowDown');
+    await tick();
+    const orderNote = root.querySelector('.stamp-error') as HTMLElement;
+    expect(orderNote.hidden).toBe(false);
+    expect(orderNote.getAttribute('role')).toBe('alert');
+    expect(orderNote.getAttribute('aria-live')).toBe('assertive');
+    expect(orderNote.getAttribute('aria-label')).toBe('Order not saved: config is read-only');
+    expect(text(root.querySelector('.quota-live'))).toBe('Order not saved: config is read-only');
+
+    // Settings notices container has live-region attributes and error notices use role="alert".
+    await openSettings();
+    const notices = root.querySelector('.settings-notices') as HTMLElement;
+    expect(notices.getAttribute('role')).toBe('status');
+    expect(notices.getAttribute('aria-live')).toBe('polite');
+    const errorNotice = notices.querySelector('.settings-notice[data-tone="error"]') as HTMLElement;
+    expect(errorNotice).not.toBeNull();
+    expect(errorNotice.getAttribute('role')).toBe('alert');
+
+    // Action status defaults to role="status" when neutral/empty.
+    const status = root.querySelector('.action-status') as HTMLElement;
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+
+    // Recover /config/raw and verify error notice disappears cleanly.
+    failRaw = false;
+    (buttonWith('Check again') as HTMLButtonElement).click();
+    await drain();
+    expect(notices.querySelector('.settings-notice[data-tone="error"]')).toBeNull();
   });
 });
