@@ -826,11 +826,115 @@ describe('parse: lexical layer', () => {
     expect(agentConstants.get('gateway.ScienceID')).toBe('claude-science');
     expect(agentConstants.get('internalSecret')).toBeUndefined();
   });
+
+  test('parseStringConstants ignores function-local consts and concatenated RHS expressions', () => {
+    const source = [
+      'package agent',
+      'const TopLevel = "top-level"',
+      'const TopConcat = "$HOME/" + TopLevel',
+      'const (',
+      '\tBlockValid = "block-valid"',
+      '\tBlockConcat = "prefix-" + TopLevel',
+      '\tBlockCall = helper("x")',
+      '\tBlockAfter = "after-call"',
+      ')',
+      'func tuanjieCoworkAt(dir string) *Agent {',
+      '\tconst id = "tuanjie-cowork"',
+      '\tconst (',
+      '\t\tlocalIcon = "tuanjie-cowork-color"',
+      '\t\tlocalConcat = "$HOME/" + id',
+      '\t)',
+      '\treturn &Agent{ID: id, Icon: localIcon}',
+      '}',
+    ].join('\n');
+
+    const constants = parseStringConstants([source]);
+    expect(constants.get('TopLevel')).toBe('top-level');
+    expect(constants.get('BlockValid')).toBe('block-valid');
+    expect(constants.get('BlockAfter')).toBe('after-call');
+    expect(constants.get('TopConcat')).toBeUndefined();
+    expect(constants.get('BlockConcat')).toBeUndefined();
+    expect(constants.get('BlockCall')).toBeUndefined();
+    expect(constants.get('id')).toBeUndefined();
+    expect(constants.get('localIcon')).toBeUndefined();
+    expect(constants.get('localConcat')).toBeUndefined();
+  });
 });
 
 /* ---------------------------------------------------- synthetic upstream: pure */
 
 describe('synthetic upstream: shapes and merge rule', () => {
+  test('parseAgentIcons resolves same-function local consts without leaking across functions, files, or blocks', () => {
+    const agentsSource = [
+      'package agent',
+      'const pkgIcon = "pkg-default"',
+      'func genericFromParam(id string) *Agent {',
+      '\treturn &Agent{ID: id, Icon: id}',
+      '}',
+    ].join('\n');
+
+    const tuanjieSource = [
+      'package agent',
+      'func tuanjieCoworkAt(dir string) *Agent {',
+      '\tconst id = "tuanjie-cowork"',
+      '\treturn &Agent{',
+      '\t\tID: id,',
+      '\t\tIcon: "tuanjie-cowork-color",',
+      '\t}',
+      '}',
+      'func shadowedAndBlocks(id string) []*Agent {',
+      '\tbeforeDecl := &Agent{ID: id, Icon: "should-skip-before-decl"}',
+      '\tif cond {',
+      '\t\tconst id = "sibling-block"',
+      '\t}',
+      '\tafterSibling := &Agent{ID: id, Icon: "should-skip-after-sibling"}',
+      '\tconst pkgIcon = "local-override"',
+      '\tconst concatLocal = "$HOME/" + pkgIcon',
+      '\tconcatAgent := &Agent{ID: concatLocal, Icon: "should-skip-concat"}',
+      '\tconst scopedID = "scoped-agent"',
+      '\tclosure := func(scopedID string) *Agent {',
+      '\t\treturn &Agent{ID: scopedID, Icon: "should-skip-closure-param"}',
+      '\t}',
+      '\t_ = beforeDecl; _ = afterSibling; _ = concatAgent; _ = closure',
+      '\treturn []*Agent{{ID: scopedID, Icon: pkgIcon}}',
+      '}',
+    ].join('\n');
+
+    const agentConstants = parseStringConstants([agentsSource, tuanjieSource]);
+    expect(agentConstants.get('id')).toBeUndefined();
+    expect(agentConstants.get('pkgIcon')).toBe('pkg-default');
+
+    expect(parseAgentIcons(agentsSource, agentConstants)).toEqual([]);
+    expect(parseAgentIcons(tuanjieSource, agentConstants)).toEqual([
+      { id: 'tuanjie-cowork', icon: 'tuanjie-cowork-color' },
+      { id: 'scoped-agent', icon: 'local-override' },
+    ]);
+  });
+
+  test('parseAgentIcons rejects concatenated field expressions while keeping static literals', () => {
+    const hermesSource = [
+      'package agent',
+      'func hermesProfile(name string) *Agent {',
+      '\treturn &Agent{',
+      '\t\tID: "hermes#" + name,',
+      '\t\tIcon: "hermes",',
+      '\t}',
+      '}',
+      'func hermesDefault() *Agent {',
+      '\treturn &Agent{',
+      '\t\tID: "hermes",',
+      '\t\tIcon: "hermes",',
+      '\t}',
+      '}',
+      'func dynamicIcon(suffix string) *Agent {',
+      '\treturn &Agent{ID: "dyn", Icon: "hermes-" + suffix}',
+      '}',
+    ].join('\n');
+
+    expect(parseAgentIcons(hermesSource)).toEqual([
+      { id: 'hermes', icon: 'hermes' },
+    ]);
+  });
   test('helper-struct agents resolve alma, claude-science, and vscode builds while ignoring dynamic wrappers', () => {
     const gatewayScience = [
       'package gateway',
