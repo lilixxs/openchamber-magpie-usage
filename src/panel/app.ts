@@ -572,6 +572,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
             const key = cardNode.dataset.key ?? '';
             applyCardOpenState(cardNode, state.openCards.has(key));
           }
+          syncQuotaListSignature();
           updateQuotaToggleAll();
         }
       }
@@ -695,6 +696,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     return formatRelative(iso, now, labels);
   };
 
+  const quotaChevronGlyph = (open: boolean): string => (open ? '▾' : activeDir === 'rtl' ? '◂' : '▸');
+
   /** Rewrites every mounted label; called when the language resolves or changes. */
   const applyStaticLabels = (): void => {
     document.documentElement.lang = activeLocale;
@@ -726,8 +729,16 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (state.config || state.configLoadError !== null) renderConfig();
     else renderSettingsSurface();
     if (state.usage) renderUsage();
-    if (state.quotas) renderQuotas();
-    else if (state.quotasError) {
+    if (state.quotas) {
+      if (state.dragging) {
+        for (const cardNode of collapsibleCardNodes()) {
+          const chevron = cardNode.querySelector<HTMLElement>('.quo-summary .quo-chev');
+          if (chevron) chevron.textContent = quotaChevronGlyph(state.openCards.has(cardNode.dataset.key ?? ''));
+        }
+      } else {
+        renderQuotas();
+      }
+    } else if (state.quotasError) {
       renderQuotaError(state.quotasError);
       updateQuotaToggleAll();
     } else {
@@ -2404,7 +2415,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       node.dataset.open = next ? 'true' : 'false';
       body.hidden = !next;
       summary.setAttribute('aria-expanded', next ? 'true' : 'false');
-      chevron.textContent = next ? '▾' : activeDir === 'rtl' ? '◂' : '▸';
+      chevron.textContent = quotaChevronGlyph(next);
     };
     applyOpen(open);
 
@@ -2460,7 +2471,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     cardNode.dataset.open = next ? 'true' : 'false';
     body.hidden = !next;
     summary.setAttribute('aria-expanded', next ? 'true' : 'false');
-    if (chevron) chevron.textContent = next ? '▾' : '▸';
+    if (chevron) chevron.textContent = quotaChevronGlyph(next);
   };
 
   const updateQuotaToggleAll = (): void => {
@@ -2489,6 +2500,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       else state.openCards.delete(key);
       applyCardOpenState(cardNode, nextOpen);
     }
+    syncQuotaListSignature();
     updateQuotaToggleAll();
     void saveOpenCards();
   });
