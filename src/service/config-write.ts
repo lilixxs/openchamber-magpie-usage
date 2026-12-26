@@ -12,6 +12,8 @@ import {
   setCardOrderText,
   setConfigValuesText,
   splitLeadingBom,
+  type ConfigDocumentInspection,
+  type ConfigRecoveryResult,
 } from '../shared/config-document.ts';
 import type { ConfigRecovery, ConfigSettingsValues } from '../shared/magpie.ts';
 import { modeOf, readConfigFile } from './config.ts';
@@ -19,6 +21,7 @@ import {
   recoveryReport,
   renderConfigTemplate,
   renderRebuiltConfig,
+  type TemplateValues,
 } from './config-template.ts';
 
 export type ConfigWriteErrorCode = 'conflict' | 'unreadable' | 'not-regular' | 'write-failed';
@@ -165,75 +168,6 @@ export type OrderSave = {
   recovery: ConfigRecovery | null;
 };
 
-const saveOnce = async (
-  path: string,
-  order: string[],
-  hooks?: ConfigWriteHooks,
-): Promise<OrderSave> => {
-  let existing = assertReadable(await readConfigFile(path));
-
-  if (existing.kind === 'missing') {
-    try {
-      await writeAtomic(path, renderConfigTemplate(order), 0o600, { exclusive: true });
-      return { order, recovery: null };
-    } catch (error) {
-      if (!(error instanceof ConfigWriteError) || error.code !== 'conflict') throw error;
-      // The file appeared after the pre-check: merge into it instead of
-      // overwriting whatever the user or another panel just created.
-      existing = assertReadable(await readConfigFile(path));
-      if (existing.kind === 'missing') throw error;
-    }
-  }
-
-  const inspection = inspectConfigDocument(existing.text);
-  const mode = await modeOf(path);
-
-  if (inspection.state === 'ok') {
-    const next = setCardOrderText(existing.text, order, inspection);
-    if (next === null) {
-      throw new ConfigWriteError('write-failed', 'The config file could not be edited.');
-    }
-    await hooks?.beforePublish?.(path);
-    await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
-    return { order, recovery: null };
-  }
-
-  // Only a syntax error, duplicate key, or non-object root rebuilds the file.
-  // Field-value problems stay in place and only `cardOrder` is edited above.
-  const at = new Date().toISOString();
-  const { body, bom } = splitLeadingBom(existing.text);
-  const recovered = recoverConfigValues(body);
-  const template = renderRebuiltConfig(body, order, recovered.values, at);
-  const rebuilt = bom ? `\uFEFF${template}` : template;
-  await hooks?.beforePublish?.(path);
-  await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
-  return { order, recovery: recoveryReport(at, recovered) };
-};
-
-// One chain for every write in this process, so two panels cannot interleave a
-// read-modify-write of the same file. A failed write does not block the queue.
-let queue: Promise<unknown> = Promise.resolve();
-
-const serialized = <T>(work: () => Promise<T>): Promise<T> => {
-  const next = queue.then(work, work);
-  queue = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
-};
-
-/** Creates the file when missing; an existing file is left untouched. */
-export const createConfigFile = (path: string, order: string[]): Promise<CreateResult> =>
-  serialized(() => createOnce(path, order));
-
-/** Merges `cardOrder`, or rebuilds a structurally damaged file. */
-export const saveCardOrder = (
-  path: string,
-  order: string[],
-  hooks?: ConfigWriteHooks,
-): Promise<OrderSave> => serialized(() => saveOnce(path, order, hooks));
-
 export type SettingsSaveOptions = {
   /**
    * The exact text the caller last read. `string`: the file must still hold it;
@@ -293,17 +227,30 @@ const resolveSaveBaseline = (
 const requiresMissing = (options: SettingsSaveOptions | undefined): boolean =>
   options?.expectedText === null || options?.expectedRevision === null;
 
-const saveFormOnce = async (
+type ValidConfigDocument = Extract<ConfigDocumentInspection, { state: 'ok' }>;
+
+type DocumentSaveStrategy = {
+  /** Template written when the config file does not exist yet. */
+  renderMissing: () => string;
+  /** In-place editor for a structurally valid JSONC document. */
+  editValid: (text: string, inspection: ValidConfigDocument) => string | null;
+  /** `cardOrder` to write when rebuilding a structurally damaged file. */
+  rebuildOrder: string[];
+  /** Values to write when rebuilding a structurally damaged file. */
+  rebuildValues: (recovered: ConfigRecoveryResult) => TemplateValues;
+};
+
+const saveDocumentOnce = async (
   path: string,
-  values: ConfigSettingsValues,
+  strategy: DocumentSaveStrategy,
   options?: SettingsSaveOptions,
-): Promise<SettingsSave> => {
+): Promise<ConfigRecovery | null> => {
   let existing = resolveSaveBaseline(assertReadable(await readConfigFile(path)), options);
 
   if (existing.kind === 'missing') {
     try {
-      await writeAtomic(path, renderConfigTemplate(values.cardOrder, values), 0o600, { exclusive: true });
-      return { recovery: null };
+      await writeAtomic(path, strategy.renderMissing(), 0o600, { exclusive: true });
+      return null;
     } catch (error) {
       if (!(error instanceof ConfigWriteError) || error.code !== 'conflict') throw error;
       // The caller required the file to stay absent: a rival file is a 409 and
@@ -320,26 +267,90 @@ const saveFormOnce = async (
   const mode = await modeOf(path);
 
   if (inspection.state === 'ok') {
-    const next = setConfigValuesText(existing.text, values, inspection);
+    const next = strategy.editValid(existing.text, inspection);
     if (next === null) {
       throw new ConfigWriteError('write-failed', 'The config file could not be edited.');
     }
     await options?.hooks?.beforePublish?.(path);
     await writeAtomic(path, next, mode, { exclusive: false, expectedText: existing.text });
-    return { recovery: null };
+    return null;
   }
 
-  // A structural problem rebuilds the file from the template, then keeps the
-  // old text as comments. Field-value problems on a valid document stay in
-  // place and are rewritten through `setConfigValuesText` above.
+  // Only a syntax error, duplicate key, or non-object root rebuilds the file.
+  // Field-value problems on a valid document stay in place and are edited above.
   const at = new Date().toISOString();
   const { body, bom } = splitLeadingBom(existing.text);
   const recovered = recoverConfigValues(body);
-  const template = renderRebuiltConfig(body, values.cardOrder, values, at);
+  const template = renderRebuiltConfig(
+    body,
+    strategy.rebuildOrder,
+    strategy.rebuildValues(recovered),
+    at,
+  );
   const rebuilt = bom ? `\uFEFF${template}` : template;
   await options?.hooks?.beforePublish?.(path);
   await writeAtomic(path, rebuilt, mode, { exclusive: false, expectedText: existing.text });
-  return { recovery: recoveryReport(at, recovered) };
+  return recoveryReport(at, recovered);
+};
+
+const saveOnce = async (
+  path: string,
+  order: string[],
+  hooks?: ConfigWriteHooks,
+): Promise<OrderSave> => {
+  const recovery = await saveDocumentOnce(
+    path,
+    {
+      renderMissing: () => renderConfigTemplate(order),
+      editValid: (text, inspection) => setCardOrderText(text, order, inspection),
+      rebuildOrder: order,
+      rebuildValues: (recovered) => recovered.values,
+    },
+    hooks ? { hooks } : undefined,
+  );
+  return { order, recovery };
+};
+
+// One chain for every write in this process, so two panels cannot interleave a
+// read-modify-write of the same file. A failed write does not block the queue.
+let queue: Promise<unknown> = Promise.resolve();
+
+const serialized = <T>(work: () => Promise<T>): Promise<T> => {
+  const next = queue.then(work, work);
+  queue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+};
+
+/** Creates the file when missing; an existing file is left untouched. */
+export const createConfigFile = (path: string, order: string[]): Promise<CreateResult> =>
+  serialized(() => createOnce(path, order));
+
+/** Merges `cardOrder`, or rebuilds a structurally damaged file. */
+export const saveCardOrder = (
+  path: string,
+  order: string[],
+  hooks?: ConfigWriteHooks,
+): Promise<OrderSave> => serialized(() => saveOnce(path, order, hooks));
+
+const saveFormOnce = async (
+  path: string,
+  values: ConfigSettingsValues,
+  options?: SettingsSaveOptions,
+): Promise<SettingsSave> => {
+  const recovery = await saveDocumentOnce(
+    path,
+    {
+      renderMissing: () => renderConfigTemplate(values.cardOrder, values),
+      editValid: (text, inspection) => setConfigValuesText(text, values, inspection),
+      rebuildOrder: values.cardOrder,
+      rebuildValues: () => values,
+    },
+    options,
+  );
+  return { recovery };
 };
 
 const saveRawOnce = async (

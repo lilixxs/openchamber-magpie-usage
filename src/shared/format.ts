@@ -93,17 +93,6 @@ export const quotaLeftPercent = (window: QuotaWindow): number | null => {
   return used === null ? null : 100 - used;
 };
 
-/** The `amount / limit unit` line, or the gateway's own `display` string. */
-export const quotaAmountLine = (window: QuotaWindow): string | null => {
-  if (window.display) return window.display;
-  const unit = window.unit ? ` ${window.unit}` : '';
-  if (!invalid(window.amount) && !invalid(window.limit)) {
-    return `${formatAmount(window.amount)} / ${formatAmount(window.limit)}${unit}`;
-  }
-  if (!invalid(window.remaining)) return `${formatAmount(window.remaining)}${unit} left`;
-  return null;
-};
-
 const WHEN_FORMATTER_CACHE_LIMIT = 32;
 const whenFormatters = new Map<string, Intl.DateTimeFormat>();
 
