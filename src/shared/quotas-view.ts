@@ -268,7 +268,7 @@ export type LowQuotaTarget = string | { provider: string | null } | null;
 /**
  * The low-quota warning threshold (remaining percent, 0–100) for a provider.
  * Uses the same last-segment key resolution and own-property lookup safety as
- * `logoFor`; falls back to `DEFAULT_LOW_QUOTA_THRESHOLD` (0.5%) when unlisted
+ * `logoFor`; falls back to `DEFAULT_LOW_QUOTA_THRESHOLD` (10%) when unlisted
  * or when an override entry is unusable.
  */
 export const lowQuotaThresholdFor = (
