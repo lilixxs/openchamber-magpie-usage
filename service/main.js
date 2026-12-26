@@ -44,27 +44,35 @@ var isLoopbackHostname = (hostname) => hostname === "localhost" || hostname === 
 var normaliseBaseUrl = (raw) => {
   const text = raw.trim();
   if (text === "")
-    return { ok: false, message: "baseUrl is empty." };
+    return { ok: false, code: "config.baseUrl.empty", message: "baseUrl is empty." };
   let url;
   try {
     url = new URL(text);
   } catch {
-    return { ok: false, message: "baseUrl is not an absolute URL." };
+    return { ok: false, code: "config.baseUrl.notAbsolute", message: "baseUrl is not an absolute URL." };
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return { ok: false, message: "baseUrl must use http or https." };
+    return { ok: false, code: "config.baseUrl.invalidProtocol", message: "baseUrl must use http or https." };
   }
   if (url.username !== "" || url.password !== "") {
-    return { ok: false, message: "baseUrl must not carry credentials; put the key in apiKey." };
+    return {
+      ok: false,
+      code: "config.baseUrl.hasCredentials",
+      message: "baseUrl must not carry credentials; put the key in apiKey."
+    };
   }
   if (url.search !== "" || url.hash !== "") {
-    return { ok: false, message: "baseUrl must not carry a query or a fragment." };
+    return {
+      ok: false,
+      code: "config.baseUrl.hasQueryOrFragment",
+      message: "baseUrl must not carry a query or a fragment."
+    };
   }
   if (url.hostname === "")
-    return { ok: false, message: "baseUrl has no host." };
+    return { ok: false, code: "config.baseUrl.noHost", message: "baseUrl has no host." };
   const loopback = isLoopbackHostname(url.hostname);
   if (url.protocol === "http:" && !loopback) {
-    return { ok: false, message: "A non-loopback baseUrl must use https." };
+    return { ok: false, code: "config.baseUrl.httpsRequired", message: "A non-loopback baseUrl must use https." };
   }
   const path = url.pathname.replace(/\/+$/, "");
   return { ok: true, baseUrl: `${url.origin}${path}`, host: url.host, loopback };
@@ -74,15 +82,27 @@ var isControlOrSpace = /[\s\u0000-\u001f\u007f]/;
 var parseApiKeyValue = (raw) => {
   if (raw === undefined || raw === null)
     return { ok: true, value: null };
-  if (typeof raw !== "string")
-    return { ok: false, message: "apiKey must be a string." };
+  if (typeof raw !== "string") {
+    return { ok: false, code: "config.apiKey.notString", message: "apiKey must be a string." };
+  }
   const key = raw.trim();
-  if (key === "")
-    return { ok: false, message: "apiKey is empty; remove the field instead." };
-  if (key.length > 4096)
-    return { ok: false, message: "apiKey is longer than 4096 characters." };
+  if (key === "") {
+    return { ok: false, code: "config.apiKey.empty", message: "apiKey is empty; remove the field instead." };
+  }
+  if (key.length > 4096) {
+    return {
+      ok: false,
+      code: "config.apiKey.tooLong",
+      params: { max: 4096 },
+      message: "apiKey is longer than 4096 characters."
+    };
+  }
   if (isControlOrSpace.test(key)) {
-    return { ok: false, message: "apiKey must not contain whitespace or control characters." };
+    return {
+      ok: false,
+      code: "config.apiKey.invalidChars",
+      message: "apiKey must not contain whitespace or control characters."
+    };
   }
   return { ok: true, value: key };
 };
@@ -91,17 +111,29 @@ var ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 var parseApiKeyEnvValue = (raw) => {
   if (raw === undefined || raw === null)
     return { ok: true, value: null };
-  if (typeof raw !== "string")
-    return { ok: false, message: "apiKeyEnv must be a string." };
+  if (typeof raw !== "string") {
+    return { ok: false, code: "config.apiKeyEnv.notString", message: "apiKeyEnv must be a string." };
+  }
   const name = raw.trim();
-  if (name === "")
-    return { ok: false, message: "apiKeyEnv is empty; remove the field or set it to null instead." };
+  if (name === "") {
+    return {
+      ok: false,
+      code: "config.apiKeyEnv.empty",
+      message: "apiKeyEnv is empty; remove the field or set it to null instead."
+    };
+  }
   if (name.length > MAX_API_KEY_ENV_LENGTH) {
-    return { ok: false, message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.` };
+    return {
+      ok: false,
+      code: "config.apiKeyEnv.tooLong",
+      params: { max: MAX_API_KEY_ENV_LENGTH },
+      message: `apiKeyEnv is longer than ${MAX_API_KEY_ENV_LENGTH} characters.`
+    };
   }
   if (!ENV_VAR_NAME.test(name)) {
     return {
       ok: false,
+      code: "config.apiKeyEnv.invalidName",
       message: "apiKeyEnv must be a valid environment variable name (letters, digits, and underscores, not starting with a digit)."
     };
   }
@@ -128,11 +160,13 @@ var resolveEffectiveApiKey = (config, env) => {
 };
 var parseRefreshSecondsValue = (raw) => {
   if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw)) {
-    return { ok: false, message: "refreshSeconds must be an integer." };
+    return { ok: false, code: "config.refreshSeconds.notInteger", message: "refreshSeconds must be an integer." };
   }
   if (raw < MIN_REFRESH_SECONDS || raw > MAX_REFRESH_SECONDS) {
     return {
       ok: false,
+      code: "config.refreshSeconds.outOfRange",
+      params: { min: MIN_REFRESH_SECONDS, max: MAX_REFRESH_SECONDS },
       message: `refreshSeconds must be between ${MIN_REFRESH_SECONDS} and ${MAX_REFRESH_SECONDS}.`
     };
   }
@@ -140,13 +174,18 @@ var parseRefreshSecondsValue = (raw) => {
 };
 var parseFontScaleValue = (raw) => {
   if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < MIN_FONT_SCALE || raw > MAX_FONT_SCALE) {
-    return { ok: false, message: `fontScale must be an integer from ${MIN_FONT_SCALE} to ${MAX_FONT_SCALE}.` };
+    return {
+      ok: false,
+      code: "config.fontScale.outOfRange",
+      params: { min: MIN_FONT_SCALE, max: MAX_FONT_SCALE },
+      message: `fontScale must be an integer from ${MIN_FONT_SCALE} to ${MAX_FONT_SCALE}.`
+    };
   }
   return { ok: true, value: raw };
 };
 var parseLanguageValue = (raw) => {
   if (typeof raw !== "string" || raw === "") {
-    return { ok: false, message: "language must be a non-empty string." };
+    return { ok: false, code: "config.language.invalid", message: "language must be a non-empty string." };
   }
   return { ok: true, value: raw };
 };
@@ -183,22 +222,34 @@ var validateConfigMap = (raw, spec) => {
   if (raw === undefined)
     return { ok: true, value: result };
   if (!isRecord(raw)) {
-    return { ok: false, message: `${spec.field} must be a JSON object.` };
+    return { ok: false, code: `config.${spec.field}.notObject`, message: `${spec.field} must be a JSON object.` };
   }
   const names = Object.keys(raw);
   if (names.length > spec.maxEntries) {
-    return { ok: false, message: `${spec.field} must have at most ${spec.maxEntries} entries.` };
+    return {
+      ok: false,
+      code: `config.${spec.field}.tooMany`,
+      params: { max: spec.maxEntries },
+      message: `${spec.field} must have at most ${spec.maxEntries} entries.`
+    };
   }
   for (const name of names) {
     if (name.length === 0 || name.length > spec.maxKeyLength) {
       return {
         ok: false,
+        code: `config.${spec.field}.invalidKey`,
+        params: { max: spec.maxKeyLength },
         message: `${spec.field} keys must be non-empty strings of at most ${spec.maxKeyLength} characters.`
       };
     }
     const parsed = spec.parseValue(raw[name]);
     if (parsed === undefined) {
-      return { ok: false, message: spec.valueError };
+      return {
+        ok: false,
+        code: `config.${spec.field}.invalidValue`,
+        params: spec.valueErrorParams,
+        message: spec.valueError
+      };
     }
     defineOwnProperty(result, name, parsed);
   }
@@ -212,10 +263,11 @@ var PROVIDER_ICONS_SPEC = {
   maxEntries: MAX_PROVIDER_ICONS,
   maxKeyLength: MAX_PROVIDER_ICON_LENGTH,
   parseValue: (raw) => typeof raw === "string" && raw.length > 0 && raw.length <= MAX_PROVIDER_ICON_LENGTH ? raw : undefined,
-  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+  valueErrorParams: { max: MAX_PROVIDER_ICON_LENGTH }
 };
 var parseProviderIcons = (value) => parseConfigMap(value, PROVIDER_ICONS_SPEC);
-var DEFAULT_LOW_QUOTA_THRESHOLD = 0.5;
+var DEFAULT_LOW_QUOTA_THRESHOLD = 10;
 var MIN_LOW_QUOTA_THRESHOLD = 0;
 var MAX_LOW_QUOTA_THRESHOLD = 100;
 var MAX_LOW_QUOTA_THRESHOLDS = 200;
@@ -226,14 +278,20 @@ var LOW_QUOTA_THRESHOLDS_SPEC = {
   maxEntries: MAX_LOW_QUOTA_THRESHOLDS,
   maxKeyLength: MAX_LOW_QUOTA_PROVIDER_LENGTH,
   parseValue: (raw) => typeof raw === "number" && Number.isFinite(raw) && raw >= MIN_LOW_QUOTA_THRESHOLD && raw <= MAX_LOW_QUOTA_THRESHOLD ? raw === 0 ? 0 : raw : undefined,
-  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
+  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
+  valueErrorParams: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD }
 };
 var parseLowQuotaThresholds = (value) => parseConfigMap(value, LOW_QUOTA_THRESHOLDS_SPEC);
 var parseCardOrderDetailed = (value) => {
   if (value === undefined)
     return { order: [], invalid: false, message: null };
   if (!Array.isArray(value)) {
-    return { order: [], invalid: true, message: "cardOrder must be an array of strings." };
+    return {
+      order: [],
+      invalid: true,
+      code: "config.cardOrder.notArray",
+      message: "cardOrder must be an array of strings."
+    };
   }
   const order = [];
   let invalid = false;
@@ -251,45 +309,84 @@ var parseCardOrderDetailed = (value) => {
   return {
     order,
     invalid,
+    ...invalid ? {
+      code: "config.cardOrder.droppedEntries",
+      params: { max: MAX_CARD_ORDER_KEY }
+    } : {},
     message: invalid ? `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters; bad entries were dropped.` : null
   };
 };
 var parseCardOrder = (value) => parseCardOrderDetailed(value).order;
 var validateConfigSettingsValues = (raw) => {
-  if (!isRecord(raw))
-    return { ok: false, message: "The settings must be a JSON object." };
-  if (typeof raw.baseUrl !== "string")
-    return { ok: false, message: "baseUrl must be a string." };
+  if (!isRecord(raw)) {
+    return { ok: false, code: "config.notObject", message: "The settings must be a JSON object." };
+  }
+  if (typeof raw.baseUrl !== "string") {
+    return { ok: false, code: "config.baseUrl.notString", message: "baseUrl must be a string." };
+  }
   const baseUrl = normaliseBaseUrl(raw.baseUrl);
-  if (!baseUrl.ok)
-    return { ok: false, message: baseUrl.message };
+  if (!baseUrl.ok) {
+    return { ok: false, code: baseUrl.code, ...baseUrl.params ? { params: baseUrl.params } : {}, message: baseUrl.message };
+  }
   const apiKey = parseApiKeyValue(raw.apiKey);
-  if (!apiKey.ok)
-    return { ok: false, message: apiKey.message };
+  if (!apiKey.ok) {
+    return { ok: false, code: apiKey.code, ...apiKey.params ? { params: apiKey.params } : {}, message: apiKey.message };
+  }
   const apiKeyEnv = parseApiKeyEnvValue(raw.apiKeyEnv);
-  if (!apiKeyEnv.ok)
-    return { ok: false, message: apiKeyEnv.message };
+  if (!apiKeyEnv.ok) {
+    return {
+      ok: false,
+      code: apiKeyEnv.code,
+      ...apiKeyEnv.params ? { params: apiKeyEnv.params } : {},
+      message: apiKeyEnv.message
+    };
+  }
   const refreshSeconds = parseRefreshSecondsValue(raw.refreshSeconds);
-  if (!refreshSeconds.ok)
-    return { ok: false, message: refreshSeconds.message };
+  if (!refreshSeconds.ok) {
+    return {
+      ok: false,
+      code: refreshSeconds.code,
+      ...refreshSeconds.params ? { params: refreshSeconds.params } : {},
+      message: refreshSeconds.message
+    };
+  }
   const fontScale = parseFontScaleValue(raw.fontScale);
-  if (!fontScale.ok)
-    return { ok: false, message: fontScale.message };
+  if (!fontScale.ok) {
+    return {
+      ok: false,
+      code: fontScale.code,
+      ...fontScale.params ? { params: fontScale.params } : {},
+      message: fontScale.message
+    };
+  }
   const language = parseLanguageValue(raw.language);
-  if (!language.ok)
-    return { ok: false, message: language.message };
+  if (!language.ok) {
+    return {
+      ok: false,
+      code: language.code,
+      ...language.params ? { params: language.params } : {},
+      message: language.message
+    };
+  }
   let cardOrder = [];
   if (raw.cardOrder !== undefined) {
     if (!Array.isArray(raw.cardOrder)) {
-      return { ok: false, message: "cardOrder must be an array of strings." };
+      return { ok: false, code: "config.cardOrder.notArray", message: "cardOrder must be an array of strings." };
     }
     if (raw.cardOrder.length > MAX_CARD_ORDER) {
-      return { ok: false, message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.` };
+      return {
+        ok: false,
+        code: "config.cardOrder.tooMany",
+        params: { max: MAX_CARD_ORDER },
+        message: `cardOrder must have at most ${MAX_CARD_ORDER} entries.`
+      };
     }
     for (const entry of raw.cardOrder) {
       if (typeof entry !== "string" || entry.length === 0 || entry.length > MAX_CARD_ORDER_KEY) {
         return {
           ok: false,
+          code: "config.cardOrder.invalidEntry",
+          params: { max: MAX_CARD_ORDER_KEY },
           message: `cardOrder entries must be non-empty strings of at most ${MAX_CARD_ORDER_KEY} characters.`
         };
       }
@@ -297,11 +394,23 @@ var validateConfigSettingsValues = (raw) => {
     }
   }
   const providerIcons = validateConfigMap(raw.providerIcons, PROVIDER_ICONS_SPEC);
-  if (!providerIcons.ok)
-    return { ok: false, message: providerIcons.message };
+  if (!providerIcons.ok) {
+    return {
+      ok: false,
+      code: providerIcons.code,
+      ...providerIcons.params ? { params: providerIcons.params } : {},
+      message: providerIcons.message
+    };
+  }
   const lowQuotaThresholds = validateConfigMap(raw.lowQuotaThresholds, LOW_QUOTA_THRESHOLDS_SPEC);
-  if (!lowQuotaThresholds.ok)
-    return { ok: false, message: lowQuotaThresholds.message };
+  if (!lowQuotaThresholds.ok) {
+    return {
+      ok: false,
+      code: lowQuotaThresholds.code,
+      ...lowQuotaThresholds.params ? { params: lowQuotaThresholds.params } : {},
+      message: lowQuotaThresholds.message
+    };
+  }
   return {
     ok: true,
     value: {
@@ -324,27 +433,56 @@ var parseConfigObject = (value) => {
   let loopback = true;
   const rawBaseUrl = own("baseUrl");
   if (rawBaseUrl !== undefined) {
-    if (typeof rawBaseUrl !== "string")
-      return { ok: false, field: "baseUrl", message: "baseUrl must be a string." };
+    if (typeof rawBaseUrl !== "string") {
+      return { ok: false, field: "baseUrl", code: "config.baseUrl.notString", message: "baseUrl must be a string." };
+    }
     const parsed = normaliseBaseUrl(rawBaseUrl);
-    if (!parsed.ok)
-      return { ok: false, field: "baseUrl", message: parsed.message };
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        field: "baseUrl",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      };
+    }
     baseUrl = parsed.baseUrl;
     host = parsed.host;
     loopback = parsed.loopback;
   }
   const apiKeyResult = parseApiKeyValue(own("apiKey"));
-  if (!apiKeyResult.ok)
-    return { ok: false, field: "apiKey", message: apiKeyResult.message };
+  if (!apiKeyResult.ok) {
+    return {
+      ok: false,
+      field: "apiKey",
+      code: apiKeyResult.code,
+      ...apiKeyResult.params ? { params: apiKeyResult.params } : {},
+      message: apiKeyResult.message
+    };
+  }
   const apiKeyEnvResult = parseApiKeyEnvValue(own("apiKeyEnv"));
-  if (!apiKeyEnvResult.ok)
-    return { ok: false, field: "apiKeyEnv", message: apiKeyEnvResult.message };
+  if (!apiKeyEnvResult.ok) {
+    return {
+      ok: false,
+      field: "apiKeyEnv",
+      code: apiKeyEnvResult.code,
+      ...apiKeyEnvResult.params ? { params: apiKeyEnvResult.params } : {},
+      message: apiKeyEnvResult.message
+    };
+  }
   let refreshSeconds = DEFAULT_REFRESH_SECONDS;
   const rawRefreshSeconds = own("refreshSeconds");
   if (rawRefreshSeconds !== undefined) {
     const parsed = parseRefreshSecondsValue(rawRefreshSeconds);
-    if (!parsed.ok)
-      return { ok: false, field: "refreshSeconds", message: parsed.message };
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        field: "refreshSeconds",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      };
+    }
     refreshSeconds = parsed.value;
   }
   const issues = [];
@@ -357,7 +495,13 @@ var parseConfigObject = (value) => {
       fontScale = parsed.value;
     } else {
       fontScaleInvalid = true;
-      issues.push({ field: "fontScale", kind: "invalid", message: parsed.message });
+      issues.push({
+        field: "fontScale",
+        kind: "invalid",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      });
     }
   }
   let language = DEFAULT_LANGUAGE;
@@ -369,12 +513,24 @@ var parseConfigObject = (value) => {
       language = parsed.value;
     else {
       languageInvalid = true;
-      issues.push({ field: "language", kind: "invalid", message: parsed.message });
+      issues.push({
+        field: "language",
+        kind: "invalid",
+        code: parsed.code,
+        ...parsed.params ? { params: parsed.params } : {},
+        message: parsed.message
+      });
     }
   }
   const cardOrder = parseCardOrderDetailed(own("cardOrder"));
   if (cardOrder.invalid) {
-    issues.push({ field: "cardOrder", kind: "invalid", message: cardOrder.message ?? "cardOrder is invalid." });
+    issues.push({
+      field: "cardOrder",
+      kind: "invalid",
+      ...cardOrder.code ? { code: cardOrder.code } : {},
+      ...cardOrder.params ? { params: cardOrder.params } : {},
+      message: cardOrder.message ?? "cardOrder is invalid."
+    });
   }
   const providerIcons = parseProviderIcons(own("providerIcons"));
   const lowQuotaThresholds = parseLowQuotaThresholds(own("lowQuotaThresholds"));
@@ -534,6 +690,8 @@ var describeServiceError = (kind) => {
       return "The gateway rejected the API key (HTTP 401). Check apiKey in the config file.";
     case "upstream-forbidden":
       return "The gateway refused this key (HTTP 403). It is limited to other models or accounts.";
+    case "upstream-rate-limited":
+      return "The gateway is rate limiting requests (HTTP 429).";
     case "upstream-status":
       return "The gateway answered with an unexpected status.";
     case "upstream-timeout":
@@ -1946,6 +2104,26 @@ var JSONC_PARSE_OPTIONS = {
 };
 var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var splitLeadingBom = (text) => text.startsWith("\uFEFF") ? { body: text.slice(1), bom: true } : { body: text, bom: false };
+var offsetToLineColumn = (body, offset) => {
+  const limit = Math.max(0, Math.min(offset, body.length));
+  let line = 1;
+  let column = 1;
+  for (let i = 0;i < limit; i += 1) {
+    const ch = body.charCodeAt(i);
+    if (ch === 13) {
+      if (i + 1 < limit && body.charCodeAt(i + 1) === 10)
+        i += 1;
+      line += 1;
+      column = 1;
+    } else if (ch === 10) {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column };
+};
 var topLevelPropertyCounts = (root) => {
   const counts = new Map;
   if (root.type !== "object" || !root.children)
@@ -1965,8 +2143,18 @@ var inspectConfigDocument = (text) => {
   const errors = [];
   const tree = parseTree2(body, errors, JSONC_PARSE_OPTIONS);
   if (errors.length > 0) {
-    const codes = [...new Set(errors.map((error) => printParseErrorCode(error.error)))];
-    return { state: "syntax", errors: codes };
+    const details = errors.map((error) => {
+      const { line, column } = offsetToLineColumn(body, error.offset);
+      return {
+        code: printParseErrorCode(error.error),
+        offset: error.offset,
+        length: error.length,
+        line,
+        column
+      };
+    });
+    const codes = [...new Set(details.map((entry) => entry.code))];
+    return { state: "syntax", errors: codes, details };
   }
   if (!tree || tree.type !== "object")
     return { state: "non-object" };
@@ -1981,7 +2169,14 @@ var invalidConfig = (issue, message) => ({
     present: true,
     source: "file",
     validity: "invalid",
-    issue: { kind: issue.kind, message },
+    issue: {
+      kind: issue.kind,
+      message,
+      ...issue.code !== undefined ? { code: issue.code } : {},
+      ...issue.params !== undefined ? { params: issue.params } : {},
+      ...issue.line !== undefined ? { line: issue.line } : {},
+      ...issue.column !== undefined ? { column: issue.column } : {}
+    },
     issues: [issue]
   }
 });
@@ -2012,7 +2207,8 @@ var PROVIDER_ICONS_AST_SPEC = {
   extractNodeValue: (valueNode) => valueNode.type === "string" ? valueNode.value : null,
   parseMap: parseProviderIcons,
   validateValueNode: (valueNode) => valueNode && valueNode.type === "string" && typeof valueNode.value === "string" && valueNode.value.length > 0 && valueNode.value.length <= MAX_PROVIDER_ICON_LENGTH ? valueNode.value : undefined,
-  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`
+  valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+  valueErrorParams: { max: MAX_PROVIDER_ICON_LENGTH }
 };
 var LOW_QUOTA_THRESHOLDS_AST_SPEC = {
   field: "lowQuotaThresholds",
@@ -2021,7 +2217,8 @@ var LOW_QUOTA_THRESHOLDS_AST_SPEC = {
   extractNodeValue: (valueNode) => valueNode.type === "number" && typeof valueNode.value === "number" ? valueNode.value : null,
   parseMap: parseLowQuotaThresholds,
   validateValueNode: (valueNode) => valueNode && valueNode.type === "number" && typeof valueNode.value === "number" && Number.isFinite(valueNode.value) && valueNode.value >= MIN_LOW_QUOTA_THRESHOLD && valueNode.value <= MAX_LOW_QUOTA_THRESHOLD ? valueNode.value === 0 ? 0 : valueNode.value : undefined,
-  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`
+  valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
+  valueErrorParams: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD }
 };
 var materialiseConfigMap = (node, spec) => {
   const bag = {};
@@ -2065,21 +2262,46 @@ var provedConfigMap = (property, body, spec) => {
 var parseConfigText = (text) => {
   const inspection = inspectConfigDocument(text);
   if (inspection.state === "syntax") {
+    const first = inspection.details[0];
     const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
     const message = `The config file is not valid JSONC${detail}.`;
-    return invalidConfig({ field: "document", kind: "invalid-json", message }, message);
+    return invalidConfig({
+      field: "document",
+      kind: "invalid-json",
+      code: "config.syntax",
+      ...first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {},
+      message
+    }, message);
   }
   if (inspection.state === "duplicate") {
-    const message = `The config file repeats top-level keys: ${inspection.keys.join(", ")}.`;
-    return invalidConfig({ field: "document", kind: "duplicate-key", message }, message);
+    const keys = inspection.keys.join(", ");
+    const message = `The config file repeats top-level keys: ${keys}.`;
+    return invalidConfig({
+      field: "document",
+      kind: "duplicate-key",
+      code: "config.duplicateKey",
+      params: { keys },
+      message
+    }, message);
   }
   if (inspection.state === "non-object") {
     const message = "The config file must hold a JSON object.";
-    return invalidConfig({ field: "document", kind: "invalid", message }, message);
+    return invalidConfig({
+      field: "document",
+      kind: "invalid",
+      code: "config.notObject",
+      message
+    }, message);
   }
   const parsed = parseConfigObject(inspection.value);
   if (!parsed.ok) {
-    return invalidConfig({ field: parsed.field, kind: "invalid", message: parsed.message }, parsed.message);
+    return invalidConfig({
+      field: parsed.field,
+      kind: "invalid",
+      code: parsed.code,
+      ...parsed.params ? { params: parsed.params } : {},
+      message: parsed.message
+    }, parsed.message);
   }
   const icons = configMapFromTree(inspection.tree, PROVIDER_ICONS_AST_SPEC);
   if (icons !== null)
@@ -2306,7 +2528,11 @@ var setCardOrderText = (text, order, inspection) => {
 };
 var validateConfigMapNode = (node, spec) => {
   if (!node || node.type !== "object" || !node.children) {
-    return { ok: false, message: `${spec.field} must be a JSON object.` };
+    return {
+      ok: false,
+      code: `config.${spec.field}.notObject`,
+      message: `${spec.field} must be a JSON object.`
+    };
   }
   const result = {};
   let count = 0;
@@ -2316,24 +2542,40 @@ var validateConfigMapNode = (node, spec) => {
     const keyNode = child.children?.[0];
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== "string") {
-      return { ok: false, message: `${spec.field} keys must be strings.` };
+      return {
+        ok: false,
+        code: `config.${spec.field}.keyNotString`,
+        message: `${spec.field} keys must be strings.`
+      };
     }
     const key = keyNode.value;
     if (key.length === 0 || key.length > spec.maxKeyLength) {
       return {
         ok: false,
+        code: `config.${spec.field}.invalidKey`,
+        params: { max: spec.maxKeyLength },
         message: `${spec.field} keys must be non-empty strings of at most ${spec.maxKeyLength} characters.`
       };
     }
     const value = spec.validateValueNode(valueNode);
     if (value === undefined) {
-      return { ok: false, message: spec.valueError };
+      return {
+        ok: false,
+        code: `config.${spec.field}.invalidValue`,
+        params: spec.valueErrorParams,
+        message: spec.valueError
+      };
     }
     if (!Object.hasOwn(result, key))
       count += 1;
     defineOwnProperty2(result, key, value);
     if (count > spec.maxEntries) {
-      return { ok: false, message: `${spec.field} must have at most ${spec.maxEntries} entries.` };
+      return {
+        ok: false,
+        code: `config.${spec.field}.tooMany`,
+        params: { max: spec.maxEntries },
+        message: `${spec.field} must have at most ${spec.maxEntries} entries.`
+      };
     }
   }
   return { ok: true, value: result };
@@ -2385,14 +2627,26 @@ var readCardOrderLenient = (text) => {
 var validateRawConfigDocument = (text, defaultBaseUrl) => {
   const inspection = inspectConfigDocument(text);
   if (inspection.state === "syntax") {
+    const first = inspection.details[0];
     const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(", ")})` : "";
-    return { ok: false, message: `The config file is not valid JSONC${detail}.` };
+    return {
+      ok: false,
+      code: "config.syntax",
+      ...first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {},
+      message: `The config file is not valid JSONC${detail}.`
+    };
   }
   if (inspection.state === "duplicate") {
-    return { ok: false, message: `The config file repeats top-level keys: ${inspection.keys.join(", ")}.` };
+    const keys = inspection.keys.join(", ");
+    return {
+      ok: false,
+      code: "config.duplicateKey",
+      params: { keys },
+      message: `The config file repeats top-level keys: ${keys}.`
+    };
   }
   if (inspection.state === "non-object") {
-    return { ok: false, message: "The config file must hold a JSON object." };
+    return { ok: false, code: "config.notObject", message: "The config file must hold a JSON object." };
   }
   const raw = inspection.value;
   const ownOrDefault = (key, fallback) => Object.hasOwn(raw, key) ? raw[key] : fallback;
@@ -2407,22 +2661,40 @@ var validateRawConfigDocument = (text, defaultBaseUrl) => {
     providerIcons: ownOrDefault("providerIcons", {}),
     lowQuotaThresholds: ownOrDefault("lowQuotaThresholds", {})
   });
-  if (!validated.ok)
-    return { ok: false, message: validated.message };
+  if (!validated.ok) {
+    return {
+      ok: false,
+      code: validated.code,
+      ...validated.params ? { params: validated.params } : {},
+      message: validated.message
+    };
+  }
   let providerIcons = validated.value.providerIcons;
   const property = findRootProperty(inspection.tree, "providerIcons");
   if (property) {
     const strict = validateConfigMapNode(property.children?.[1], PROVIDER_ICONS_AST_SPEC);
-    if (!strict.ok)
-      return { ok: false, message: strict.message };
+    if (!strict.ok) {
+      return {
+        ok: false,
+        code: strict.code,
+        ...strict.params ? { params: strict.params } : {},
+        message: strict.message
+      };
+    }
     providerIcons = strict.value;
   }
   let lowQuotaThresholds = validated.value.lowQuotaThresholds;
   const thresholdProperty = findRootProperty(inspection.tree, "lowQuotaThresholds");
   if (thresholdProperty) {
     const strict = validateConfigMapNode(thresholdProperty.children?.[1], LOW_QUOTA_THRESHOLDS_AST_SPEC);
-    if (!strict.ok)
-      return { ok: false, message: strict.message };
+    if (!strict.ok) {
+      return {
+        ok: false,
+        code: strict.code,
+        ...strict.params ? { params: strict.params } : {},
+        message: strict.message
+      };
+    }
     lowQuotaThresholds = strict.value;
   }
   return { ok: true, values: { ...validated.value, providerIcons, lowQuotaThresholds } };
@@ -2465,12 +2737,12 @@ var modeOf = async (path) => {
     return 384;
   }
 };
-var unreadable = (present, message) => ({
+var unreadable = (present, message, code, params) => ({
   ...fallbackConfig(),
   present,
   validity: "unreadable",
-  issue: { kind: "unreadable", message },
-  issues: [{ field: "document", kind: "unreadable", message }]
+  issue: { kind: "unreadable", code, ...params ? { params } : {}, message },
+  issues: [{ field: "document", kind: "unreadable", code, ...params ? { params } : {}, message }]
 });
 var MAX_CONFIG_CACHE_ENTRIES = 64;
 var configCache = new Map;
@@ -2494,14 +2766,14 @@ var readConfig = async (path) => {
       return { config: fallbackConfig(), path };
     }
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`),
+      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
       path
     };
   }
   if (!info.isFile()) {
     configCache.delete(path);
     return {
-      config: unreadable(false, "The config path is not a regular file."),
+      config: unreadable(false, "The config path is not a regular file.", "config.fileNotRegular"),
       path
     };
   }
@@ -2518,7 +2790,7 @@ var readConfig = async (path) => {
     configCache.delete(path);
     const code = error.code ?? null;
     return {
-      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`),
+      config: unreadable(false, `The config file could not be read (${code ?? "unknown error"}).`, code ? "config.fileUnreadableCode" : "config.fileUnreadable", code ? { errorCode: code } : undefined),
       path
     };
   }
@@ -3068,6 +3340,7 @@ var saveConfigRaw = (path, text, options) => serialized(() => saveRawOnce(path, 
 
 // src/service/upstream.ts
 var DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+var MAX_RETRY_AFTER_SECONDS = 3600;
 var MAX_REDIRECTS = 3;
 var joinPath = (baseUrl, path) => `${baseUrl.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 var isAbort = (error) => {
@@ -3076,11 +3349,30 @@ var isAbort = (error) => {
   const name = error.name;
   return name === "TimeoutError" || name === "AbortError";
 };
-var failure = (kind, status) => ({
+var failure = (kind, status, retryAfterSeconds) => ({
   kind,
   status,
+  ...retryAfterSeconds === undefined ? {} : { retryAfterSeconds },
   message: describeServiceError(kind)
 });
+var parseRetryAfterSeconds = (header, nowMs = Date.now()) => {
+  if (header === null)
+    return;
+  const trimmed = header.trim();
+  if (trimmed === "")
+    return;
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed))
+      return;
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, Math.floor(parsed)));
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp))
+    return;
+  const deltaSeconds = Math.ceil((timestamp - nowMs) / 1000);
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(0, deltaSeconds));
+};
 var cancelBody = async (response) => {
   await response.body?.cancel().catch(() => {
     return;
@@ -3142,7 +3434,8 @@ var requestUpstream = async (options) => {
     query,
     timeoutMs,
     fetchImpl,
-    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES
+    maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
+    now = Date.now
   } = options;
   let target;
   try {
@@ -3209,6 +3502,10 @@ var requestUpstream = async (options) => {
         return { ok: false, error: failure("upstream-unauthorized", 401) };
       if (response.status === 403)
         return { ok: false, error: failure("upstream-forbidden", 403) };
+      if (response.status === 429) {
+        const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get("retry-after"), now());
+        return { ok: false, error: failure("upstream-rate-limited", 429, retryAfterSeconds) };
+      }
       return { ok: false, error: failure("upstream-status", response.status) };
     }
     const contentLength = parseContentLength(response.headers.get("content-length"));
@@ -3267,7 +3564,8 @@ var fail = (response, kind, extra = {}) => {
       kind,
       message: extra.message ?? "The local service answered with an unknown error.",
       ...extra.status === undefined ? {} : { status: extra.status },
-      ...extra.endpoint === undefined ? {} : { endpoint: extra.endpoint }
+      ...extra.endpoint === undefined ? {} : { endpoint: extra.endpoint },
+      ...extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }
     }
   };
   writeJson(response, statusFor(kind), body);
@@ -3387,12 +3685,14 @@ var createService = (options) => {
     query,
     timeoutMs: upstreamTimeoutMs,
     fetchImpl,
+    now,
     ...maxUpstreamResponseBytes === undefined ? {} : { maxResponseBytes: maxUpstreamResponseBytes }
   });
   const upstreamError = (failure, endpoint) => ({
     kind: failure.kind,
     message: failure.message,
     ...failure.status === undefined ? {} : { status: failure.status },
+    ...failure.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: failure.retryAfterSeconds },
     endpoint
   });
   const buildConfigReport = (config, path) => {
@@ -3468,6 +3768,7 @@ var createService = (options) => {
     const { kept, refresh } = opts;
     const current = now();
     if (refresh && lastFreshAt !== null && lastGoodCards !== null && current - lastFreshAt < refreshMinIntervalMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((refreshMinIntervalMs - (current - lastFreshAt)) / 1000));
       return {
         ok: true,
         value: {
@@ -3477,6 +3778,7 @@ var createService = (options) => {
           fetchedAt: new Date(current).toISOString(),
           kept: false,
           throttled: true,
+          retryAfterSeconds,
           stale: true,
           asOf: lastGoodAt === null ? null : new Date(lastGoodAt).toISOString(),
           cards: lastGoodCards
@@ -3630,13 +3932,25 @@ var createService = (options) => {
         writeJson(response, 200, report);
         return;
       }
-      const message = file.kind === "not-regular" ? "The config path is not a regular file." : `The config file could not be read (${file.code ?? "unknown error"}).`;
+      const isNotRegular = file.kind === "not-regular";
+      const errorCode = isNotRegular ? null : file.code;
+      const issueCode = isNotRegular ? "config.fileNotRegular" : errorCode ? "config.fileUnreadableCode" : "config.fileUnreadable";
+      const issueParams = errorCode ? { errorCode } : undefined;
+      const message = isNotRegular ? "The config path is not a regular file." : `The config file could not be read (${errorCode ?? "unknown error"}).`;
       const report = {
         configPath,
         present: false,
         validity: "unreadable",
-        issue: { kind: "unreadable", message },
-        issues: [{ field: "document", kind: "unreadable", message }],
+        issue: { kind: "unreadable", code: issueCode, ...issueParams ? { params: issueParams } : {}, message },
+        issues: [
+          {
+            field: "document",
+            kind: "unreadable",
+            code: issueCode,
+            ...issueParams ? { params: issueParams } : {},
+            message
+          }
+        ],
         recovery: recoveryNotice,
         rawText: renderConfigTemplate([]),
         fromFile: false,

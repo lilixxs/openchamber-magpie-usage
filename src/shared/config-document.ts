@@ -46,6 +46,8 @@ import {
   parseProviderIcons,
   parseRefreshSecondsValue,
   validateConfigSettingsValues,
+  type ConfigErrorCode,
+  type ConfigErrorParams,
   type ConfigField,
   type ConfigFieldIssue,
   type ConfigSettingsValues,
@@ -75,9 +77,42 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const splitLeadingBom = (text: string): { body: string; bom: boolean } =>
   text.startsWith('\uFEFF') ? { body: text.slice(1), bom: true } : { body: text, bom: false };
 
+/** One JSONC syntax error with 1-based line and column in the BOM-free body. */
+export type ConfigSyntaxError = {
+  code: string;
+  offset: number;
+  length: number;
+  line: number;
+  column: number;
+};
+
+/**
+ * Converts a 0-based character offset in a BOM-free document body into
+ * 1-based line and column numbers, handling both `\n` and `\r\n` line endings.
+ */
+export const offsetToLineColumn = (body: string, offset: number): { line: number; column: number } => {
+  const limit = Math.max(0, Math.min(offset, body.length));
+  let line = 1;
+  let column = 1;
+  for (let i = 0; i < limit; i += 1) {
+    const ch = body.charCodeAt(i);
+    if (ch === 13 /* \r */) {
+      if (i + 1 < limit && body.charCodeAt(i + 1) === 10 /* \n */) i += 1;
+      line += 1;
+      column = 1;
+    } else if (ch === 10 /* \n */) {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column };
+};
+
 export type ConfigDocumentInspection =
   | { state: 'ok'; value: Record<string, unknown>; tree: Node }
-  | { state: 'syntax'; errors: string[] }
+  | { state: 'syntax'; errors: string[]; details: ConfigSyntaxError[] }
   | { state: 'duplicate'; keys: string[] }
   | { state: 'non-object' };
 
@@ -103,8 +138,18 @@ export const inspectConfigDocument = (text: string): ConfigDocumentInspection =>
   const errors: ParseError[] = [];
   const tree = parseTree(body, errors, JSONC_PARSE_OPTIONS);
   if (errors.length > 0) {
-    const codes = [...new Set(errors.map((error) => printParseErrorCode(error.error)))];
-    return { state: 'syntax', errors: codes };
+    const details: ConfigSyntaxError[] = errors.map((error) => {
+      const { line, column } = offsetToLineColumn(body, error.offset);
+      return {
+        code: printParseErrorCode(error.error),
+        offset: error.offset,
+        length: error.length,
+        line,
+        column,
+      };
+    });
+    const codes = [...new Set(details.map((entry) => entry.code))];
+    return { state: 'syntax', errors: codes, details };
   }
   if (!tree || tree.type !== 'object') return { state: 'non-object' };
 
@@ -123,7 +168,14 @@ const invalidConfig = (issue: ConfigFieldIssue, message: string): { config: Serv
     present: true,
     source: 'file',
     validity: 'invalid',
-    issue: { kind: issue.kind, message },
+    issue: {
+      kind: issue.kind,
+      message,
+      ...(issue.code !== undefined ? { code: issue.code } : {}),
+      ...(issue.params !== undefined ? { params: issue.params } : {}),
+      ...(issue.line !== undefined ? { line: issue.line } : {}),
+      ...(issue.column !== undefined ? { column: issue.column } : {}),
+    },
     issues: [issue],
   },
 });
@@ -156,6 +208,7 @@ type AstConfigMapSpec<T> = {
   parseMap: (bag: Record<string, unknown>) => Record<string, T>;
   validateValueNode: (valueNode: Node | undefined) => T | undefined;
   valueError: string;
+  valueErrorParams: ConfigErrorParams;
 };
 
 const PROVIDER_ICONS_AST_SPEC: AstConfigMapSpec<string> = {
@@ -175,6 +228,7 @@ const PROVIDER_ICONS_AST_SPEC: AstConfigMapSpec<string> = {
       ? valueNode.value
       : undefined,
   valueError: `providerIcons values must be non-empty strings of at most ${MAX_PROVIDER_ICON_LENGTH} characters.`,
+  valueErrorParams: { max: MAX_PROVIDER_ICON_LENGTH },
 };
 
 const LOW_QUOTA_THRESHOLDS_AST_SPEC: AstConfigMapSpec<number> = {
@@ -196,6 +250,7 @@ const LOW_QUOTA_THRESHOLDS_AST_SPEC: AstConfigMapSpec<number> = {
         : valueNode.value
       : undefined,
   valueError: `lowQuotaThresholds values must be numbers from ${MIN_LOW_QUOTA_THRESHOLD} to ${MAX_LOW_QUOTA_THRESHOLD}.`,
+  valueErrorParams: { min: MIN_LOW_QUOTA_THRESHOLD, max: MAX_LOW_QUOTA_THRESHOLD },
 };
 
 /**
@@ -252,25 +307,59 @@ export const parseConfigText = (text: string): { config: ServiceConfig } => {
   const inspection = inspectConfigDocument(text);
 
   if (inspection.state === 'syntax') {
+    const first = inspection.details[0];
     const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(', ')})` : '';
     const message = `The config file is not valid JSONC${detail}.`;
-    return invalidConfig({ field: 'document', kind: 'invalid-json', message }, message);
+    return invalidConfig(
+      {
+        field: 'document',
+        kind: 'invalid-json',
+        code: 'config.syntax',
+        ...(first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {}),
+        message,
+      },
+      message,
+    );
   }
 
   if (inspection.state === 'duplicate') {
-    const message = `The config file repeats top-level keys: ${inspection.keys.join(', ')}.`;
-    return invalidConfig({ field: 'document', kind: 'duplicate-key', message }, message);
+    const keys = inspection.keys.join(', ');
+    const message = `The config file repeats top-level keys: ${keys}.`;
+    return invalidConfig(
+      {
+        field: 'document',
+        kind: 'duplicate-key',
+        code: 'config.duplicateKey',
+        params: { keys },
+        message,
+      },
+      message,
+    );
   }
 
   if (inspection.state === 'non-object') {
     const message = 'The config file must hold a JSON object.';
-    return invalidConfig({ field: 'document', kind: 'invalid', message }, message);
+    return invalidConfig(
+      {
+        field: 'document',
+        kind: 'invalid',
+        code: 'config.notObject',
+        message,
+      },
+      message,
+    );
   }
 
   const parsed = parseConfigObject(inspection.value);
   if (!parsed.ok) {
     return invalidConfig(
-      { field: parsed.field, kind: 'invalid', message: parsed.message },
+      {
+        field: parsed.field,
+        kind: 'invalid',
+        code: parsed.code,
+        ...(parsed.params ? { params: parsed.params } : {}),
+        message: parsed.message,
+      },
       parsed.message,
     );
   }
@@ -578,7 +667,7 @@ export const setCardOrderText = (
 
 type ConfigMapNodeValidation<T> =
   | { ok: true; value: Record<string, T> }
-  | { ok: false; message: string };
+  | { ok: false; message: string; code: ConfigErrorCode; params?: ConfigErrorParams };
 
 /**
  * Strict config map validation from a root tree. Lenient parsers drop bad
@@ -591,7 +680,11 @@ const validateConfigMapNode = <T>(
   spec: AstConfigMapSpec<T>,
 ): ConfigMapNodeValidation<T> => {
   if (!node || node.type !== 'object' || !node.children) {
-    return { ok: false, message: `${spec.field} must be a JSON object.` };
+    return {
+      ok: false,
+      code: `config.${spec.field}.notObject`,
+      message: `${spec.field} must be a JSON object.`,
+    };
   }
 
   const result: Record<string, T> = {};
@@ -601,23 +694,39 @@ const validateConfigMapNode = <T>(
     const keyNode = child.children?.[0];
     const valueNode = child.children?.[1];
     if (!keyNode || typeof keyNode.value !== 'string') {
-      return { ok: false, message: `${spec.field} keys must be strings.` };
+      return {
+        ok: false,
+        code: `config.${spec.field}.keyNotString`,
+        message: `${spec.field} keys must be strings.`,
+      };
     }
     const key = keyNode.value;
     if (key.length === 0 || key.length > spec.maxKeyLength) {
       return {
         ok: false,
+        code: `config.${spec.field}.invalidKey`,
+        params: { max: spec.maxKeyLength },
         message: `${spec.field} keys must be non-empty strings of at most ${spec.maxKeyLength} characters.`,
       };
     }
     const value = spec.validateValueNode(valueNode);
     if (value === undefined) {
-      return { ok: false, message: spec.valueError };
+      return {
+        ok: false,
+        code: `config.${spec.field}.invalidValue`,
+        params: spec.valueErrorParams,
+        message: spec.valueError,
+      };
     }
     if (!Object.hasOwn(result, key)) count += 1;
     defineOwnProperty(result, key, value);
     if (count > spec.maxEntries) {
-      return { ok: false, message: `${spec.field} must have at most ${spec.maxEntries} entries.` };
+      return {
+        ok: false,
+        code: `config.${spec.field}.tooMany`,
+        params: { max: spec.maxEntries },
+        message: `${spec.field} must have at most ${spec.maxEntries} entries.`,
+      };
     }
   }
 
@@ -702,21 +811,44 @@ export const readCardOrderLenient = (text: string): string[] => {
  * object's prototype and an inherited `baseUrl` or `apiKey` would otherwise be
  * accepted as configuration.
  */
+export type RawConfigValidationResult =
+  | { ok: true; values: ConfigSettingsValues }
+  | {
+      ok: false;
+      message: string;
+      code?: ConfigErrorCode;
+      params?: ConfigErrorParams;
+      line?: number;
+      column?: number;
+    };
+
 export const validateRawConfigDocument = (
   text: string,
   defaultBaseUrl: string,
-): { ok: true; values: ConfigSettingsValues } | { ok: false; message: string } => {
+): RawConfigValidationResult => {
   const inspection = inspectConfigDocument(text);
 
   if (inspection.state === 'syntax') {
+    const first = inspection.details[0];
     const detail = inspection.errors.length > 0 ? ` (${inspection.errors.join(', ')})` : '';
-    return { ok: false, message: `The config file is not valid JSONC${detail}.` };
+    return {
+      ok: false,
+      code: 'config.syntax',
+      ...(first ? { params: { syntaxError: first.code }, line: first.line, column: first.column } : {}),
+      message: `The config file is not valid JSONC${detail}.`,
+    };
   }
   if (inspection.state === 'duplicate') {
-    return { ok: false, message: `The config file repeats top-level keys: ${inspection.keys.join(', ')}.` };
+    const keys = inspection.keys.join(', ');
+    return {
+      ok: false,
+      code: 'config.duplicateKey',
+      params: { keys },
+      message: `The config file repeats top-level keys: ${keys}.`,
+    };
   }
   if (inspection.state === 'non-object') {
-    return { ok: false, message: 'The config file must hold a JSON object.' };
+    return { ok: false, code: 'config.notObject', message: 'The config file must hold a JSON object.' };
   }
 
   const raw = inspection.value;
@@ -735,7 +867,14 @@ export const validateRawConfigDocument = (
     providerIcons: ownOrDefault('providerIcons', {}),
     lowQuotaThresholds: ownOrDefault('lowQuotaThresholds', {}),
   });
-  if (!validated.ok) return { ok: false, message: validated.message };
+  if (!validated.ok) {
+    return {
+      ok: false,
+      code: validated.code,
+      ...(validated.params ? { params: validated.params } : {}),
+      message: validated.message,
+    };
+  }
 
   // Validate and rebuild map fields from the AST so own `__proto__` provider
   // keys survive as plain-object own data properties.
@@ -743,7 +882,14 @@ export const validateRawConfigDocument = (
   const property = findRootProperty(inspection.tree, 'providerIcons');
   if (property) {
     const strict = validateConfigMapNode(property.children?.[1], PROVIDER_ICONS_AST_SPEC);
-    if (!strict.ok) return { ok: false, message: strict.message };
+    if (!strict.ok) {
+      return {
+        ok: false,
+        code: strict.code,
+        ...(strict.params ? { params: strict.params } : {}),
+        message: strict.message,
+      };
+    }
     providerIcons = strict.value;
   }
 
@@ -751,7 +897,14 @@ export const validateRawConfigDocument = (
   const thresholdProperty = findRootProperty(inspection.tree, 'lowQuotaThresholds');
   if (thresholdProperty) {
     const strict = validateConfigMapNode(thresholdProperty.children?.[1], LOW_QUOTA_THRESHOLDS_AST_SPEC);
-    if (!strict.ok) return { ok: false, message: strict.message };
+    if (!strict.ok) {
+      return {
+        ok: false,
+        code: strict.code,
+        ...(strict.params ? { params: strict.params } : {}),
+        message: strict.message,
+      };
+    }
     lowQuotaThresholds = strict.value;
   }
 
@@ -759,7 +912,5 @@ export const validateRawConfigDocument = (
 };
 
 /** The service's strict raw check, against the loopback default endpoint. */
-export const validateRawConfigText = (
-  text: string,
-): { ok: true; values: ConfigSettingsValues } | { ok: false; message: string } =>
+export const validateRawConfigText = (text: string): RawConfigValidationResult =>
   validateRawConfigDocument(text, DEFAULT_BASE_URL);
