@@ -111,6 +111,8 @@ const ICON_SWITCH_SVG =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M7 10l5-5 5 5M17 14l-5 5-5-5"/></svg>';
 const ICON_GRIP_SVG =
   '<svg viewBox="0 0 10 16" aria-hidden="true" focusable="false"><circle cx="3" cy="3" r="1.2" fill="currentColor"/><circle cx="7" cy="3" r="1.2" fill="currentColor"/><circle cx="3" cy="8" r="1.2" fill="currentColor"/><circle cx="7" cy="8" r="1.2" fill="currentColor"/><circle cx="3" cy="13" r="1.2" fill="currentColor"/><circle cx="7" cy="13" r="1.2" fill="currentColor"/></svg>';
+const ICON_CHEVRON_RIGHT_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6"/></svg>';
 
 const BAR_TRACK_HEIGHT_PX = 72;
 const MIN_NONZERO_BAR_PX = 2;
@@ -3090,7 +3092,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const baseUrlLabel = el('label', 'field-label');
   baseUrlLabel.htmlFor = 'settings-base-url';
   const baseUrlLabelText = el('span', '', t('settings.baseUrl'));
-  baseUrlLabel.append(baseUrlLabelText, el('span', 'field-key', 'baseUrl'));
+  baseUrlLabel.append(baseUrlLabelText);
   const baseUrlInput = el('input', 'text-input');
   baseUrlInput.type = 'text';
   baseUrlInput.id = 'settings-base-url';
@@ -3111,7 +3113,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const apiKeyLabel = el('label', 'field-label');
   apiKeyLabel.htmlFor = 'settings-api-key';
   const apiKeyLabelText = el('span', '', t('config.apiKey'));
-  apiKeyLabel.append(apiKeyLabelText, el('span', 'field-key', 'apiKey'));
+  apiKeyLabel.append(apiKeyLabelText);
   const apiKeyControls = el('div', 'field-control secret-controls');
   const apiKeyInput = el('input', 'text-input');
   apiKeyInput.type = 'password';
@@ -3136,7 +3138,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const apiKeyEnvLabel = el('label', 'field-label');
   apiKeyEnvLabel.htmlFor = 'settings-api-key-env';
   const apiKeyEnvLabelText = el('span', '', t('settings.apiKeyEnv'));
-  apiKeyEnvLabel.append(apiKeyEnvLabelText, el('span', 'field-key', 'apiKeyEnv'));
+  apiKeyEnvLabel.append(apiKeyEnvLabelText);
   const apiKeyEnvControls = el('div', 'field-control secret-controls');
   const apiKeyEnvInput = el('input', 'text-input');
   apiKeyEnvInput.type = 'text';
@@ -3176,7 +3178,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const refreshLabel = el('label', 'field-label');
   refreshLabel.htmlFor = 'settings-refresh';
   const refreshLabelText = el('span', '', t('settings.refresh'));
-  refreshLabel.append(refreshLabelText, el('span', 'field-key', 'refreshSeconds'));
+  refreshLabel.append(refreshLabelText);
   const refreshWrap = el('div', 'input-with-unit');
   const refreshInput = el('input', 'number-input');
   refreshInput.type = 'number';
@@ -3198,7 +3200,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const fontLabel = el('label', 'field-label');
   fontLabel.htmlFor = 'settings-font-number';
   const fontLabelText = el('span', '', t('config.fontScale'));
-  fontLabel.append(fontLabelText, el('span', 'field-key', 'fontScale'));
+  fontLabel.append(fontLabelText);
   const fontControls = el('div', 'font-controls');
   const fontRange = el('input', 'font-range');
   fontRange.type = 'range';
@@ -3229,7 +3231,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const languageLabel = el('label', 'field-label');
   languageLabel.htmlFor = 'settings-language';
   const languageLabelText = el('span', '', t('settings.language'));
-  languageLabel.append(languageLabelText, el('span', 'field-key', 'language'));
+  languageLabel.append(languageLabelText);
   const languageSelect = el('select', 'select-input');
   languageSelect.id = 'settings-language';
   languageSelect.setAttribute('aria-describedby', 'settings-language-error');
@@ -3245,13 +3247,16 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   languageError.hidden = true;
   languageField.append(languageLabel, languageSelect, languageError);
 
+  const activeProviderDatalist = document.createElement('datalist');
+  activeProviderDatalist.id = 'settings-active-providers';
+
   const providerGroup = el('section', 'settings-group');
   providerGroup.setAttribute('aria-labelledby', 'settings-provider-icons-label');
   const providerHeading = el('div', 'group-heading');
   const providerLabel = el('h3', 'group-label');
   providerLabel.id = 'settings-provider-icons-label';
   const providerLabelText = el('span', '', t('settings.providerIcons'));
-  providerLabel.append(providerLabelText, el('span', 'field-key', 'providerIcons'));
+  providerLabel.append(providerLabelText);
   const providerCountNote = el('span', 'group-meta', t('settings.providerIcons.limit', { max: MAX_PROVIDER_ICONS }));
   providerHeading.append(providerLabel, providerCountNote);
   const mappingList = el('div', 'mapping-list');
@@ -3286,7 +3291,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const thresholdLabel = el('h3', 'group-label');
   thresholdLabel.id = 'settings-low-quota-thresholds-label';
   const thresholdLabelText = el('span', '', t('settings.lowQuotaThresholds'));
-  thresholdLabel.append(thresholdLabelText, el('span', 'field-key', 'lowQuotaThresholds'));
+  thresholdLabel.append(thresholdLabelText);
   const thresholdMetaNote = el(
     'span',
     'group-meta',
@@ -3313,15 +3318,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   addThresholdButton.type = 'button';
   const thresholdActions = el('div', 'group-actions');
   thresholdActions.append(addThresholdButton);
-  const thresholdProviderDatalist = document.createElement('datalist');
-  thresholdProviderDatalist.id = 'settings-threshold-providers';
   thresholdGroup.append(
     thresholdHeading,
     thresholdList,
     thresholdEmpty,
     thresholdError,
     thresholdActions,
-    thresholdProviderDatalist,
   );
 
   const orderGroup = el('section', 'settings-group');
@@ -3330,9 +3332,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const orderLabel = el('h3', 'group-label');
   orderLabel.id = 'settings-card-order-label';
   const orderLabelText = el('span', '', t('settings.cardOrder'));
-  orderLabel.append(orderLabelText, el('span', 'field-key', 'cardOrder'));
+  orderLabel.append(orderLabelText);
   const orderCount = el('span', 'group-meta');
   orderHeading.append(orderLabel, orderCount);
+  const orderHint = el('p', 'field-hint', t('settings.cardOrder.hint'));
   const orderList = el('ol', 'order-list');
   const orderEmpty = el('p', 'empty-state', t('settings.cardOrder.empty'));
   const orderError = el('p', 'field-error');
@@ -3351,19 +3354,58 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const orderLive = el('p', 'settings-live');
   orderLive.setAttribute('role', 'status');
   orderLive.setAttribute('aria-live', 'polite');
-  orderGroup.append(orderHeading, orderList, orderEmpty, orderError, orderActions, orderLive);
+  orderGroup.append(orderHeading, orderHint, orderList, orderEmpty, orderError, orderActions, orderLive);
 
-  settingsForm.append(
+  const connectionSection = el('section', 'settings-section');
+  connectionSection.id = 'settings-section-connection';
+  connectionSection.setAttribute('aria-labelledby', 'settings-section-connection-title');
+  const connectionSectionTitle = el('h2', 'settings-section-title', t('settings.section.connection'));
+  connectionSectionTitle.id = 'settings-section-connection-title';
+  connectionSection.append(
+    connectionSectionTitle,
     baseUrlField,
     apiKeyField,
     apiKeyEnvField,
     connectionTestBlock,
+  );
+
+  const displaySection = el('section', 'settings-section');
+  displaySection.id = 'settings-section-display';
+  displaySection.setAttribute('aria-labelledby', 'settings-section-display-title');
+  const displaySectionTitle = el('h2', 'settings-section-title', t('settings.section.display'));
+  displaySectionTitle.id = 'settings-section-display-title';
+  displaySection.append(
+    displaySectionTitle,
     refreshField,
     fontField,
     languageField,
-    providerGroup,
-    thresholdGroup,
-    orderGroup,
+  );
+
+  const advancedSection = el('details', 'settings-advanced');
+  advancedSection.id = 'settings-advanced';
+  const advancedSummary = el('summary', 'settings-advanced-summary');
+  const advancedSummaryMain = el('span', 'settings-advanced-summary-main');
+  const advancedChevron = iconNode(ICON_CHEVRON_RIGHT_SVG, 'settings-advanced-chevron');
+  const advancedSummaryText = el('span', 'settings-advanced-summary-text');
+  const advancedSummaryTitle = el('span', 'settings-advanced-summary-title', t('settings.section.advanced'));
+  const advancedSummarySubtitle = el('span', 'settings-advanced-summary-subtitle', t('settings.section.advanced.subtitle'));
+  advancedSummaryText.append(advancedSummaryTitle, advancedSummarySubtitle);
+  advancedSummaryMain.append(advancedChevron, advancedSummaryText);
+  const advancedSummaryCount = el(
+    'span',
+    'settings-advanced-summary-count',
+    t('settings.section.advanced.count', { count: 0 }),
+  );
+  advancedSummary.append(advancedSummaryMain, advancedSummaryCount);
+  const advancedBody = el('div', 'settings-advanced-body');
+  advancedBody.append(providerGroup, thresholdGroup, orderGroup);
+  advancedSection.append(advancedSummary, advancedBody);
+
+  settingsForm.append(
+    connectionSection,
+    displaySection,
+    advancedSection,
+    activeProviderDatalist,
   );
   settingsFormPanel.append(settingsForm);
 
@@ -3582,43 +3624,78 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     return card.name !== '' ? card.name : t('quota.unnamed');
   };
 
+  const clearFieldError = (field: FormField): void => {
+    switch (field) {
+      case 'baseUrl':
+        setMessage(baseUrlError, null);
+        baseUrlInput.removeAttribute('aria-invalid');
+        break;
+      case 'apiKey':
+        setMessage(apiKeyError, null);
+        apiKeyInput.removeAttribute('aria-invalid');
+        break;
+      case 'apiKeyEnv':
+        setMessage(apiKeyEnvError, null);
+        apiKeyEnvInput.removeAttribute('aria-invalid');
+        break;
+      case 'refreshSeconds':
+        setMessage(refreshError, null);
+        refreshInput.removeAttribute('aria-invalid');
+        break;
+      case 'fontScale':
+        setMessage(fontError, null);
+        fontNumber.removeAttribute('aria-invalid');
+        fontRange.removeAttribute('aria-invalid');
+        break;
+      case 'language':
+        setMessage(languageError, null);
+        languageSelect.removeAttribute('aria-invalid');
+        break;
+      case 'providerIcons':
+        setMessage(providerError, null);
+        addMappingButton.removeAttribute('aria-invalid');
+        addMappingButton.removeAttribute('aria-describedby');
+        for (const row of mappingRows) {
+          row.provider.removeAttribute('aria-invalid');
+          row.provider.removeAttribute('aria-describedby');
+          row.icon.removeAttribute('aria-invalid');
+          row.icon.removeAttribute('aria-describedby');
+        }
+        break;
+      case 'lowQuotaThresholds':
+        setMessage(thresholdError, null);
+        addThresholdButton.removeAttribute('aria-invalid');
+        addThresholdButton.removeAttribute('aria-describedby');
+        for (const row of thresholdRows) {
+          row.provider.removeAttribute('aria-invalid');
+          row.provider.removeAttribute('aria-describedby');
+          row.threshold.removeAttribute('aria-invalid');
+          row.threshold.removeAttribute('aria-describedby');
+        }
+        break;
+      case 'cardOrder':
+        setMessage(orderError, null);
+        populateOrderButton.removeAttribute('aria-invalid');
+        populateOrderButton.removeAttribute('aria-describedby');
+        break;
+    }
+  };
+
   const clearFormErrors = (): void => {
-    for (const node of [
-      baseUrlError,
-      apiKeyError,
-      apiKeyEnvError,
-      refreshError,
-      fontError,
-      languageError,
-      providerError,
-      thresholdError,
-      orderError,
-    ]) {
-      setMessage(node, null);
+    for (const field of [
+      'baseUrl',
+      'apiKey',
+      'apiKeyEnv',
+      'refreshSeconds',
+      'fontScale',
+      'language',
+      'providerIcons',
+      'lowQuotaThresholds',
+      'cardOrder',
+    ] as const) {
+      clearFieldError(field);
     }
-    for (const node of [
-      baseUrlInput,
-      apiKeyInput,
-      apiKeyEnvInput,
-      refreshInput,
-      fontNumber,
-      fontRange,
-      languageSelect,
-      rawEditor,
-    ]) {
-      node.removeAttribute('aria-invalid');
-    }
-    const dynamicControls: HTMLElement[] = [
-      addMappingButton,
-      addThresholdButton,
-      populateOrderButton,
-    ];
-    for (const row of mappingRows) dynamicControls.push(row.provider, row.icon);
-    for (const row of thresholdRows) dynamicControls.push(row.provider, row.threshold);
-    for (const node of dynamicControls) {
-      node.removeAttribute('aria-invalid');
-      node.removeAttribute('aria-describedby');
-    }
+    rawEditor.removeAttribute('aria-invalid');
   };
 
   const updateApiKeyIndicator = (): void => {
@@ -3780,6 +3857,23 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     preview.append(markNode(name.trim() === '' ? 'generic' : name.trim()));
   };
 
+  const isBlankMappingDraft = (provider: string, icon: string): boolean =>
+    provider === '' && (icon === '' || icon === 'generic');
+
+  const isBlankThresholdDraft = (provider: string, rawValue: string): boolean =>
+    provider === '' && (rawValue === '' || rawValue === String(DEFAULT_LOW_QUOTA_THRESHOLD));
+
+  const updateAdvancedSummary = (): void => {
+    let count = draft.cardOrder.length;
+    for (const row of mappingRows) {
+      if (!isBlankMappingDraft(row.provider.value.trim(), row.icon.value.trim())) count += 1;
+    }
+    for (const row of thresholdRows) {
+      if (!isBlankThresholdDraft(row.provider.value.trim(), row.threshold.value.trim())) count += 1;
+    }
+    setText(advancedSummaryCount, t('settings.section.advanced.count', { count }));
+  };
+
   const updateMappingEmpty = (): void => {
     mappingEmpty.hidden = mappingRows.length > 0;
   };
@@ -3807,12 +3901,15 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     prefix: ProviderRowLabelPrefix,
     valueKey: 'icon' | 'threshold',
     getValueLabel: (entry: Row) => HTMLElement,
+    updateExtra?: (entry: Row) => void,
   ): void => {
     rows.forEach((entry, index) => {
       setText(entry.providerLabel, t(`${prefix}.provider`));
+      entry.provider.placeholder = t(`${prefix}.providerPlaceholder`);
       setText(getValueLabel(entry), t(`${prefix}.${valueKey}`));
       setText(entry.remove, t(`${prefix}.remove`));
       setProviderRowRemoveLabel(entry, index, prefix);
+      updateExtra?.(entry);
     });
   };
 
@@ -3830,6 +3927,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     providerInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
     providerInput.autocomplete = 'off';
     providerInput.spellcheck = false;
+    providerInput.placeholder = t('settings.providerIcons.providerPlaceholder');
+    providerInput.setAttribute('list', activeProviderDatalist.id);
     providerField.append(providerInput);
     const iconField = el('label', 'mapping-field mapping-icon');
     const iconSpan = el('span', '', t('settings.providerIcons.icon'));
@@ -3840,6 +3939,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     iconInput.maxLength = MAX_PROVIDER_ICON_LENGTH;
     iconInput.autocomplete = 'off';
     iconInput.spellcheck = false;
+    iconInput.placeholder = t('settings.providerIcons.iconPlaceholder');
     iconInput.setAttribute('list', iconDatalist.id);
     const preview = el('span', 'icon-preview');
     preview.setAttribute('aria-hidden', 'true');
@@ -3867,13 +3967,17 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
     providerInput.addEventListener('input', () => {
       formEdited = true;
+      clearFieldError('providerIcons');
       updateDirtyLabel();
+      updateAdvancedSummary();
       const index = mappingRows.indexOf(entry);
       if (index !== -1) setProviderRowRemoveLabel(entry, index, 'settings.providerIcons');
     });
     iconInput.addEventListener('input', () => {
       formEdited = true;
+      clearFieldError('providerIcons');
       updateDirtyLabel();
+      updateAdvancedSummary();
       renderIconPreview(preview, iconInput.value);
     });
     removeButton.addEventListener('click', () => {
@@ -3881,9 +3985,19 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       if (index !== -1) mappingRows.splice(index, 1);
       row.remove();
       formEdited = true;
+      clearFieldError('providerIcons');
       updateDirtyLabel();
       updateMappingEmpty();
-      updateProviderRowLabels(mappingRows, 'settings.providerIcons', 'icon', (item) => item.iconLabel);
+      updateAdvancedSummary();
+      updateProviderRowLabels(
+        mappingRows,
+        'settings.providerIcons',
+        'icon',
+        (item) => item.iconLabel,
+        (item) => {
+          item.icon.placeholder = t('settings.providerIcons.iconPlaceholder');
+        },
+      );
       addMappingButton.focus();
     });
 
@@ -3891,18 +4005,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     setProviderRowRemoveLabel(entry, mappingRows.length - 1, 'settings.providerIcons');
     mappingList.append(row);
     updateMappingEmpty();
+    updateAdvancedSummary();
     if (focus) providerInput.focus();
   };
 
-  const renderMappingRows = (icons: Record<string, string>): void => {
-    mappingRows = [];
-    clear(mappingList);
-    for (const key of Object.keys(icons)) addMappingRow(key, icons[key] ?? '', false);
-    updateMappingEmpty();
-  };
-
-  const refreshThresholdProviderOptions = (): void => {
-    clear(thresholdProviderDatalist);
+  const refreshActiveProviderOptions = (): void => {
+    clear(activeProviderDatalist);
     const seen = new Set<string>();
     for (const card of state.quotas?.cards ?? []) {
       if (!card.provider) continue;
@@ -3911,8 +4019,17 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       seen.add(key);
       const option = document.createElement('option');
       option.value = key;
-      thresholdProviderDatalist.append(option);
+      activeProviderDatalist.append(option);
     }
+  };
+
+  const renderMappingRows = (icons: Record<string, string>): void => {
+    refreshActiveProviderOptions();
+    mappingRows = [];
+    clear(mappingList);
+    for (const key of Object.keys(icons)) addMappingRow(key, icons[key] ?? '', false);
+    updateMappingEmpty();
+    updateAdvancedSummary();
   };
 
   const updateThresholdEmpty = (): void => {
@@ -3940,7 +4057,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     providerInput.maxLength = MAX_LOW_QUOTA_PROVIDER_LENGTH;
     providerInput.autocomplete = 'off';
     providerInput.spellcheck = false;
-    providerInput.setAttribute('list', thresholdProviderDatalist.id);
+    providerInput.placeholder = t('settings.lowQuotaThresholds.providerPlaceholder');
+    providerInput.setAttribute('list', activeProviderDatalist.id);
     providerField.append(providerInput);
 
     const thresholdField = el('label', 'mapping-field mapping-threshold');
@@ -3979,21 +4097,27 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
     providerInput.addEventListener('input', () => {
       formEdited = true;
+      clearFieldError('lowQuotaThresholds');
       updateDirtyLabel();
+      updateAdvancedSummary();
       const index = thresholdRows.indexOf(entry);
       if (index !== -1) setProviderRowRemoveLabel(entry, index, 'settings.lowQuotaThresholds');
     });
     thresholdInput.addEventListener('input', () => {
       formEdited = true;
+      clearFieldError('lowQuotaThresholds');
       updateDirtyLabel();
+      updateAdvancedSummary();
     });
     removeButton.addEventListener('click', () => {
       const index = thresholdRows.findIndex((item) => item.row === row);
       if (index !== -1) thresholdRows.splice(index, 1);
       row.remove();
       formEdited = true;
+      clearFieldError('lowQuotaThresholds');
       updateDirtyLabel();
       updateThresholdEmpty();
+      updateAdvancedSummary();
       updateProviderRowLabels(thresholdRows, 'settings.lowQuotaThresholds', 'threshold', (r) => r.thresholdLabel);
       addThresholdButton.focus();
     });
@@ -4002,11 +4126,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     setProviderRowRemoveLabel(entry, thresholdRows.length - 1, 'settings.lowQuotaThresholds');
     thresholdList.append(row);
     updateThresholdEmpty();
+    updateAdvancedSummary();
     if (focus) providerInput.focus();
   };
 
   const renderThresholdRows = (thresholds: Record<string, number>): void => {
-    refreshThresholdProviderOptions();
+    refreshActiveProviderOptions();
     thresholdRows = [];
     clear(thresholdList);
     for (const key of Object.keys(thresholds)) {
@@ -4014,6 +4139,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       if (value !== undefined) addThresholdRow(key, value, false);
     }
     updateThresholdEmpty();
+    updateAdvancedSummary();
   };
 
   /**
@@ -4024,8 +4150,10 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const renderOrderList = (): void => {
     const order = draft.cardOrder;
     setText(orderCount, t('settings.cardOrder.count', { count: order.length }));
+    updateAdvancedSummary();
     orderEmpty.hidden = order.length > 0;
     const cards = state.quotas?.cards ?? [];
+    refreshActiveProviderOptions();
     populateOrderButton.disabled = settingsBusy() || cards.length === 0;
     clearOrderButton.disabled = settingsBusy() || order.length === 0;
 
@@ -4048,10 +4176,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       item.dataset.key = key;
       item.append(el('span', 'order-index', String(index + 1).padStart(2, '0')));
       const copy = el('div', 'order-copy');
-      copy.append(
-        el('span', 'order-name', name),
-        el('code', 'order-key', key),
-      );
+      copy.append(el('span', 'order-name', name));
       const actions = el('div', 'order-actions');
       const action = (
         kind: 'up' | 'down' | 'remove',
@@ -4124,6 +4249,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     const name = orderCardName(order[index] ?? '');
     order.splice(index, 1);
     formEdited = true;
+    clearFieldError('cardOrder');
     updateDirtyLabel();
     renderOrderList();
     focusOrderAction('remove', Math.min(index, order.length - 1));
@@ -4155,14 +4281,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     for (const row of mappingRows) {
       const key = row.provider.value.trim();
       const icon = row.icon.value.trim();
-      if (key === '' && icon === '') continue;
+      if (isBlankMappingDraft(key, icon)) continue;
       setOwn(providerIcons, key, icon);
     }
     const lowQuotaThresholds: Record<string, number> = {};
     for (const row of thresholdRows) {
       const key = row.provider.value.trim();
       const rawValue = row.threshold.value.trim();
-      if (key === '' && rawValue === '') continue;
+      if (isBlankThresholdDraft(key, rawValue)) continue;
       const numeric = rawValue === '' ? Number.NaN : Number(rawValue);
       setOwn(lowQuotaThresholds, key, numeric === 0 ? 0 : numeric);
     }
@@ -4205,6 +4331,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     fallbackControl: HTMLElement;
     getValueInput: (row: Row) => HTMLInputElement;
     parseValue: (rawValue: string) => Value | null;
+    shouldIgnoreRow?: (key: string, rawValue: string) => boolean;
     entryError: string;
     duplicateError: string;
     countError: string;
@@ -4216,7 +4343,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       const valueInput = options.getValueInput(row);
       const key = row.provider.value.trim();
       const rawValue = valueInput.value.trim();
-      if (key === '' && rawValue === '') continue;
+      if (options.shouldIgnoreRow ? options.shouldIgnoreRow(key, rawValue) : key === '' && rawValue === '') {
+        continue;
+      }
       const badKey = key === '' || key.length > options.maxKeyLength;
       const parsed = options.parseValue(rawValue);
       if (badKey || parsed === null) {
@@ -4274,6 +4403,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       fallbackControl: addMappingButton,
       getValueInput: (row) => row.icon,
       parseValue: (v) => (v === '' || v.length > MAX_PROVIDER_ICON_LENGTH ? null : v),
+      shouldIgnoreRow: isBlankMappingDraft,
       entryError: t('settings.error.providerIcons.entry', { max: MAX_PROVIDER_ICON_LENGTH }),
       duplicateError: t('settings.error.providerIcons.duplicate'),
       countError: t('settings.error.providerIcons.count', { max: MAX_PROVIDER_ICONS }),
@@ -4293,6 +4423,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
           ? n === 0 ? 0 : n
           : null;
       },
+      shouldIgnoreRow: isBlankThresholdDraft,
       entryError: t('settings.error.lowQuotaThresholds.entry', {
         maxKey: MAX_LOW_QUOTA_PROVIDER_LENGTH,
         min: MIN_LOW_QUOTA_THRESHOLD,
@@ -4356,7 +4487,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     for (const [field, node] of invalid) {
       if (issues.some((issue) => issue.field === field)) node.setAttribute('aria-invalid', 'true');
     }
-    issues[0]?.focus.focus();
+    const firstFocus = issues[0]?.focus;
+    if (firstFocus) {
+      const details = firstFocus.closest('details');
+      if (details && !details.open) details.open = true;
+      firstFocus.focus();
+    }
     setActionStatus(t('settings.validation'), 'error');
   };
 
@@ -4836,6 +4972,11 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     setText(formTab, t('settings.tab.form'));
     setText(rawTab, t('settings.tab.raw'));
 
+    setText(connectionSectionTitle, t('settings.section.connection'));
+    setText(displaySectionTitle, t('settings.section.display'));
+    setText(advancedSummaryTitle, t('settings.section.advanced'));
+    setText(advancedSummarySubtitle, t('settings.section.advanced.subtitle'));
+    updateAdvancedSummary();
     setText(baseUrlLabelText, t('settings.baseUrl'));
     setText(apiKeyLabelText, t('config.apiKey'));
     setText(apiKeyEnvLabelText, t('settings.apiKeyEnv'));
@@ -4862,7 +5003,15 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     setText(providerCountNote, t('settings.providerIcons.limit', { max: MAX_PROVIDER_ICONS }));
     setText(mappingEmpty, t('settings.providerIcons.empty'));
     setText(addMappingButton, t('settings.providerIcons.add'));
-    updateProviderRowLabels(mappingRows, 'settings.providerIcons', 'icon', (item) => item.iconLabel);
+    updateProviderRowLabels(
+      mappingRows,
+      'settings.providerIcons',
+      'icon',
+      (item) => item.iconLabel,
+      (item) => {
+        item.icon.placeholder = t('settings.providerIcons.iconPlaceholder');
+      },
+    );
     setText(thresholdLabelText, t('settings.lowQuotaThresholds'));
     setText(
       thresholdMetaNote,
@@ -4878,6 +5027,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     setText(addThresholdButton, t('settings.lowQuotaThresholds.add'));
     updateProviderRowLabels(thresholdRows, 'settings.lowQuotaThresholds', 'threshold', (r) => r.thresholdLabel);
     setText(orderLabelText, t('settings.cardOrder'));
+    setText(orderHint, t('settings.cardOrder.hint'));
     setText(orderEmpty, t('settings.cardOrder.empty'));
     setText(populateOrderLabel, t('settings.cardOrder.fill'));
     setText(clearOrderLabel, t('settings.cardOrder.clear'));
@@ -5181,6 +5331,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       (node as HTMLElement & { inert?: boolean }).inert = true;
     }
     settingsTab = 'form';
+    advancedSection.open = false;
     settingsLoading = true;
     settingsLoadError = null;
     settingsConflict = false;
@@ -5305,18 +5456,21 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
 
   baseUrlInput.addEventListener('input', () => {
     formEdited = true;
+    clearFieldError('baseUrl');
     updateDirtyLabel();
     updateBaseUrlHint();
     if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
   });
   apiKeyInput.addEventListener('input', () => {
     formEdited = true;
+    clearFieldError('apiKey');
     updateDirtyLabel();
     updateApiKeyIndicator();
     if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
   });
   apiKeyEnvInput.addEventListener('input', () => {
     formEdited = true;
+    clearFieldError('apiKeyEnv');
     updateDirtyLabel();
     updateApiKeyIndicator();
     if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
@@ -5324,6 +5478,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   apiKeyEnvClear.addEventListener('click', () => {
     apiKeyEnvInput.value = '';
     formEdited = true;
+    clearFieldError('apiKeyEnv');
     updateDirtyLabel();
     updateApiKeyIndicator();
     if (lastTestReport !== null || lastTestRequestError !== null) resetConnectionTest();
@@ -5339,28 +5494,33 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   apiKeyClear.addEventListener('click', () => {
     apiKeyInput.value = '';
     formEdited = true;
+    clearFieldError('apiKey');
     updateDirtyLabel();
     updateApiKeyIndicator();
     apiKeyInput.focus();
   });
   refreshInput.addEventListener('input', () => {
     formEdited = true;
+    clearFieldError('refreshSeconds');
     updateDirtyLabel();
   });
   fontRange.addEventListener('input', () => {
     const value = fontRange.valueAsNumber;
     if (Number.isFinite(value)) setFontControls(value, true);
     formEdited = true;
+    clearFieldError('fontScale');
     updateDirtyLabel();
   });
   fontNumber.addEventListener('input', () => {
     const value = fontNumber.valueAsNumber;
     if (Number.isFinite(value)) setFontControls(value, false);
     formEdited = true;
+    clearFieldError('fontScale');
     updateDirtyLabel();
   });
   languageSelect.addEventListener('change', () => {
     formEdited = true;
+    clearFieldError('language');
     updateDirtyLabel();
   });
   rawEditor.addEventListener('input', () => {
@@ -5405,6 +5565,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (cards.length === 0) return;
     draft.cardOrder = cardOrderKeys(cards);
     formEdited = true;
+    clearFieldError('cardOrder');
     updateDirtyLabel();
     renderOrderList();
     announceOrder(t('settings.cardOrder.filled', { count: draft.cardOrder.length }));
@@ -5412,6 +5573,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   clearOrderButton.addEventListener('click', () => {
     draft.cardOrder = [];
     formEdited = true;
+    clearFieldError('cardOrder');
     updateDirtyLabel();
     renderOrderList();
     populateOrderButton.focus();
@@ -5441,9 +5603,14 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (event.key !== 'Tab') return;
     const focusable = [
       ...settingsModal.querySelectorAll<HTMLElement>(
-        'a[href]:not([tabindex="-1"]), button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        'a[href]:not([tabindex="-1"]), button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])',
       ),
-    ].filter((node) => node.closest('[hidden]') === null && node.closest('[inert]') === null);
+    ].filter((node) => {
+      if (node.closest('[hidden]') !== null || node.closest('[inert]') !== null) return false;
+      const closedDetails = node.closest('details:not([open])');
+      if (closedDetails && node.closest('summary') !== closedDetails.firstElementChild) return false;
+      return true;
+    });
     if (focusable.length === 0) {
       event.preventDefault();
       settingsModal.focus();
