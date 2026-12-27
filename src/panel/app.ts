@@ -3600,7 +3600,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const providerGroup = el('section', 'settings-group');
   providerGroup.setAttribute('aria-labelledby', 'settings-provider-icons-label');
   const providerHeading = el('div', 'group-heading');
-  const providerLabel = el('h3', 'group-label');
+  const providerLabel = el('h4', 'group-label');
   providerLabel.id = 'settings-provider-icons-label';
   const providerLabelText = el('span', '', t('settings.providerIcons'));
   providerLabel.append(providerLabelText);
@@ -3635,7 +3635,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const thresholdGroup = el('section', 'settings-group');
   thresholdGroup.setAttribute('aria-labelledby', 'settings-low-quota-thresholds-label');
   const thresholdHeading = el('div', 'group-heading');
-  const thresholdLabel = el('h3', 'group-label');
+  const thresholdLabel = el('h4', 'group-label');
   thresholdLabel.id = 'settings-low-quota-thresholds-label';
   const thresholdLabelText = el('span', '', t('settings.lowQuotaThresholds'));
   thresholdLabel.append(thresholdLabelText);
@@ -3676,7 +3676,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const orderGroup = el('section', 'settings-group');
   orderGroup.setAttribute('aria-labelledby', 'settings-card-order-label');
   const orderHeading = el('div', 'group-heading');
-  const orderLabel = el('h3', 'group-label');
+  const orderLabel = el('h4', 'group-label');
   orderLabel.id = 'settings-card-order-label';
   const orderLabelText = el('span', '', t('settings.cardOrder'));
   orderLabel.append(orderLabelText);
@@ -3706,7 +3706,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const connectionSection = el('section', 'settings-section');
   connectionSection.id = 'settings-section-connection';
   connectionSection.setAttribute('aria-labelledby', 'settings-section-connection-title');
-  const connectionSectionTitle = el('h2', 'settings-section-title', t('settings.section.connection'));
+  const connectionSectionTitle = el('h3', 'settings-section-title', t('settings.section.connection'));
   connectionSectionTitle.id = 'settings-section-connection-title';
   connectionSection.append(
     connectionSectionTitle,
@@ -3719,7 +3719,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const displaySection = el('section', 'settings-section');
   displaySection.id = 'settings-section-display';
   displaySection.setAttribute('aria-labelledby', 'settings-section-display-title');
-  const displaySectionTitle = el('h2', 'settings-section-title', t('settings.section.display'));
+  const displaySectionTitle = el('h3', 'settings-section-title', t('settings.section.display'));
   displaySectionTitle.id = 'settings-section-display-title';
   displaySection.append(
     displaySectionTitle,
@@ -3734,7 +3734,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const advancedSummaryMain = el('span', 'settings-advanced-summary-main');
   const advancedChevron = iconNode(ICON_CHEVRON_RIGHT_SVG, 'settings-advanced-chevron');
   const advancedSummaryText = el('span', 'settings-advanced-summary-text');
-  const advancedSummaryTitle = el('span', 'settings-advanced-summary-title', t('settings.section.advanced'));
+  const advancedSummaryTitle = el('h3', 'settings-advanced-summary-title', t('settings.section.advanced'));
   const advancedSummarySubtitle = el('span', 'settings-advanced-summary-subtitle', t('settings.section.advanced.subtitle'));
   advancedSummaryText.append(advancedSummaryTitle, advancedSummarySubtitle);
   advancedSummaryMain.append(advancedChevron, advancedSummaryText);

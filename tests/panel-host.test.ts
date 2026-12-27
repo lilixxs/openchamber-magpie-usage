@@ -6777,6 +6777,110 @@ describe('semantic landmarks and heading hierarchy', () => {
       expect(landmark.hasAttribute('inert')).toBe(false);
     }
   });
+
+  test('renders Settings modal with strict h2 -> h3 -> h4 outline and wrappable advanced subtitle CSS', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const modal = root.querySelector<HTMLElement>('.settings-modal');
+    expect(modal).not.toBeNull();
+    expect(modal!.getAttribute('aria-labelledby')).toBe('settings-title');
+
+    const headings = [...modal!.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')];
+    expect(
+      headings.map((node) => ({
+        tag: node.tagName,
+        id: node.id,
+        className: node.className,
+        text: text(node),
+      })),
+    ).toEqual([
+      { tag: 'H2', id: 'settings-title', className: 'settings-title', text: 'Settings' },
+      {
+        tag: 'H3',
+        id: 'settings-section-connection-title',
+        className: 'settings-section-title',
+        text: 'Connection & Auth',
+      },
+      {
+        tag: 'H3',
+        id: 'settings-section-display-title',
+        className: 'settings-section-title',
+        text: 'Display & Refresh',
+      },
+      {
+        tag: 'H3',
+        id: '',
+        className: 'settings-advanced-summary-title',
+        text: 'Advanced customization',
+      },
+      {
+        tag: 'H4',
+        id: 'settings-provider-icons-label',
+        className: 'group-label',
+        text: 'Provider icons',
+      },
+      {
+        tag: 'H4',
+        id: 'settings-low-quota-thresholds-label',
+        className: 'group-label',
+        text: 'Low-quota alerts',
+      },
+      {
+        tag: 'H4',
+        id: 'settings-card-order-label',
+        className: 'group-label',
+        text: 'Quota card order',
+      },
+    ]);
+
+    // Section aria-labelledby bindings stay intact.
+    for (const [sectionSelector, expectedId, expectedTag] of [
+      ['#settings-section-connection', 'settings-section-connection-title', 'H3'],
+      ['#settings-section-display', 'settings-section-display-title', 'H3'],
+      ['section.settings-group[aria-labelledby="settings-provider-icons-label"]', 'settings-provider-icons-label', 'H4'],
+      [
+        'section.settings-group[aria-labelledby="settings-low-quota-thresholds-label"]',
+        'settings-low-quota-thresholds-label',
+        'H4',
+      ],
+      ['section.settings-group[aria-labelledby="settings-card-order-label"]', 'settings-card-order-label', 'H4'],
+    ] as const) {
+      const section = modal!.querySelector<HTMLElement>(sectionSelector);
+      expect(section).not.toBeNull();
+      const labelledBy = section!.getAttribute('aria-labelledby');
+      expect(labelledBy).toBe(expectedId);
+      expect(dom.document.getElementById(labelledBy!)?.tagName).toBe(expectedTag);
+    }
+
+    // Advanced disclosure remains a collapsed <details> that can toggle open.
+    const advanced = modal!.querySelector('#settings-advanced') as HTMLDetailsElement;
+    expect(advanced).not.toBeNull();
+    expect(advanced.tagName).toBe('DETAILS');
+    expect(advanced.open).toBe(false);
+    advanced.open = true;
+    expect(advanced.open).toBe(true);
+
+    // CSS allows multi-line reflow for .settings-advanced-summary-subtitle and resets heading margins.
+    const css = await Bun.file(new URL('../panel/styles.css', import.meta.url)).text();
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      return match?.[1] ?? '';
+    };
+
+    const subtitleRule = rule('.settings-advanced-summary-subtitle');
+    expect(subtitleRule).not.toContain('white-space: nowrap');
+    expect(subtitleRule).not.toContain('text-overflow: ellipsis');
+    expect(subtitleRule).not.toContain('overflow: hidden');
+    expect(subtitleRule).toContain('white-space: normal;');
+    expect(subtitleRule).toContain('overflow-wrap: anywhere;');
+
+    expect(rule('.settings-advanced-summary-title')).toContain('margin: 0;');
+    expect(rule('.field-label,\n.group-label')).toContain('margin: 0;');
+  });
 });
 
 /* -------------------------------------------------------------------------- */

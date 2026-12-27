@@ -1417,7 +1417,7 @@ body .oc-sdk-badge[data-tone] {
 
 .settings-advanced-summary {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   padding: 10px 11px;
@@ -1442,7 +1442,8 @@ body .oc-sdk-badge[data-tone] {
 
 .settings-advanced-summary-main {
   display: flex;
-  align-items: center;
+  flex: 1 1 auto;
+  align-items: flex-start;
   gap: 7px;
   min-width: 0;
 }
@@ -1451,6 +1452,7 @@ body .oc-sdk-badge[data-tone] {
   display: inline-grid;
   place-items: center;
   flex: none;
+  height: 1.2375rem;
   color: var(--oc-muted);
   transition: transform 140ms ease;
 }
@@ -1480,6 +1482,7 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .settings-advanced-summary-title {
+  margin: 0;
   color: var(--oc-fg);
   font-size: 0.9167rem;
   font-weight: 600;
@@ -1490,13 +1493,13 @@ body .oc-sdk-badge[data-tone] {
   color: var(--oc-muted);
   font-size: 0.75rem;
   line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .settings-advanced-summary-count {
   flex: none;
+  padding-top: 0.1rem;
   color: var(--oc-muted);
   font-size: 0.75rem;
   line-height: 1.35;
@@ -1531,6 +1534,7 @@ body .oc-sdk-badge[data-tone] {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  margin: 0;
   color: var(--oc-fg);
   font-size: 0.875rem;
   font-weight: 600;
