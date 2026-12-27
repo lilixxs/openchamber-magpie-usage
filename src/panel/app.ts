@@ -3858,6 +3858,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   /** Observed presence of env var names in the service environment (never their values). */
   const knownEnvPresence = new Map<string, boolean>();
   let settingsCreateConfirm = false;
+  let settingsDiscardConfirm = false;
+  let settingsReloadConfirm = false;
   let settingsLoadError: ErrorDescriptor | null = null;
   let settingsConflict = false;
   let settingsRebuildNotice = false;
@@ -3965,7 +3967,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   };
 
   const updateDirtyLabel = (): void => {
-    settingsDirtyLabel.hidden = !isDirty();
+    const dirty = isDirty();
+    settingsDirtyLabel.hidden = !dirty;
+    if (!dirty && settingsDiscardConfirm) {
+      settingsDiscardConfirm = false;
+      if (settingsOpen) renderSettingsNotices();
+    }
   };
 
   const announceOrder = (text: string): void => {
@@ -4982,11 +4989,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   };
 
   const syncRawToForm = (): boolean => {
+    if (!rawEdited) return true;
     const checked = validateRawConfigDocument(draftRaw, PANEL_DEFAULT_BASE_URL);
     if (!checked.ok) {
       showRawError(formatConfigError(checked));
       rawEditor.focus();
-      setActionStatus(t('settings.raw.invalid'), 'error');
+      setActionStatus(t('settings.raw.switchInvalid'), 'error');
       return false;
     }
     draft = cloneValues(checked.values);
@@ -5124,9 +5132,12 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       hostLocale,
       registry !== null,
       settingsLoading,
+      settingsSaving,
       settingsLoadError,
       state.configLoadError,
       settingsCreateConfirm,
+      settingsDiscardConfirm,
+      settingsReloadConfirm,
       settingsCreating,
       initState,
       settingsRebuildNotice,
@@ -5169,6 +5180,31 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (signature === settingsNoticesSignature) return;
     settingsNoticesSignature = signature;
     clear(settingsNotices);
+
+    if (settingsDiscardConfirm) {
+      const discardNotice = createNotice(
+        'warning',
+        [t('settings.discard.confirm')],
+        [
+          {
+            label: t('settings.discard.confirmYes'),
+            disabled: settingsSaving || settingsCreating,
+            onClick: () => closeSettings(true),
+          },
+          {
+            label: t('settings.discard.cancel'),
+            secondary: true,
+            disabled: settingsSaving || settingsCreating,
+            onClick: () => {
+              settingsDiscardConfirm = false;
+              renderSettingsSurface();
+            },
+          },
+        ],
+      );
+      discardNotice.dataset.notice = 'discard';
+      settingsNotices.append(discardNotice);
+    }
 
     const settingsLoadErrorText =
       settingsLoadError !== null ? formatErrorDescriptor(settingsLoadError) : null;
@@ -5297,13 +5333,47 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
         settingsNotices.append(createNotice('warning', [t('settings.notice.rebuild', { path })]));
       }
       if (settingsConflict) {
-        settingsNotices.append(
-          createNotice(
-            'error',
-            [t('settings.conflict')],
-            [{ label: t('settings.reload'), onClick: () => void loadSettingsRaw() }],
-          ),
-        );
+        if (settingsReloadConfirm) {
+          settingsNotices.append(
+            createNotice(
+              'error',
+              [t('settings.conflict.reloadConfirm')],
+              [
+                {
+                  label: t('settings.conflict.reloadConfirmYes'),
+                  disabled: settingsLoading || settingsSaving || settingsCreating,
+                  onClick: () => void loadSettingsRaw(),
+                },
+                {
+                  label: t('settings.conflict.reloadCancel'),
+                  secondary: true,
+                  disabled: settingsLoading || settingsSaving || settingsCreating,
+                  onClick: () => {
+                    settingsReloadConfirm = false;
+                    renderSettingsSurface();
+                  },
+                },
+              ],
+            ),
+          );
+        } else {
+          settingsNotices.append(
+            createNotice(
+              'error',
+              [t('settings.conflict')],
+              [
+                {
+                  label: t('settings.reload'),
+                  disabled: settingsLoading || settingsSaving || settingsCreating,
+                  onClick: () => {
+                    settingsReloadConfirm = true;
+                    renderSettingsSurface();
+                  },
+                },
+              ],
+            ),
+          );
+        }
       }
     }
 
@@ -5468,6 +5538,16 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const closeSettings = (force = false, restoreFocus = true): void => {
     if (!settingsOpen) return;
     if ((settingsSaving || settingsCreating) && !force) return;
+    if (!force && isDirty()) {
+      settingsDiscardConfirm = true;
+      renderSettingsSurface();
+      const discardNotice = settingsNotices.querySelector<HTMLElement>('[data-notice="discard"]');
+      if (discardNotice && typeof discardNotice.scrollIntoView === 'function') {
+        discardNotice.scrollIntoView({ block: 'nearest' });
+      }
+      discardNotice?.querySelector<HTMLButtonElement>('button.secondary')?.focus();
+      return;
+    }
     settingsSessionSeq += 1;
     settingsLoadSeq += 1;
     settingsLoading = false;
@@ -5494,6 +5574,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     settingsConflict = false;
     settingsRebuildNotice = false;
     settingsCreateConfirm = false;
+    settingsDiscardConfirm = false;
+    settingsReloadConfirm = false;
+    setMessage(settingsCopyStatus, null);
     orderListSignature = null;
     settingsNoticesSignature = null;
     clearFormErrors();
@@ -5512,6 +5595,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     settingsConflict = false;
     settingsRebuildNotice = false;
     settingsCreateConfirm = false;
+    settingsDiscardConfirm = false;
+    settingsReloadConfirm = false;
     resetConnectionTest();
     renderSettingsSurface();
 
@@ -5670,6 +5755,8 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     const beforeKey = report.values.apiKey;
     const beforeKeyEnv = report.values.apiKeyEnv ?? null;
     settingsSaving = true;
+    settingsDiscardConfirm = false;
+    settingsReloadConfirm = false;
     setActionStatus(t('settings.save.busy'));
     renderSettingsSurface();
 
@@ -5680,6 +5767,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     if (!answer.ok) {
       if (answer.error.kind === 'config-conflict') {
         settingsConflict = true;
+        settingsReloadConfirm = false;
         setActionErrorStatus(answer.error.descriptor);
         renderSettingsSurface();
         const lastNotice = settingsNotices.lastElementChild;
@@ -5754,6 +5842,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
     settingsConflict = false;
     settingsRebuildNotice = false;
     settingsCreateConfirm = false;
+    settingsDiscardConfirm = false;
+    settingsReloadConfirm = false;
+    setMessage(settingsCopyStatus, null);
     settingsRaw = null;
     settingsBaselineText = '';
     settingsBaselineRevision = null;
