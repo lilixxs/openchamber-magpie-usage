@@ -40,6 +40,12 @@ body .oc-sdk-badge[data-tone] {
   color: color-mix(in srgb, var(--oc-sdk-tone-text, var(--oc-sdk-tone)) 88%, var(--oc-fg));
 }
 
+/* Restore a high-contrast keyboard focus ring over the SDK's outline: none reset. */
+body .oc-sdk-btn:focus-visible {
+  outline: 2px solid var(--oc-focus);
+  outline-offset: 1px;
+}
+
 * {
   box-sizing: border-box;
 }

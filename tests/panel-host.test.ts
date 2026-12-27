@@ -8451,8 +8451,9 @@ describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direct
     expect(rule('.chart-tooltip')).toContain('box-shadow: var(--oc-panel-shadow-tooltip);');
     expect(css).not.toMatch(/box-shadow\s*:[^;]*var\(--oc-fg\)/);
 
-    // Focus-visible rings on form controls, range, raw editor, and settings close.
+    // Focus-visible rings on SDK buttons, form controls, range, raw editor, and settings close.
     for (const selector of [
+      'body .oc-sdk-btn:focus-visible',
       '.settings-close:focus-visible',
       '.text-input:focus-visible,\n.number-input:focus-visible,\n.select-input:focus-visible,\n.mapping-input:focus-visible',
       '.font-range:focus-visible',
