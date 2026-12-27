@@ -8650,6 +8650,59 @@ describe('panel shadows, focus rings, busy cursor, rem alignment, and RTL direct
     expect(rule('.settings-close')).toContain('margin-block: -4px 0;');
     expect(rule('.settings-close')).toContain('margin-inline: 0 -4px;');
     expect(rule('.settings-close')).not.toContain('margin: -4px -4px 0 0;');
+
+    // Semantic surface, badge, primary hover, and chart contrast tokens.
+    for (const token of [
+      '--oc-panel-pill-bg:',
+      '--oc-panel-pill-border:',
+      '--oc-panel-pill-fg:',
+      '--oc-panel-warning-pill-bg:',
+      '--oc-panel-warning-pill-border:',
+      '--oc-panel-warning-pill-fg:',
+      '--oc-panel-primary-hover-bg:',
+      '--oc-panel-bar-in-bg:',
+      '--oc-panel-bar-in-border:',
+      '--oc-panel-bar-in-hover-bg:',
+    ]) {
+      expect(rootVars).toContain(token);
+    }
+    expect(rootVars).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+
+    const quoPlan = rule('.quo-plan');
+    expect(quoPlan).toContain('border: 1px solid var(--oc-panel-pill-border);');
+    expect(quoPlan).toContain('background: var(--oc-panel-pill-bg);');
+    expect(quoPlan).toContain('color: var(--oc-panel-pill-fg);');
+    expect(quoPlan).not.toContain('color-mix(');
+    expect(quoPlan).not.toContain('color: var(--oc-muted);');
+
+    for (const selector of ['.q-win-low,\n.quo-low', '.stamp-stale']) {
+      const body = rule(selector);
+      expect(body).toContain('border: 1px solid var(--oc-panel-warning-pill-border);');
+      expect(body).toContain('background: var(--oc-panel-warning-pill-bg);');
+      expect(body).toContain('color: var(--oc-panel-warning-pill-fg);');
+      expect(body).not.toContain('color-mix(');
+      expect(body).not.toContain('color: var(--oc-warning-text);');
+    }
+
+    const primaryHover = rule('.settings-action-primary:hover');
+    expect(primaryHover).toContain('background: var(--oc-panel-primary-hover-bg);');
+    expect(primaryHover).not.toContain('var(--oc-fg)');
+
+    const barIn = rule('.bar-in');
+    expect(barIn).toContain('background: var(--oc-panel-bar-in-bg);');
+    expect(barIn).toContain('box-shadow: inset 0 0 0 1px var(--oc-panel-bar-in-border);');
+    expect(barIn).not.toContain('42%');
+
+    const barInHover = rule('.bar:hover .bar-in');
+    expect(barInHover).toContain('background: var(--oc-panel-bar-in-hover-bg);');
+    expect(barInHover).not.toContain('64%');
+
+    const legendIn = rule('.legend-item::before');
+    expect(legendIn).toContain('background: var(--oc-panel-bar-in-bg);');
+    expect(legendIn).toContain('box-shadow: inset 0 0 0 1px var(--oc-panel-bar-in-border);');
+    expect(legendIn).not.toContain('42%');
+
+    expect(css).toContain('@media (forced-colors: active)');
   });
 });
 

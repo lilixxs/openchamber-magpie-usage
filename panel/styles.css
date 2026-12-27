@@ -10,6 +10,17 @@
   --oc-panel-shadow-modal: 0 14px 40px color-mix(in srgb, black 34%, transparent);
   --oc-panel-shadow-toast: 0 5px 18px color-mix(in srgb, black 26%, transparent);
   --oc-panel-shadow-tooltip: 0 4px 12px color-mix(in srgb, black 22%, transparent);
+  /* Semantic contrast tokens derived from host theme variables (WCAG 2.2 AA). */
+  --oc-panel-pill-bg: color-mix(in srgb, var(--oc-fg) 6%, transparent);
+  --oc-panel-pill-border: color-mix(in srgb, var(--oc-fg) 18%, transparent);
+  --oc-panel-pill-fg: color-mix(in srgb, var(--oc-muted) 75%, var(--oc-fg));
+  --oc-panel-warning-pill-bg: color-mix(in srgb, var(--oc-warning) 6%, transparent);
+  --oc-panel-warning-pill-border: color-mix(in srgb, var(--oc-warning) 36%, transparent);
+  --oc-panel-warning-pill-fg: color-mix(in srgb, var(--oc-warning-text) 82%, var(--oc-fg));
+  --oc-panel-primary-hover-bg: color-mix(in srgb, var(--oc-primary) 88%, black);
+  --oc-panel-bar-in-bg: color-mix(in srgb, var(--oc-primary) 55%, var(--oc-fg));
+  --oc-panel-bar-in-border: color-mix(in srgb, var(--oc-primary) 82%, var(--oc-bg));
+  --oc-panel-bar-in-hover-bg: color-mix(in srgb, var(--oc-primary) 42%, var(--oc-fg));
 }
 
 html {
@@ -568,7 +579,8 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .bar-in {
-  background: color-mix(in srgb, var(--oc-primary) 42%, transparent);
+  background: var(--oc-panel-bar-in-bg);
+  box-shadow: inset 0 0 0 1px var(--oc-panel-bar-in-border);
 }
 
 .bar-out {
@@ -576,7 +588,7 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .bar:hover .bar-in {
-  background: color-mix(in srgb, var(--oc-primary) 64%, transparent);
+  background: var(--oc-panel-bar-in-hover-bg);
 }
 
 .bar:hover .bar-out {
@@ -638,11 +650,13 @@ body .oc-sdk-badge[data-tone] {
   margin-inline-end: 4px;
   border-radius: 1px;
   vertical-align: -1px;
-  background: color-mix(in srgb, var(--oc-primary) 42%, transparent);
+  background: var(--oc-panel-bar-in-bg);
+  box-shadow: inset 0 0 0 1px var(--oc-panel-bar-in-border);
 }
 
 .legend-out::before {
   background: var(--oc-primary);
+  box-shadow: none;
 }
 
 .since {
@@ -681,10 +695,10 @@ body .oc-sdk-badge[data-tone] {
 
 .stamp-stale {
   padding: 0 5px;
-  border: 1px solid color-mix(in srgb, var(--oc-warning) 45%, transparent);
+  border: 1px solid var(--oc-panel-warning-pill-border);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--oc-warning) 12%, transparent);
-  color: var(--oc-warning-text);
+  background: var(--oc-panel-warning-pill-bg);
+  color: var(--oc-panel-warning-pill-fg);
   font-weight: 600;
 }
 
@@ -855,10 +869,12 @@ body .oc-sdk-badge[data-tone] {
 .quo-plan {
   flex: none;
   padding: 0 5px;
+  border: 1px solid var(--oc-panel-pill-border);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--oc-fg) 9%, transparent);
-  color: var(--oc-muted);
+  background: var(--oc-panel-pill-bg);
+  color: var(--oc-panel-pill-fg);
   font-size: 0.75rem;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
 
@@ -956,10 +972,10 @@ body .oc-sdk-badge[data-tone] {
 .quo-low {
   flex: none;
   padding: 0 5px;
-  border: 1px solid color-mix(in srgb, var(--oc-warning) 45%, transparent);
+  border: 1px solid var(--oc-panel-warning-pill-border);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--oc-warning) 12%, transparent);
-  color: var(--oc-warning-text);
+  background: var(--oc-panel-warning-pill-bg);
+  color: var(--oc-panel-warning-pill-fg);
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.35;
@@ -2160,7 +2176,9 @@ body .oc-sdk-badge[data-tone] {
 }
 
 .settings-action-primary:hover {
-  background: color-mix(in srgb, var(--oc-primary) 88%, var(--oc-fg));
+  border-color: var(--oc-panel-primary-hover-bg);
+  background: var(--oc-panel-primary-hover-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-primary-fg, var(--oc-bg)) 18%, transparent);
 }
 
 .panel-toast {
@@ -2325,4 +2343,35 @@ body .oc-sdk-badge[data-tone] {
 [dir='rtl'] .kpi-value,
 [dir='rtl'] .q-pool-name {
   letter-spacing: normal;
+}
+
+@media (forced-colors: active) {
+  .quo-plan,
+  .quo-low,
+  .q-win-low,
+  .stamp-stale {
+    border-color: CanvasText;
+  }
+
+  .settings-action-primary,
+  .settings-action-primary:hover {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+
+  .bar-in,
+  .legend-item::before {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
+
+  .bar-out,
+  .legend-out::before {
+    border: 1px solid Highlight;
+    background: Highlight;
+    box-shadow: none;
+    forced-color-adjust: none;
+  }
 }
