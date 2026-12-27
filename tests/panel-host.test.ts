@@ -3839,7 +3839,7 @@ describe('settings tabs and raw editor', () => {
       expect((buttonWith('Config code') as HTMLButtonElement).getAttribute('aria-selected')).toBe(
         'true',
       );
-      expect(actionStatusText()).toBe('The JSONC did not validate; nothing was saved.');
+      expect(actionStatusText()).toBe('Fix the JSONC validation errors before switching to Panel.');
       expect(same(dom.document.activeElement, editor)).toBe(true);
     }
 
@@ -3850,6 +3850,54 @@ describe('settings tabs and raw editor', () => {
     const validation = root.querySelector('.raw-validation-card') as HTMLElement;
     expect(validation.hidden).toBe(true);
     expect(formInput('#settings-base-url').value).toBe('https://magpie.test');
+  });
+
+  test('unedited invalid disk config switches freely from Config code back to Panel, while edited invalid JSONC blocks', async () => {
+    const brokenRaw = '{"baseUrl": }';
+    const invalidCfg: ConfigReport = {
+      ...configReport(),
+      validity: 'invalid',
+      issue: { kind: 'invalid-json', message: 'The config file is not valid JSONC.' },
+    };
+    const host = makeHost((request) => {
+      if (request.path === '/config') return json(invalidCfg);
+      if (request.path === '/config/raw') {
+        return json({
+          ...rawReport(invalidCfg),
+          rawText: brokenRaw,
+          revision: revisionOf(brokenRaw),
+        });
+      }
+      return respondOk(request);
+    });
+    start(host);
+    await drain();
+    await openSettings();
+
+    // Switch Panel -> Config code without editing, then back to Panel without error.
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    expect((root.querySelector('#settings-raw-panel') as HTMLElement).hidden).toBe(false);
+    expect((buttonWith('Config code') as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+    expect((root.querySelector('#settings-form-panel') as HTMLElement).hidden).toBe(false);
+    expect((buttonWith('Panel') as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+    expect((root.querySelector('.raw-validation-card') as HTMLElement).hidden).toBe(true);
+    expect(actionStatusText()).toBe('');
+
+    // Now switch to Config code, edit into invalid JSONC, and verify switching back is blocked with tab-switch copy.
+    (buttonWith('Config code') as HTMLButtonElement).click();
+    await drain();
+    const editor = root.querySelector('.raw-editor') as HTMLTextAreaElement;
+    setAndFire(editor, '{"baseUrl": ,}');
+    (buttonWith('Panel') as HTMLButtonElement).click();
+    await drain();
+    expect((root.querySelector('#settings-raw-panel') as HTMLElement).hidden).toBe(false);
+    expect((buttonWith('Config code') as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+    expect((root.querySelector('.raw-validation-card') as HTMLElement).hidden).toBe(false);
+    expect(actionStatusText()).toBe('Fix the JSONC validation errors before switching to Panel.');
   });
 
   test('the footer offers only Cancel and Save; Export and Import are gone', async () => {
@@ -4163,7 +4211,33 @@ describe('settings tabs and raw editor', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('settings modal dismissal', () => {
-  test('Cancel discards unsaved changes, clears the key draft and restores focus', async () => {
+  test('clean state closes immediately on Close, Cancel, and Escape without discard confirmation', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+
+    // Close button (×)
+    await openSettings();
+    (root.querySelector('.settings-close') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+
+    // Cancel button
+    await openSettings();
+    (buttonWith('Cancel') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+
+    // Escape key
+    await openSettings();
+    settingsLayer().dispatchEvent(
+      new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event,
+    );
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+  });
+
+  test('Cancel and Close require inline confirmation when dirty, preserve draft on Keep editing, and clear on Discard changes', async () => {
     const host = makeHost();
     start(host);
     await drain();
@@ -4176,7 +4250,32 @@ describe('settings modal dismissal', () => {
     key.dispatchEvent(new dom.Event('input', { bubbles: true, cancelable: true }) as unknown as Event);
     expect(dirtyLabel().hidden).toBe(false);
 
+    // Clicking Cancel while dirty keeps modal open and shows inline confirmation.
     (buttonWith('Cancel') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(false);
+    expect(settingsNoticesText()).toContain('You have unsaved changes. Discard them and close settings?');
+    const keepEditing = noticeButtons().find((button) => button.textContent === 'Keep editing') as HTMLButtonElement;
+    expect(keepEditing).toBeDefined();
+    expect(same(dom.document.activeElement, keepEditing)).toBe(true);
+
+    // Keep editing dismisses the confirmation bar and preserves all edits.
+    keepEditing.click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(false);
+    expect(settingsNoticesText()).not.toContain('Discard them and close settings?');
+    expect(formInput('#settings-base-url').value).toBe('https://other.test');
+    expect(key.value).toBe('sk-new-draft');
+
+    // Clicking Close (×) while dirty also shows the inline confirmation.
+    (root.querySelector('.settings-close') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(false);
+    const discard = noticeButtons().find((button) => button.textContent === 'Discard changes') as HTMLButtonElement;
+    expect(discard).toBeDefined();
+
+    // Confirming Discard changes closes, clears plaintext key, and restores focus.
+    discard.click();
     await drain();
     expect(settingsLayer().hidden).toBe(true);
     expect(key.value).toBe('');
@@ -4189,7 +4288,7 @@ describe('settings modal dismissal', () => {
     expect(dirtyLabel().hidden).toBe(true);
   });
 
-  test('Escape discards changes; Escape while saving is ignored; the backdrop never closes', async () => {
+  test('Escape prompts inline confirmation when dirty; Escape while saving is ignored; the backdrop never closes', async () => {
     let release!: () => void;
     const saveGate = new Promise<void>((resolve) => {
       release = resolve;
@@ -4225,7 +4324,7 @@ describe('settings modal dismissal', () => {
     await drain();
     expect(settingsLayer().hidden).toBe(true);
 
-    // Escape after reopening discards the draft and closes.
+    // Escape after reopening with unsaved edits prompts inline confirmation before closing.
     settingsTrigger().focus();
     await openSettings();
     setAndFire(formInput('#settings-base-url'), 'https://other.test');
@@ -4233,9 +4332,39 @@ describe('settings modal dismissal', () => {
       new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event,
     );
     await drain();
+    expect(settingsLayer().hidden).toBe(false);
+    expect(settingsNoticesText()).toContain('You have unsaved changes. Discard them and close settings?');
+    const discard = noticeButtons().find((button) => button.textContent === 'Discard changes') as HTMLButtonElement;
+    expect(discard).toBeDefined();
+    discard.click();
+    await drain();
     expect(settingsLayer().hidden).toBe(true);
     await openSettings();
     expect(formInput('#settings-base-url').value).toBe('https://magpie.test');
+  });
+
+  test('closing and reopening settings resets settingsCopyStatus to hidden and empty', async () => {
+    const host = makeHost();
+    start(host);
+    await drain();
+    await openSettings();
+
+    const pathButton = root.querySelector('.settings-path') as HTMLButtonElement;
+    const copyStatus = root.querySelector('.settings-copy-status') as HTMLElement;
+    pathButton.click();
+    await tick();
+    expect(copyStatus.hidden).toBe(false);
+    expect(text(copyStatus)).toBe('Path copied.');
+
+    (buttonWith('Cancel') as HTMLButtonElement).click();
+    await drain();
+    expect(settingsLayer().hidden).toBe(true);
+    expect(copyStatus.hidden).toBe(true);
+    expect(text(copyStatus)).toBe('');
+
+    await openSettings();
+    expect(copyStatus.hidden).toBe(true);
+    expect(text(copyStatus)).toBe('');
   });
 });
 
@@ -4345,21 +4474,49 @@ describe('settings save', () => {
     (buttonWith('Save') as HTMLButtonElement).click();
     await drain();
 
-    // Still open, draft intact, with the conflict explanation and a reload action.
+    // Still open, draft intact, with honest conflict copy and a two-step reload action.
     expect(settingsLayer().hidden).toBe(false);
     expect(key.value).toBe('sk-new-draft');
     expect(dirtyLabel().hidden).toBe(false);
     expect(actionStatusText()).toBe('The config file changed on disk. Nothing was overwritten; retry.');
-    expect(settingsNoticesText()).toContain('Your draft is intact');
+    expect(settingsNoticesText()).toContain('Reloading the latest file will overwrite your unsaved changes.');
     const reload = noticeButtons().find(
       (button) => button.textContent === 'Reload latest file',
     ) as HTMLButtonElement;
     expect(reload).toBeDefined();
 
-    // Reloading repopulates from the file and clears the conflict.
+    // First click opens inline confirmation without reloading yet.
+    const rawCountBefore = host.requests.filter((request) => request.path === '/config/raw').length;
     reload.click();
     await drain();
-    expect(settingsNoticesText()).not.toContain('Your draft is intact');
+    expect(host.requests.filter((request) => request.path === '/config/raw').length).toBe(rawCountBefore);
+    expect(settingsNoticesText()).toContain(
+      'Reload the latest file from disk and overwrite your unsaved changes?',
+    );
+    expect(key.value).toBe('sk-new-draft');
+
+    // Cancelling confirmation preserves the draft and conflict notice.
+    const keepDraft = noticeButtons().find((button) => button.textContent === 'Keep draft') as HTMLButtonElement;
+    expect(keepDraft).toBeDefined();
+    keepDraft.click();
+    await drain();
+    expect(key.value).toBe('sk-new-draft');
+    expect(formInput('#settings-refresh').value).toBe('90');
+    expect(settingsNoticesText()).toContain('Reloading the latest file will overwrite your unsaved changes.');
+
+    // Confirming reload repopulates from the file and clears the conflict.
+    const reloadAgain = noticeButtons().find(
+      (button) => button.textContent === 'Reload latest file',
+    ) as HTMLButtonElement;
+    reloadAgain.click();
+    await drain();
+    const confirmReload = noticeButtons().find(
+      (button) => button.textContent === 'Overwrite and reload',
+    ) as HTMLButtonElement;
+    expect(confirmReload).toBeDefined();
+    confirmReload.click();
+    await drain();
+    expect(settingsNoticesText()).not.toContain('overwrite your unsaved changes');
     expect(formInput('#settings-refresh').value).toBe('60');
     expect(key.value).toBe(SAMPLE_KEY);
     expect(dirtyLabel().hidden).toBe(true);
@@ -4527,7 +4684,7 @@ describe('settings review regressions', () => {
     // The rival file is a conflict: the modal stays open with the draft.
     expect(settingsLayer().hidden).toBe(false);
     expect(actionStatusText()).toContain('Nothing was overwritten');
-    expect(settingsNoticesText()).toContain('Your draft is intact');
+    expect(settingsNoticesText()).toContain('Reloading the latest file will overwrite your unsaved changes.');
 
     conflict = false;
     (buttonWith('Save') as HTMLButtonElement).click();
@@ -6053,6 +6210,12 @@ describe('settings modal: apiKeyEnv, active key source, and connection test', ()
     expect(resolveTest).not.toBeNull();
 
     (root.querySelector('.settings-close') as HTMLButtonElement).click();
+    await tick();
+    const discardBtn = noticeButtons().find(
+      (button) => button.textContent === 'Discard changes',
+    ) as HTMLButtonElement;
+    expect(discardBtn).toBeDefined();
+    discardBtn.click();
     await tick();
     const lateCloseResolve = resolveTest as unknown as (reply: Reply) => void;
     resolveTest = null;
