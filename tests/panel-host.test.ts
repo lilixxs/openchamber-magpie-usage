@@ -1364,6 +1364,8 @@ describe('token pick', () => {
 
     // input 1000 + cache read 2000 + cache write 100 + output 500.
     expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('true');
+    expect(text(tokenTile().pick)).toBe('Tokens · with cache');
+    expect(tokenTile().pick.getAttribute('aria-label')).toBeNull();
     expect(tokenTile().value).toBe('3.6k');
     expect(tokenTile().sub).toBe('in (with cache) 3.1k · out 500');
     expect(text(legendInEl())).toBe('in (incl. cache)');
@@ -1382,6 +1384,8 @@ describe('token pick', () => {
     await tick();
 
     expect(tokenTile().pick.getAttribute('aria-pressed')).toBe('false');
+    expect(text(tokenTile().pick)).toBe('Tokens · with cache');
+    expect(tokenTile().pick.getAttribute('aria-label')).toBeNull();
     expect(tokenTile().value).toBe('1.5k');
     expect(tokenTile().sub).toBe('in 1k · out 500');
     expect(text(legendInEl())).toBe('in');
@@ -1544,8 +1548,10 @@ describe('card order', () => {
 
     const note = root.querySelector('.stamp-error') as HTMLElement;
     expect(note.hidden).toBe(false);
-    expect(text(note)).toBe('order not saved');
-    expect(note.title).toBe('The config file could not be written.');
+    expect(note.closest('.stamp-slot')).toBeNull();
+    expect(text(note)).toBe('Order not saved: The config file could not be written.');
+    expect(note.title).toBe('');
+    expect(note.getAttribute('aria-label')).toBeNull();
     expect(cardKeys()).toEqual([OPENROUTER_KEY, DEEPSEEK_KEY, OPENCODE_KEY]);
 
     // A later config read must not snap the failed order back to the file.
@@ -4639,7 +4645,7 @@ describe('settings review regressions', () => {
     await tick();
     const note = root.querySelector('.stamp-error') as HTMLElement;
     expect(note.hidden).toBe(false);
-    expect(text(note)).toBe('order not saved');
+    expect(text(note)).toBe('Order not saved: The config file could not be written.');
 
     await openSettings();
     (buttonWith('Fill from current cards') as HTMLButtonElement).click();
@@ -7331,14 +7337,17 @@ describe('settings row labels, validation bindings, and error live regions', () 
     expect(bannerEl.getAttribute('role')).toBe('status');
     expect(bannerEl.getAttribute('aria-live')).toBe('polite');
 
-    // Failed quota card reorder exposes role="alert" + accessible aria-label without hover and announces in quotaLive.
+    // Failed quota card reorder exposes role="alert" with full inline error detail without hover and announces in quotaLive.
     pressKey(0, 'ArrowDown');
     await tick();
     const orderNote = root.querySelector('.stamp-error') as HTMLElement;
     expect(orderNote.hidden).toBe(false);
     expect(orderNote.getAttribute('role')).toBe('alert');
     expect(orderNote.getAttribute('aria-live')).toBe('assertive');
-    expect(orderNote.getAttribute('aria-label')).toBe('Order not saved: config is read-only');
+    expect(orderNote.getAttribute('aria-atomic')).toBe('true');
+    expect(text(orderNote)).toBe('Order not saved: config is read-only');
+    expect(orderNote.title).toBe('');
+    expect(orderNote.getAttribute('aria-label')).toBeNull();
     expect(text(root.querySelector('.quota-live'))).toBe('Order not saved: config is read-only');
 
     // Settings notices container has live-region attributes and error notices use role="alert".
@@ -8772,8 +8781,10 @@ describe('panel period state machine, endpoint skeletons, usage error card, and 
     await drain();
     const orderNote = root.querySelector<HTMLElement>('.stamp-error')!;
     expect(orderNote.hidden).toBe(false);
-    expect(orderNote.textContent).toBe('order not saved');
-    expect(orderNote.title).toContain('did not answer in time');
+    expect(orderNote.textContent).toContain('Order not saved:');
+    expect(orderNote.textContent).toContain('did not answer in time');
+    expect(orderNote.title).toBe('');
+    expect(orderNote.getAttribute('aria-label')).toBeNull();
 
     // Open settings and trigger connection test request failure.
     await openSettings();
@@ -8784,9 +8795,10 @@ describe('panel period state machine, endpoint skeletons, usage error card, and 
     // Switch host locale to zh-CN while order error & test request error are visible.
     hostB.emitReady({ locale: 'zh-CN' });
     await drain();
-    expect(orderNote.textContent).toBe('顺序未保存');
-    expect(orderNote.title).toContain('网关未及时响应');
-    expect(orderNote.getAttribute('aria-label')).toContain('网关未及时响应');
+    expect(orderNote.textContent).toContain('顺序未保存');
+    expect(orderNote.textContent).toContain('网关未及时响应');
+    expect(orderNote.title).toBe('');
+    expect(orderNote.getAttribute('aria-label')).toBeNull();
     expect(text(root.querySelector('.connection-test-title'))).toContain('网关未及时响应');
 
     // Now trigger settings raw load error in zh-CN, then switch back to en.
@@ -8799,8 +8811,10 @@ describe('panel period state machine, endpoint skeletons, usage error card, and 
     hostB.emitReady({ locale: 'en' });
     await drain();
     expect(text(root.querySelector('.settings-notices'))).toContain('could not be reached');
-    expect(orderNote.textContent).toBe('order not saved');
-    expect(orderNote.title).toContain('did not answer in time');
+    expect(orderNote.textContent).toContain('Order not saved:');
+    expect(orderNote.textContent).toContain('did not answer in time');
+    expect(orderNote.title).toBe('');
+    expect(orderNote.getAttribute('aria-label')).toBeNull();
   });
 });
 
@@ -8958,7 +8972,8 @@ describe('shared requestJson GET and POST error handling', () => {
 
     const note = root.querySelector('.stamp-error') as HTMLElement;
     expect(note.hidden).toBe(false);
-    expect(note.title).toBe('The panel asked for something the service does not serve.');
-    expect(note.title).not.toContain('UPSTREAM_TEXT_SECRET');
+    expect(text(note)).toBe('Order not saved: The panel asked for something the service does not serve.');
+    expect(text(note)).not.toContain('UPSTREAM_TEXT_SECRET');
+    expect(note.title).toBe('');
   });
 });

@@ -8,7 +8,6 @@
   "usage.unavailable": "Usage unavailable",
   "kpi.tokens": "Tokens",
   "kpi.tokensWithCache": "with cache",
-  "kpi.tokensWithoutCache": "without cache",
   "kpi.tokensToggleTitle": "Click to switch between including and excluding cached tokens",
   "kpi.cacheHit": "Cache hit",
   "kpi.calls": "Calls",

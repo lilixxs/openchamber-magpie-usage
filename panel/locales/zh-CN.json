@@ -8,7 +8,6 @@
   "usage.unavailable": "用量不可用",
   "kpi.tokens": "Token",
   "kpi.tokensWithCache": "含缓存",
-  "kpi.tokensWithoutCache": "不含缓存",
   "kpi.tokensToggleTitle": "点击切换含缓存与不含缓存的 Token 统计口径",
   "kpi.cacheHit": "缓存命中",
   "kpi.calls": "调用",

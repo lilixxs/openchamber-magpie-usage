@@ -8,7 +8,6 @@
   "usage.unavailable": "الاستخدام غير متاح",
   "kpi.tokens": "الرموز",
   "kpi.tokensWithCache": "مع الذاكرة المؤقتة",
-  "kpi.tokensWithoutCache": "بدون الذاكرة المؤقتة",
   "kpi.tokensToggleTitle": "انقر للتبديل بين تضمين الرموز المخزّنة مؤقتًا واستبعادها",
   "kpi.cacheHit": "إصابة الذاكرة المؤقتة",
   "kpi.calls": "الطلبات",

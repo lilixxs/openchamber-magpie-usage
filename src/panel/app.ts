@@ -401,13 +401,13 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const quotaStamp = el('span', 'stamp', '');
   const quotaStaleNote = el('span', 'stamp stamp-stale', t('stamp.stale'));
   quotaStaleNote.hidden = true;
-  const quotaOrderNote = el('span', 'stamp stamp-error', '');
+  const quotaOrderNote = el('p', 'stamp stamp-error', '');
   quotaOrderNote.hidden = true;
   quotaOrderNote.setAttribute('role', 'alert');
   quotaOrderNote.setAttribute('aria-live', 'assertive');
   quotaOrderNote.setAttribute('aria-atomic', 'true');
   const quotaStampSlot = el('span', 'stamp-slot');
-  quotaStampSlot.append(quotaOrderNote, quotaStaleNote, quotaStamp);
+  quotaStampSlot.append(quotaStaleNote, quotaStamp);
   const quotaToggleAll = el('button', 'quota-toggle', t('quotas.expandAll'));
   quotaToggleAll.type = 'button';
   quotaToggleAll.hidden = true;
@@ -436,7 +436,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const quotaLive = el('p', 'quota-live');
   quotaLive.setAttribute('role', 'status');
   quotaLive.setAttribute('aria-live', 'polite');
-  quotaCard.append(quotaHead, quotaList, quotaLive);
+  quotaCard.append(quotaHead, quotaOrderNote, quotaList, quotaLive);
 
   const main = el('main', 'main');
   main.append(toolbar, banner, usageCard, quotaCard);
@@ -633,7 +633,7 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
   const renderTokenLabel = (): void => {
     setText(
       kpiTokens.labelText,
-      `${t('kpi.tokens')} · ${t(tokensWithCache ? 'kpi.tokensWithCache' : 'kpi.tokensWithoutCache')}`,
+      `${t('kpi.tokens')} · ${t('kpi.tokensWithCache')}`,
     );
     kpiTokens.label.title = t('kpi.tokensToggleTitle');
     kpiTokens.label.setAttribute('aria-pressed', tokensWithCache ? 'true' : 'false');
@@ -2681,12 +2681,9 @@ export const mountPanel = ({ host, root, extraLocales }: PanelOptions): PanelHan
       return;
     }
     const message = formatErrorDescriptor(state.orderError);
-    setMessage(quotaOrderNote, t('quota.orderNotSaved'));
-    quotaOrderNote.title = message;
-    quotaOrderNote.setAttribute(
-      'aria-label',
-      t('quota.orderNotSavedDetail', { message }),
-    );
+    setMessage(quotaOrderNote, t('quota.orderNotSavedDetail', { message }));
+    quotaOrderNote.title = '';
+    quotaOrderNote.removeAttribute('aria-label');
   };
 
   const cardNodes = (): HTMLElement[] =>
