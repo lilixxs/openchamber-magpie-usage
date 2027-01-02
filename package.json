@@ -1,6 +1,6 @@
 {
   "name": "openchamber-magpie-usage",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "description": "OpenChamber extension for Magpie gateway usage and quota",
   "private": true,
   "type": "module",
